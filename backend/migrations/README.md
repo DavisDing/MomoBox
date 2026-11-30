@@ -8,7 +8,7 @@
 - 文件使用 `CREATE ... IF NOT EXISTS`、幂等索引和 `ON CONFLICT DO NOTHING`，可重复执行；重复执行不会重复扣库存、覆盖数据或重复写入版本记录。
 - 生产环境应通过 Go migration runner 执行迁移。runner 在 PostgreSQL 事务中获取 advisory transaction lock，维护 `schema_migrations`，按数字版本顺序只执行未应用文件，并校验 `version/name/checksum`。并发启动的后端不会同时执行迁移；失败会回滚并以非零退出码结束。
 - runner 负责事务边界，因此会去除迁移文件最外层的 `BEGIN;`/`COMMIT;`，避免嵌套事务。迁移文件中的 advisory lock 仍可保留，以兼容直接 bootstrap。
-- 已应用的版本必须视为不可变。后续结构变化新增 `0002_*.sql`，不要改写已经记录的 SQL。发现同版本 name 或 checksum 不一致时，runner 拒绝启动。checksum 使用迁移文件原始字节的 `sha256:<hex>`。
+- 需要原地升级的版本须保持已应用 SQL 文件原样，并追加下一个版本。开发阶段的家庭 AI 表直接并入 `0010` 和 `0011`，请用新的专属空库初始化。发现同版本 name 或 checksum 不一致时，runner 拒绝启动。checksum 使用迁移文件原始字节的 `sha256:<hex>`。
 - `0001` 包含历史 SQL-only bootstrap 的版本记录；runner 仅为这个已知文件提供一次性 legacy checksum 升级。`0002` 及以后不在 SQL 内写版本记录，交由 runner 记录文件实际 checksum。生产环境不要直接用 `psql` 绕过 runner 执行迁移。
 
 生产执行示例（在已启动的 PostgreSQL 上）：

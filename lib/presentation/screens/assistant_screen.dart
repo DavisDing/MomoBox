@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../widgets/nas_ai_models.dart';
 import '../widgets/assistant_message_body.dart';
 import '../widgets/assistant_action_review.dart';
@@ -19,6 +21,7 @@ import '../widgets/momo_components.dart';
 import '../widgets/receipt_intake_flow.dart';
 import 'alerts_screen.dart';
 import 'home_assistant_settings_screen.dart';
+import 'household_ai_screen.dart';
 import 'inventory_screen.dart';
 import 'nas_settings_screen.dart';
 import 'settings_screen.dart';
@@ -118,6 +121,26 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         );
       }
     });
+  }
+
+  void _openHousehold(HouseholdAiPage page, {String query = ''}) {
+    _composerFocus.unfocus();
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => HouseholdAiScreen(page, initialQuery: query),
+    ));
+  }
+
+  ({HouseholdAiPage page, String query})? _householdLink(String content) {
+    try {
+      final envelope = jsonDecode(content);
+      if (envelope case {'household': {'page': final String page, 'query': final String query}}) {
+        final target = HouseholdAiPage.values.where((value) => value.name == page).firstOrNull;
+        if (target != null && query.runes.length <= 500) return (page: target, query: query);
+      }
+    } on FormatException {
+      // Most conversation replies have no household destination.
+    }
+    return null;
   }
 
   Future<void> _sendMessage([String? presetText]) async {
@@ -415,31 +438,40 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                   return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     const Expanded(child: MomoPageHeader(title: '助手')),
                     const SizedBox(width: 8),
-                    if (compact)
-                      PopupMenuButton<String>(
-                        tooltip: '会话选项',
-                        icon: const Icon(Icons.more_horiz_rounded),
-                        onSelected: (value) {
-                          if (value == 'new') _createNewSession();
-                          if (value == 'history') _showHistorySessionsSheet(context);
-                          if (value == 'model') NasAiModels.show(context);
-                        },
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(value: 'new', child: Text('新建会话')),
-                          const PopupMenuItem(value: 'history', child: Text('历史会话')),
-                          if (modelInMenu)
-                            const PopupMenuItem(value: 'model', child: Text('选择 AI 模型')),
-                        ],
-                      )
-                    else ...[
+                    if (!compact) ...[
                       IconButton(tooltip: '新建会话', icon: const Icon(Icons.add_comment_outlined), onPressed: _createNewSession),
                       IconButton(tooltip: '历史会话', icon: const Icon(Icons.history_rounded),
                         onPressed: () => _showHistorySessionsSheet(context)),
                     ],
+                    PopupMenuButton<String>(
+                      tooltip: '会话选项',
+                      icon: const Icon(Icons.more_horiz_rounded),
+                      onSelected: (value) {
+                        _composerFocus.unfocus();
+                        if (value.startsWith('household:')) {
+                          final page = HouseholdAiPage.values.byName(value.split(':').last);
+                          _openHousehold(page);
+                        }
+                        if (value == 'new') _createNewSession();
+                        if (value == 'history') _showHistorySessionsSheet(context);
+                        if (value == 'model') NasAiModels.show(context);
+                      },
+                      itemBuilder: (_) => [
+                        if (compact) const PopupMenuItem(value: 'new', child: Text('新建会话')),
+                        if (compact) const PopupMenuItem(value: 'history', child: Text('历史会话')),
+                        if (modelInMenu)
+                          const PopupMenuItem(value: 'model', child: Text('选择 AI 模型')),
+                        if (compact) const PopupMenuDivider(),
+                        for (final page in HouseholdAiPage.values)
+                          PopupMenuItem(value: 'household:${page.name}', child: Text(page.title)),
+                      ],
+                    ),
                     if (!modelInMenu && constraints.maxWidth < 360)
                       IconButton(tooltip:'选择 AI 模型',icon:const Icon(Icons.tune_rounded),
                         onPressed:()=>NasAiModels.show(context))
-                    else if (!modelInMenu) ConstrainedBox(constraints:const BoxConstraints(maxWidth:170),
+                    else if (!modelInMenu) ConstrainedBox(constraints:BoxConstraints(
+                      maxWidth: (constraints.maxWidth - 265).clamp(75.0, 170.0),
+                    ),
                       child:OutlinedButton.icon(icon:const Icon(Icons.tune_rounded,size:16),
                         label:Text(ref.watch(selectedAiModelProvider).valueOrNull?.isNotEmpty == true
                           ? ref.watch(selectedAiModelProvider).valueOrNull! : 'NAS 默认模型',maxLines:1,overflow:TextOverflow.ellipsis),
@@ -477,6 +509,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     final msg = _messages[_messages.length - 1 - index];
                     final isUser = msg.role == 'user';
                     final action = isUser || msg.isReceipt ? null : AiInventoryAction.parse(msg.content);
+                    final householdLink = isUser || msg.isReceipt ? null : _householdLink(msg.content);
                     return Align(
                       key: ValueKey(msg.id),
                       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -508,6 +541,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                                   fontSize: MomoTextSize.title,
                                   height: 1.5,
                                 ),
+                              ),
+                            if (householdLink != null)
+                              TextButton(
+                                onPressed: () => _openHousehold(householdLink.page, query: householdLink.query),
+                                child: Text(householdLink.page.title),
                               ),
                             if (action != null)
                               AssistantActionEntry(

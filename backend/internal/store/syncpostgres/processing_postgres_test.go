@@ -222,3 +222,47 @@ func TestPostgresExistingOCRAndDraftAssociationMigrateWithoutReprocessing(t *tes
 		t.Fatal("old association still exposed", old, err)
 	}
 }
+
+func TestPostgresHouseholdSourcesAndReceiptTotals(t *testing.T) {
+	f := newImportPostgresFixture(t)
+	f.exec(t, `INSERT INTO products(id,family_id,name,specification) VALUES($1,$2,'厨房纸','80抽')`, importProduct, importFamily)
+	s := processing.New(f.db, processing.AIConfig{})
+	doc := processing.HouseholdRecord{ID: importPlan, Kind: "repair", Title: "水管维修", Provider: "李师傅"}
+	for i := 0; i < 2; i++ {
+		if err := s.SaveHouseholdRecord(f.ctx, importFamily, importUser, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs, err := s.HouseholdSources(f.ctx, importFamily, "上次谁修的水管", "")
+	if err != nil || len(docs) != 1 || docs[0].Provider != "李师傅" {
+		t.Fatalf("wrong record query: %#v %v", docs, err)
+	}
+	if other, err := s.HouseholdSources(f.ctx, importUser, "水管", ""); err != nil || len(other) > 0 {
+		t.Fatalf("household record crossed family scope: %#v %v", other, err)
+	}
+
+	product := importProduct
+	var total, paid int64 = 2100, 2000
+	quantity := 2
+	receipt := processing.Receipt{ID: importBatch, Store: "便利店", PurchaseDate: "2026-11-30",
+		Currency: "CNY", TotalMinor: &total, Lines: []processing.ReceiptLine{
+			{Label: "厨纸80", ProductID: &product, NetMinor: &paid, Quantity: &quantity},
+		}}
+	if err := s.SaveReceipt(f.ctx, importFamily, importUser, receipt); !errors.Is(err, processing.ErrInvalid) {
+		t.Fatalf("mismatched receipt total accepted: %v", err)
+	}
+	total = paid
+	for i := 0; i < 2; i++ {
+		if err := s.SaveReceipt(f.ctx, importFamily, importUser, receipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prices, err := s.PriceHistory(f.ctx, importFamily, "厨房纸", "")
+	if err != nil || len(prices) != 1 || prices[0].Label != "厨纸80" ||
+		prices[0].Specification != "80抽" || *prices[0].NetMinor != 2000 {
+		t.Fatalf("wrong price history: %#v %v", prices, err)
+	}
+	if other, err := s.PriceHistory(f.ctx, importUser, "", ""); err != nil || len(other) > 0 {
+		t.Fatalf("price history crossed family scope: %#v %v", other, err)
+	}
+}

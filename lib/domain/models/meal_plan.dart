@@ -1,17 +1,56 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import '../inventory/calendar_date.dart';
 import 'inventory_models.dart';
 
 class MealPlan {
-  const MealPlan._(this.dish, this.ingredients);
+  const MealPlan._(this.dish, this.ingredients, {this.meals = const []});
 
   final String dish;
   final List<MealIngredient> ingredients;
+  final List<({DateTime day, MealPlan plan})> meals;
   static const maxIngredients = 24;
   static const maxQuantity = 9999;
 
   static MealPlan parse(Object? raw) {
+    if (raw is Map && raw.containsKey('meals')) {
+      final values = raw['meals'];
+      if (raw.keys.any((key) => key != 'dish' && key != 'meals') ||
+          values is! List ||
+          values.length < 2 ||
+          values.length > 14) {
+        throw const FormatException('多日菜单须包含 2–14 餐。');
+      }
+      final meals = <({DateTime day, MealPlan plan})>[];
+      for (final value in values) {
+        if (value is! Map ||
+            value['date'] is! String ||
+            value.keys.any(
+              (key) => !const {'date', 'dish', 'ingredients'}.contains(key),
+            )) {
+          throw const FormatException('每餐须提供日期、菜名和食材。');
+        }
+        meals.add((
+          day: CalendarDate.decode(value['date'] as String),
+          plan: parse({
+            'dish': value['dish'],
+            'ingredients': value['ingredients'],
+          }),
+        ));
+      }
+      // Ties retain the menu order supplied by the model.
+      final ordered =
+          meals.indexed.toList()..sort((a, b) {
+            final day = a.$2.day.compareTo(b.$2.day);
+            return day == 0 ? a.$1.compareTo(b.$1) : day;
+          });
+      return MealPlan._(
+        _text(raw['dish'], 100),
+        const [],
+        meals: List.unmodifiable(ordered.map((entry) => entry.$2)),
+      );
+    }
     final values = raw is Map ? raw['ingredients'] : null;
     if (raw is! Map ||
         raw.keys.any((key) => key != 'dish' && key != 'ingredients') ||
@@ -48,13 +87,21 @@ class MealPlan {
 
   Map<String, Object?> toJson() => {
     'dish': dish,
-    'ingredients': [for (final ingredient in ingredients) ingredient.toJson()],
+    if (meals.isEmpty)
+      'ingredients': [for (final ingredient in ingredients) ingredient.toJson()]
+    else
+      'meals': [
+        for (final meal in meals)
+          {'date': CalendarDate.encode(meal.day), ...meal.plan.toJson()},
+      ],
   };
 
   MealAssessment assess(
     List<InventoryItem> inventory,
-    List<ShoppingEntry> shopping,
-  ) {
+    List<ShoppingEntry> shopping, {
+    DateTime? today,
+  }) {
+    if (meals.isNotEmpty) return _assessMenu(inventory, shopping, today);
     final matches = [
       for (final ingredient in ingredients)
         inventory
@@ -128,6 +175,139 @@ class MealPlan {
       );
     }
     return MealAssessment(dish, lines);
+  }
+
+  MealAssessment _assessMenu(
+    List<InventoryItem> inventory,
+    List<ShoppingEntry> shopping,
+    DateTime? today,
+  ) {
+    final firstDay =
+        today ?? inventory.firstOrNull?.calendarToday ?? CalendarDate.today();
+    final start = CalendarDate.decode(CalendarDate.encode(firstDay));
+    if (meals.first.day.isBefore(start) ||
+        meals.last.day.isAfter(start.add(const Duration(days: 6)))) {
+      throw const FormatException('请重新生成从今天起 7 天内的菜单。');
+    }
+    final ingredientsByKey = <String, List<MealIngredient>>{};
+    final demands = <String, Map<DateTime, int>>{};
+    for (final meal in meals) {
+      final mealKeys = <String>{};
+      for (final ingredient in meal.plan.ingredients) {
+        final candidates = inventory.where(
+          (item) => _key(item.name) == _key(ingredient.name),
+        );
+        final id =
+            ingredient.productId ??
+            (candidates.length == 1 ? candidates.single.id : null);
+        final key = id == null ? 'name:${_key(ingredient.name)}' : 'id:$id';
+        if (!mealKeys.add(key)) {
+          throw const FormatException('同一餐里有重复食材，请重新生成菜单。');
+        }
+        ingredientsByKey
+            .putIfAbsent(key, () => [])
+            .add(
+              MealIngredient._(
+                ingredient.name,
+                ingredient.amount,
+                ingredient.quantity,
+                id,
+              ),
+            );
+        final daily = demands.putIfAbsent(key, () => {});
+        daily.update(
+          meal.day,
+          (quantity) => quantity + (ingredient.quantity ?? 0),
+          ifAbsent: () => ingredient.quantity ?? 0,
+        );
+      }
+    }
+    final merged = <MealIngredient>[];
+    for (final items in ingredientsByKey.values) {
+      final quantity = items.fold(0, (sum, item) => sum + (item.quantity ?? 0));
+      if (quantity > maxQuantity) {
+        throw const FormatException('菜单中有食材的合计用量超出上限。');
+      }
+      merged.add(
+        MealIngredient._(
+          items.first.name,
+          items.map((item) => item.amount).toSet().join(' / '),
+          items.any((item) => item.quantity == null) ? null : quantity,
+          items.first.productId,
+        ),
+      );
+    }
+    final assessed = MealPlan._(dish, merged).assess(inventory, shopping);
+    final allocations = <Object?>[];
+    final lines = <MealStockLine>[];
+    for (final (index, line) in assessed.lines.indexed) {
+      final product = line.product;
+      if (line.needsReview || product == null) {
+        lines.add(line);
+        continue;
+      }
+      final batches =
+          product.activeBatches.toList()..sort((a, b) {
+            final aDate =
+                a.expiryDate == null
+                    ? '9999-12-31'
+                    : CalendarDate.encode(a.expiryDate!);
+            final bDate =
+                b.expiryDate == null
+                    ? '9999-12-31'
+                    : CalendarDate.encode(b.expiryDate!);
+            final byDate = aDate.compareTo(bDate);
+            return byDate == 0 ? a.id.compareTo(b.id) : byDate;
+          });
+      final stock = {
+        for (final batch in batches) batch.id: batch.remainingQuantity,
+      };
+      var allocated = 0;
+      for (final portion
+          in demands[ingredientsByKey.keys.elementAt(index)]!.entries) {
+        var remaining = portion.value;
+        final day = CalendarDate.encode(portion.key);
+        for (final batch in batches) {
+          if (remaining == 0) break;
+          if (batch.expiryDate != null &&
+              CalendarDate.encode(batch.expiryDate!).compareTo(day) < 0) {
+            continue;
+          }
+          final used = math.min(remaining, stock[batch.id]!);
+          if (used == 0) continue;
+          stock[batch.id] = stock[batch.id]! - used;
+          remaining -= used;
+          allocated += used;
+          allocations.add([
+            day,
+            batch.id,
+            used,
+            batch.remainingQuantity,
+            if (batch.expiryDate != null)
+              CalendarDate.encode(batch.expiryDate!),
+          ]);
+        }
+      }
+      lines.add(
+        MealStockLine(
+          ingredient: line.ingredient,
+          product: product,
+          available: allocated,
+          pending: line.pending,
+          needsReview: false,
+          pendingEntries: line.pendingEntries,
+        ),
+      );
+    }
+    return MealAssessment(
+      dish,
+      lines,
+      menu: [
+        for (final meal in meals)
+          '${CalendarDate.encode(meal.day)} · ${meal.plan.dish}',
+      ],
+      allocations: allocations,
+    );
   }
 
   static String _key(String name) => name.trim().toLowerCase();
@@ -205,14 +385,22 @@ class MealStockLine {
 }
 
 class MealAssessment {
-  const MealAssessment(this.dish, this.lines);
+  const MealAssessment(
+    this.dish,
+    this.lines, {
+    this.menu = const [],
+    this.allocations = const [],
+  });
 
   final String dish;
   final List<MealStockLine> lines;
+  final List<String> menu;
+  final List<Object?> allocations;
   Iterable<MealStockLine> get purchases =>
       lines.where((line) => line.toBuy > 0);
 
   String get fingerprint => jsonEncode([
+    if (menu.isNotEmpty) [menu, allocations],
     for (final line in lines)
       [
         line.product?.id,
@@ -247,6 +435,10 @@ class MealAssessment {
     );
     return [
       '### ${_escape(dish)}',
+      if (menu.isNotEmpty) ...[
+        for (final meal in menu) '- ${_escape(meal)}',
+        '已按用餐日期分配有效批次，并合并待购数量。',
+      ],
       if (shortages.isNotEmpty) ...[
         '**缺料清单**',
         for (final line in shortages)

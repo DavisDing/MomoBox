@@ -36,6 +36,10 @@ func NewRouter(deps Dependencies) http.Handler { return NewHandler(deps).Routes(
 
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/household/records", h.householdRecords)
+	mux.HandleFunc("/api/v1/household/receipts", h.householdReceipts)
+	mux.HandleFunc("/api/v1/home-assistant/observations", h.haObservations)
+	mux.HandleFunc("/api/v1/home-assistant/maintenance", h.haMaintenance)
 	mux.HandleFunc("/api/v1/media/upload", h.uploadMedia)
 	mux.HandleFunc("/api/v1/media", h.listMedia)
 	mux.HandleFunc("/api/v1/media/{media_id}", h.getMedia)

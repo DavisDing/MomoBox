@@ -119,6 +119,62 @@ INSERT INTO product_batches (family_id, product_id, quantity, initial_quantity) 
 			t.Fatalf("door event claim = %v %v", claimed, err)
 		}
 	}
+	t.Run("daily observations and maintenance honor visibility and replay", func(t *testing.T) {
+		if _, err := db.ExecContext(ctx, `
+INSERT INTO ha_entity_permissions(family_id,entity_id,role,can_view)
+SELECT family_id,id,'owner',true FROM ha_entities WHERE family_id=$1`, familyID); err != nil {
+			t.Fatal(err)
+		}
+		policy := homeassistant.ObservationRule{
+			IntegrationID: integrationID, EntityID: "sensor.washer", Kind: "cycle",
+			StartState: "running", EndState: "completed", CycleLimit: 1,
+		}
+		saved, err := events.SaveObservationRule(ctx, familyID, "owner", policy)
+		if err != nil || !saved {
+			t.Fatalf("save observation rule: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `
+UPDATE ha_observation_rules SET recorded_from=now()-interval '1 day', maintained_at=now()-interval '1 day'
+WHERE family_id=$1`, familyID); err != nil {
+			t.Fatal(err)
+		}
+		observed := time.Now().UTC().Add(-time.Second)
+		change := homeassistant.StateTransition{
+			EntityID: "sensor.washer", From: "running", To: "completed",
+			ChangedFrom: observed.Add(-time.Minute), ChangedAt: observed,
+		}
+		for i := 0; i < 2; i++ {
+			if err := events.RecordTransition(ctx, targets[1], change, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		zone, err := time.LoadLocation("Asia/Shanghai")
+		if err != nil {
+			t.Fatal(err)
+		}
+		day := observed.In(zone).Format(time.DateOnly)
+		result, err := events.ObservationReport(ctx, familyID, "owner", day)
+		if err != nil || len(result.Events) != 1 || result.Events[0].Count != 1 ||
+			len(result.Maintenance) != 1 || !result.Maintenance[0].Due {
+			t.Fatalf("wrong daily report or cycle total: %#v %v", result, err)
+		}
+		hidden, err := events.ObservationReport(ctx, familyID, "member", day)
+		if err != nil || len(hidden.Events) > 0 || len(hidden.Maintenance) > 0 {
+			t.Fatalf("invisible HA entity in report: %#v %v", hidden, err)
+		}
+		completion := homeassistant.MaintenanceRequest{IntegrationID: integrationID, EntityID: "sensor.washer"}
+		for i := 0; i < 2; i++ {
+			saved, err := events.CompleteMaintenance(ctx, familyID, "owner", completion, productID)
+			if err != nil || !saved {
+				t.Fatalf("save or retry maintenance: %v", err)
+			}
+		}
+		after, err := events.ObservationReport(ctx, familyID, "owner", day)
+		if err != nil || len(after.Maintenance) != 1 || after.Maintenance[0].Due || after.Maintenance[0].Cycles != 0 {
+			t.Fatalf("maintenance did not reset cycles: %#v %v", after, err)
+		}
+	})
+
 	event := homeassistant.HAEvent{
 		IntegrationID: integrationID, EntityID: "sensor.washer", Domain: "sensor",
 		ApplianceRunID: "cycle-one", ObservedRuleID: rule.ID, ObservedStartAt: start,

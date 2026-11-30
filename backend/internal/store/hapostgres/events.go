@@ -32,11 +32,12 @@ WITH doors AS (
          AS door(integration_id uuid, entity_id text)
 )
 SELECT i.family_id::text, i.id::text, e.entity_id, e.domain, e.name, f.time_zone,
-       COALESCE(linkage.rule_id, '')
+       COALESCE(linkage.rule_id, ''), d.entity_id IS NOT NULL, obs.entity_id IS NOT NULL
 FROM ha_entities e
 JOIN ha_integrations i ON i.id = e.integration_id AND i.family_id = e.family_id
 JOIN families f ON f.id = i.family_id AND f.deleted_at IS NULL
 LEFT JOIN doors d ON d.integration_id = i.id AND d.entity_id = e.entity_id AND e.domain = 'binary_sensor'
+LEFT JOIN ha_observation_rules obs ON obs.family_id=e.family_id AND obs.entity_id=e.id
 LEFT JOIN LATERAL (
     SELECT min(r.id::text) AS rule_id
     FROM ha_linkage_rules r
@@ -47,7 +48,7 @@ LEFT JOIN LATERAL (
     HAVING count(*) = 1
 ) linkage ON true
 WHERE i.enabled AND i.deleted_at IS NULL AND e.deleted_at IS NULL
-  AND (d.entity_id IS NOT NULL OR linkage.rule_id IS NOT NULL)
+  AND (d.entity_id IS NOT NULL OR linkage.rule_id IS NOT NULL OR obs.entity_id IS NOT NULL)
 ORDER BY i.id, e.entity_id`, string(config))
 	if err != nil {
 		return nil, fmt.Errorf("list HA event targets: %w", err)
@@ -57,7 +58,7 @@ ORDER BY i.id, e.entity_id`, string(config))
 	for rows.Next() {
 		var target homeassistant.EventTarget
 		if err := rows.Scan(&target.FamilyID, &target.IntegrationID, &target.EntityID, &target.Domain,
-			&target.Name, &target.TimeZone, &target.LinkageRuleID); err != nil {
+			&target.Name, &target.TimeZone, &target.LinkageRuleID, &target.Door, &target.Observed); err != nil {
 			return nil, fmt.Errorf("read HA event target: %w", err)
 		}
 		targets = append(targets, target)

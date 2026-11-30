@@ -79,11 +79,17 @@ type EventTarget struct {
 	Name          string
 	TimeZone      string
 	LinkageRuleID string
+	Door          bool
+	Observed      bool
 }
 
 type EventStore interface {
 	ListEventTargets(context.Context, []NightDoor) ([]EventTarget, error)
 	ClaimDoorOpening(context.Context, EventTarget, time.Time) (bool, error)
+}
+
+type ObservationStore interface {
+	RecordTransition(context.Context, EventTarget, StateTransition, bool) error
 }
 
 type EventClient interface {
@@ -231,7 +237,17 @@ func (m *EventMonitor) handleChange(ctx context.Context, connection eventConnect
 	if err != nil || current.BaseURL != connection.baseURL || token != connection.token {
 		return
 	}
-	if event, ok := applianceEvent(target, change); ok {
+	event, appliance := applianceEvent(target, change)
+	if store, ok := m.Store.(ObservationStore); ok {
+		defer func() {
+			recordCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			if err := store.RecordTransition(recordCtx, target, change, appliance && event.State == "completed"); err != nil && ctx.Err() == nil {
+				log.Printf("HA event timeline write failed for integration %s", target.IntegrationID)
+			}
+		}()
+	}
+	if appliance {
 		trusted := TrustedEventContext(ctx, target.FamilyID, target.IntegrationID)
 		if _, err := m.Service.processTrustedHAEvent(trusted, target.FamilyID, event); err != nil {
 			if !isNotFound(err) && ctx.Err() == nil {

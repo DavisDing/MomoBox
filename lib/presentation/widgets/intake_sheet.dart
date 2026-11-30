@@ -1,3 +1,4 @@
+import 'household_ai_fields.dart';
 import '../../app/momo_typography.dart';
 import 'dart:async';
 import 'dart:io';
@@ -304,13 +305,56 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       final result = await ref.read(barcodeLookupServiceProvider).lookup(barcode);
       if (!isCurrent()) return;
       if (result == null) {
-        _message('已识别条码。可拍包装补充资料，或手动填写。');
+        await _completeBarcodeFromPackage(isCurrent);
         return;
       }
       final apply = await _showBarcodeResult(result);
       if (apply == true && isCurrent()) _applyBarcodeResult(result);
     } catch (error) {
       if (isCurrent()) _message('条码已填写；信息查询失败：$error');
+    }
+  }
+
+  Future<void> _completeBarcodeFromPackage(bool Function() isCurrent) async {
+    final usePhoto = await confirmHousehold(context,
+      title: '没有查到这个条码',
+      body: '可以拍摄包装，用 NAS 识别文字并请 AI 补充商品资料。确认入库后，家庭库存会记住此条码。',
+      action: '拍摄或选择包装',
+    );
+    if (!usePhoto || !mounted || !isCurrent()) return;
+    final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
+    final image = await pickHouseholdPhoto(context);
+    if (image == null || !isCurrent() ||
+        workspace != ref.read(syncWorkspaceIdentityProvider)?.encode()) {
+      return;
+    }
+    setState(() => _recognizing = true);
+    bool sameWorkspace() => mounted &&
+        workspace == ref.read(syncWorkspaceIdentityProvider)?.encode();
+    try {
+      final media = ref.read(mediaServiceProvider);
+      final ai = ref.read(aiDraftServiceProvider);
+      final asset = await media.attachImage(
+        source: image, entityType: 'intake_draft',
+        entityId: _mediaDraftId, type: MediaAssetType.productImage,
+      );
+      if (!sameWorkspace()) return;
+      final text = (await media.runOcr(asset)).trim();
+      if (!sameWorkspace()) return;
+      if (text.isEmpty) {
+        _message('包装没有识别到文字，仍可手动填写。');
+        return;
+      }
+      final allowed = await _confirmAiUpload(text.length);
+      if (allowed != true || !sameWorkspace()) return;
+      final suggestion = await ai.parseOcrText(text);
+      if (!sameWorkspace()) return;
+      final apply = await _showAiSuggestion(suggestion);
+      if (apply == true && sameWorkspace()) _applyAiSuggestion(suggestion);
+    } catch (_) {
+      if (sameWorkspace()) _message('包装识别失败，条码已保留，可以手动填写。');
+    } finally {
+      if (mounted) setState(() => _recognizing = false);
     }
   }
 

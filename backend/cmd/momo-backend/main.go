@@ -365,8 +365,10 @@ func serve(ctx context.Context) error {
 	syncRepository := syncpostgres.New(db, syncpostgres.WithHomeAssistantExecutor(haSyncExecutor))
 	syncService := syncservice.NewService(syncRepository)
 
+	haEvents := hapostgres.NewEventRepository(db)
 	businessRoutes := httpapi.NewRouter(httpapi.Dependencies{
 		Processing:    processing.New(db, processing.AIFromEnv()),
+		HAEvents:      haEvents,
 		Auth:          authService,
 		Family:        familyService,
 		Devices:       deviceService,
@@ -392,7 +394,7 @@ func serve(ctx context.Context) error {
 	}
 	monitor := homeassistant.EventMonitor{
 		Service: haDomainService,
-		Store:   hapostgres.NewEventRepository(db),
+		Store:   haEvents,
 		Client:  haClient,
 		Doors:   doors,
 	}
