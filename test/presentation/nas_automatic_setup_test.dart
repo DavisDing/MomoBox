@@ -262,6 +262,16 @@ void main() {
     'mismatched setup retains old records until the user confirms a reset',
     () async {
       await prepareMismatchedFamily();
+      await db.customStatement(
+        'CREATE VIRTUAL TABLE media_ocr_fts USING fts5(ocr_text)',
+      );
+      await db.customStatement(
+        'INSERT INTO media_ocr_fts (ocr_text) VALUES (?)',
+        ['旧家庭说明书'],
+      );
+      final oldOcrIndex = db.customSelect(
+        "SELECT 1 FROM sqlite_master WHERE name = 'media_ocr_fts'",
+      );
       expect(engine.bootstraps, 0);
       expect(
         (await SyncWorkspaceRepository(db).readOwner())!.familyId,
@@ -269,6 +279,7 @@ void main() {
       );
       expect(await db.select(db.products).get(), hasLength(1));
       expect(await db.select(db.syncOutbox).get(), hasLength(1));
+      expect(await oldOcrIndex.get(), hasLength(1));
       expect(mediaCleanups, 0);
 
       await setup.resetLocalWorkspace(setup.state);
@@ -278,6 +289,7 @@ void main() {
       expect(await db.select(db.products).get(), isEmpty);
       expect(await db.select(db.stockMovements).get(), isEmpty);
       expect(await db.select(db.syncOutbox).get(), isEmpty);
+      expect(await oldOcrIndex.get(), isEmpty);
       expect(mediaCleanups, 1);
       final current = (await SyncWorkspaceRepository(db).readOwner())!;
       expect(current.familyId, 'family');

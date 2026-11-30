@@ -1,6 +1,5 @@
 import '../../domain/models/nas_ai_model.dart';
 import 'dart:async';
-import '../../application/legacy_client_settings_cleanup.dart';
 import '../../data/nas/nas_api_client.dart';
 import 'nas_setup_controller.dart';
 import '../../application/ai_inventory_action_service.dart';
@@ -605,10 +604,6 @@ final nasAccountProvider = StateNotifierProvider<NasAccountController, NasAccoun
   return controller;
 });
 
-final legacyClientCleanupProvider = FutureProvider<void>(
-  (ref) => LegacyClientSettingsCleanup(ref.watch(databaseProvider)).run(),
-);
-
 final nasSetupProvider =
     StateNotifierProvider<NasSetupController, NasSetupState>((ref) {
       final controller = NasSetupController(
@@ -947,10 +942,6 @@ final syncSchedulerProvider = Provider<SyncScheduler>((ref) {
   return scheduler;
 });
 
-final nasAccountStatusProvider = Provider<NasAccountStatus>((ref) {
-  return ref.watch(nasAccountProvider).status;
-});
-
 final nasAuthStateProvider = Provider<NasAuthSnapshot>((ref) {
   return ref.watch(nasAccountProvider).auth;
 });
@@ -959,33 +950,8 @@ final nasFamilyStateProvider = Provider<NasFamilyState>((ref) {
   return ref.watch(nasAccountProvider).family;
 });
 
-final nasFamilyStatusProvider = Provider<NasFamilyStatus>((ref) {
-  return ref.watch(nasFamilyStateProvider).status;
-});
-
 final nasDeviceStateProvider = Provider<NasDeviceState>((ref) {
   return ref.watch(nasAccountProvider).devices;
-});
-
-final nasDeviceStatusProvider = Provider<NasDeviceStatus>((ref) {
-  return ref.watch(nasDeviceStateProvider).status;
-});
-
-final nasAccountLoadingProvider = Provider<bool>((ref) {
-  return ref.watch(nasAccountProvider).isLoading;
-});
-
-final nasAccountErrorProvider = Provider<String?>((ref) {
-  return ref.watch(nasAccountProvider).errorMessage;
-});
-
-final nasFamilyErrorProvider = Provider<String?>((ref) {
-  final family = ref.watch(nasFamilyStateProvider);
-  return family.errorMessage ?? family.membersErrorMessage;
-});
-
-final nasDeviceErrorProvider = Provider<String?>((ref) {
-  return ref.watch(nasDeviceStateProvider).errorMessage;
 });
 
 final publicWeatherServiceProvider = Provider<PublicWeatherService>((ref) {

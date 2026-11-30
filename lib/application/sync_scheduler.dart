@@ -69,7 +69,6 @@ class SyncScheduler with WidgetsBindingObserver {
   // Engine/session invalidation is stronger than a background/offline hint.
   int _engineRevision = 0;
 
-  bool get isForeground => _isForeground;
   NetworkAvailability get networkAvailability => _networkAvailability;
 
   /// Rebind on authenticated scope/repository changes. This does not mutate
@@ -316,8 +315,6 @@ class SyncScheduler with WidgetsBindingObserver {
       _ensurePeriodicPull();
     });
   }
-
-  void onNetworkAvailable() => _handleNetworkAvailability(NetworkAvailability.online);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {

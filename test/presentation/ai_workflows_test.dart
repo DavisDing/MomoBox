@@ -54,7 +54,6 @@ void main() {
     ));
     await tester.pumpWidget(ProviderScope(overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref)=>Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith((ref)=>Stream.value(false)),
       databaseProvider.overrideWithValue(db),
@@ -119,7 +118,6 @@ void main() {
       }})));
     await tester.pumpWidget(ProviderScope(overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref)=>Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith((ref)=>Stream.value(false)),
       databaseProvider.overrideWithValue(db),
@@ -171,14 +169,13 @@ void main() {
 
   testWidgets('离开并重开助手页面保留在途回复和历史，无需新增会话', (tester) async {
     final settings = MemorySettingsRepository();
-    settings.values['ai_assistant_context_consent_v2'] = 'true';
+    settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
     addTearDown(settings.close);
     final assistant = _PendingAssistant();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref)=>Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith((ref)=>Stream.value(false)),
           settingsRepositoryProvider.overrideWithValue(settings),
@@ -249,7 +246,6 @@ void main() {
       ProviderScope(
         overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref)=>Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith((ref)=>Stream.value(false)),
           themeNameProvider.overrideWith((ref) => Stream.value('default')),
@@ -284,7 +280,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(430, 950));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final settings = MemorySettingsRepository();
-    settings.values['ai_assistant_context_consent_v2'] = 'true';
+    settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
     addTearDown(settings.close);
     settings.values[AiInventoryActionService.permissionKey] = 'true';
     final db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -312,7 +308,6 @@ void main() {
       ProviderScope(
         overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref)=>Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith((ref)=>Stream.value(false)),
           databaseProvider.overrideWithValue(db),

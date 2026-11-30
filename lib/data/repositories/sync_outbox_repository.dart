@@ -1599,30 +1599,6 @@ class SyncOutboxRepository {
     return row == null ? null : _conflictFromRecord(row);
   }
 
-  Future<void> saveConflictCursor({
-    required String scopeId,
-    required String changeId,
-    required int cursor,
-  }) async {
-    await _saveInternalSetting(
-      'sync_conflict_cursor:$scopeId:$changeId',
-      '$cursor',
-    );
-  }
-
-  Future<int?> getConflictCursor({required String scopeId, required String changeId}) async {
-    final row = await (_database.select(_database.appSettings)
-          ..where((setting) => setting.key.equals('sync_conflict_cursor:$scopeId:$changeId')))
-        .getSingleOrNull();
-    return row == null ? null : int.tryParse(row.value);
-  }
-
-  Future<void> clearConflictCursor({required String scopeId, required String changeId}) async {
-    await (_database.delete(_database.appSettings)
-          ..where((setting) => setting.key.equals('sync_conflict_cursor:$scopeId:$changeId')))
-        .go();
-  }
-
   Future<List<SyncConflictEntry>> listOpenConflicts({
     required String scopeId,
     int limit = 100,

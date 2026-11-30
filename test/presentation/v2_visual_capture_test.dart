@@ -83,7 +83,6 @@ void main() {
             ProviderScope(
               overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
                 databaseProvider.overrideWithValue(database),
                 syncNetworkStatusSourceProvider.overrideWithValue(
                   _OfflineNetwork(),

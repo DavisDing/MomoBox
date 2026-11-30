@@ -96,40 +96,23 @@ func TestSchemaIdentityCheck(t *testing.T) {
 	})
 }
 
-func TestSchemaCheckKeepsPinnedLegacyCompatibilityReadOnly(t *testing.T) {
-	dir := "../../migrations"
-	files, err := loadMigrationFiles(dir)
+func TestSchemaCheckRejectsSQLOnlyBootstrapMarker(t *testing.T) {
+	files, err := loadMigrationFiles("../../migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var records []MigrationRecord
+	records := make([]MigrationRecord, 0, len(files))
 	for _, file := range files {
-		hash := file.checksum
+		checksum := file.checksum
 		if file.version == 1 {
-			hash = file.legacyChecksum
+			checksum = "sha256:0001-initial-schema-v1"
 		}
-		records = append(records, MigrationRecord{Version: file.version, Name: file.name, Checksum: hash})
+		records = append(records, MigrationRecord{Version: file.version, Name: file.name, Checksum: checksum})
 	}
-	err = CheckMigrationSchema(context.Background(), dir, func(context.Context) ([]MigrationRecord, error) { return records, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if records[0].Checksum != files[0].legacyChecksum {
-		t.Fatal("legacy checksum changed")
-	}
-	// A modified file must not exploit its old textual marker as approval.
-	copyDir := t.TempDir()
-	for _, file := range files {
-		contents := file.contents
-		if file.version == 1 {
-			contents += "\n-- edited\n"
-		}
-		if err := os.WriteFile(filepath.Join(copyDir, file.name), []byte(contents), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	err = CheckMigrationSchema(context.Background(), copyDir, func(context.Context) ([]MigrationRecord, error) { return records, nil })
+	err = CheckMigrationSchema(context.Background(), "../../migrations", func(context.Context) ([]MigrationRecord, error) {
+		return records, nil
+	})
 	if !errors.Is(err, ErrMigrationChecksumMismatch) {
-		t.Fatalf("modified legacy file accepted: %v", err)
+		t.Fatalf("legacy SQL-only marker accepted: %v", err)
 	}
 }

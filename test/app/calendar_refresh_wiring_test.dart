@@ -82,7 +82,6 @@ void main() {
     ]);
     final container = ProviderContainer(overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
       appRouterProvider.overrideWithValue(router),
       calendarClockProvider.overrideWithValue(() => now),
       syncSchedulerProvider.overrideWithValue(scheduler),
@@ -155,7 +154,6 @@ void main() {
     ]);
     final container = ProviderContainer(overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
       appRouterProvider.overrideWithValue(router),
       calendarClockProvider.overrideWithValue(() => DateTime.utc(2026, 11, 2, 4)),
       syncSchedulerProvider.overrideWithValue(scheduler),

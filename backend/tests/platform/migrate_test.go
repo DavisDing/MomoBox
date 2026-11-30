@@ -89,16 +89,6 @@ func (tx *migrationFakeTx) InsertMigration(_ context.Context, record platform.Mi
 	return nil
 }
 
-func (tx *migrationFakeTx) UpdateMigrationChecksum(_ context.Context, version int64, checksum string) error {
-	record, ok := tx.working[version]
-	if !ok {
-		return errors.New("migration record not found")
-	}
-	record.Checksum = checksum
-	tx.working[version] = record
-	return nil
-}
-
 func (tx *migrationFakeTx) Commit() error {
 	if tx.committed {
 		return nil

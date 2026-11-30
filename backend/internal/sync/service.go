@@ -49,10 +49,6 @@ func NewService(repository Repository) *Service {
 	return &Service{repository: repository}
 }
 
-func NewSyncService(repository Repository) *Service {
-	return NewService(repository)
-}
-
 func (s *Service) Bootstrap(ctx context.Context, request BootstrapRequest) (BootstrapResponse, error) {
 	if err := validateDeviceID(request.DeviceID); err != nil {
 		return BootstrapResponse{}, err

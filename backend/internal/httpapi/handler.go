@@ -180,14 +180,6 @@ func (h *Handler) method(w http.ResponseWriter, r *http.Request, want string) bo
 	return false
 }
 
-func bearerToken(r *http.Request) string {
-	parts := strings.Fields(strings.TrimSpace(r.Header.Get("Authorization")))
-	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
-		return parts[1]
-	}
-	return ""
-}
-
 func (h *Handler) actor(claims auth.AccessTokenClaims) (syncdevice.Actor, homeassistant.Actor) {
 	return syncdevice.Actor{UserID: claims.UserID, FamilyID: claims.FamilyID, Role: syncdevice.Role(claims.Role), DeviceID: claims.DeviceID}, homeassistant.Actor{UserID: claims.UserID, FamilyID: claims.FamilyID, Role: homeassistant.Role(claims.Role), DeviceID: claims.DeviceID}
 }

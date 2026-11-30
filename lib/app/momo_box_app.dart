@@ -77,7 +77,6 @@ class _MomoBoxAppState extends ConsumerState<MomoBoxApp> {
   @override
   void initState() {
     super.initState();
-    ref.read(legacyClientCleanupProvider.future).catchError((_) {});
     ref.listenManual<CalendarRefreshScheduler>(
       calendarRefreshSchedulerProvider,
       (previous, next) {

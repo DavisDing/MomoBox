@@ -654,7 +654,7 @@ Future<void> _pumpSheet(WidgetTester tester, AppDatabase database) async {
     ProviderScope(
       overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),databaseProvider.overrideWithValue(database)],
+          databaseProvider.overrideWithValue(database)],
       child: MaterialApp(
         home: Builder(
           builder: (context) => Scaffold(
@@ -720,7 +720,7 @@ Future<void> _pumpScreen(WidgetTester tester, AppDatabase database, Widget child
     ProviderScope(
       overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),databaseProvider.overrideWithValue(database)],
+          databaseProvider.overrideWithValue(database)],
       child: MaterialApp(home: Scaffold(body: child)),
     ),
   );
@@ -732,7 +732,7 @@ Future<void> _pumpApp(WidgetTester tester, AppDatabase database) async {
     ProviderScope(
       overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),databaseProvider.overrideWithValue(database)],
+          databaseProvider.overrideWithValue(database)],
       child: const MomoBoxApp(enableMediaReconciliation: false),
     ),
   );

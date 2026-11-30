@@ -527,39 +527,6 @@ type linkageSuggestionJSON struct {
 	ResolvedBy           string                    `json:"resolved_by,omitempty"`
 }
 
-type haEventJSON struct {
-	IntegrationID string         `json:"integration_id"`
-	EntityID      string         `json:"entity_id"`
-	ApplianceRunID string        `json:"appliance_run_id"`
-	Domain        string         `json:"domain"`
-	State         string         `json:"state"`
-	PreviousState string         `json:"previous_state,omitempty"`
-	OccurredAt    time.Time      `json:"occurred_at"`
-	Attributes    map[string]any `json:"attributes,omitempty"`
-}
-
-type applianceRunJSON struct {
-	ID             string     `json:"id"`
-	FamilyID       string     `json:"family_id"`
-	RuleID         string     `json:"rule_id"`
-	ApplianceRunID string     `json:"appliance_run_id"`
-	IntegrationID  string     `json:"integration_id"`
-	EntityID       string     `json:"entity_id"`
-	Domain         string     `json:"domain"`
-	Status         string     `json:"status"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-}
-
-type eventProcessResponseJSON struct {
-	Run        *applianceRunJSON      `json:"run,omitempty"`
-	Suggestion *linkageSuggestionJSON `json:"suggestion,omitempty"`
-	Duplicate  bool                   `json:"duplicate"`
-	AuditID    string                 `json:"audit_id,omitempty"`
-}
-
 type resolveLinkageSuggestionJSON struct {
 	Decision homeassistant.SuggestionDecision `json:"decision"`
 }
@@ -610,18 +577,6 @@ func linkageSuggestionResponse(value homeassistant.LinkageSuggestion) linkageSug
 		purchase = append(purchase, purchaseSuggestionJSON{ProductID: item.ProductID, ProductName: item.ProductName, Quantity: item.Quantity, Unit: item.Unit})
 	}
 	return linkageSuggestionJSON{ID: value.ID, FamilyID: value.FamilyID, RuleID: value.RuleID, RecipeID: value.RecipeID, ApplianceRunID: value.ApplianceRunID, Status: value.Status, RequiresConfirmation: value.RequiresConfirmation, PurchaseSuggestions: purchase, CreatedAt: value.CreatedAt, ResolvedAt: value.ResolvedAt, ResolvedBy: value.ResolvedBy}
-}
-
-func eventProcessResponse(value homeassistant.EventProcessResult) eventProcessResponseJSON {
-	response := eventProcessResponseJSON{Duplicate: value.Duplicate, AuditID: value.AuditID}
-	if value.Run != nil {
-		response.Run = &applianceRunJSON{ID: value.Run.ID, FamilyID: value.Run.FamilyID, RuleID: value.Run.RuleID, ApplianceRunID: value.Run.ApplianceRunID, IntegrationID: value.Run.IntegrationID, EntityID: value.Run.EntityID, Domain: value.Run.Domain, Status: value.Run.Status, StartedAt: value.Run.StartedAt, CompletedAt: value.Run.CompletedAt, CreatedAt: value.Run.CreatedAt, UpdatedAt: value.Run.UpdatedAt}
-	}
-	if value.Suggestion != nil {
-		mapped := linkageSuggestionResponse(*value.Suggestion)
-		response.Suggestion = &mapped
-	}
-	return response
 }
 
 func (h *Handler) listConsumableGroups(w http.ResponseWriter, r *http.Request) {

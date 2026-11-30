@@ -1,5 +1,4 @@
-import os
-import math
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 W, H = 1680, 1600
@@ -327,7 +326,6 @@ top_draw = ImageDraw.Draw(canvas)
 top_draw.text((140, 42), "HyperOS × iOS 融合风格 · 悬浮毛玻璃底栏体系规范", font=get_font(30, bold=True), fill=(18, 20, 24))
 top_draw.text((140, 82), "彻底抛弃贴底通栏传统底栏：左右留白 28dp、离底 48dp、圆角 36dp 胶囊形容器，85% 白色/深色毛玻璃，内容自然穿透底层", font=get_font(16), fill=(100, 105, 115))
 
-os.makedirs("mockups/preview", exist_ok=True)
-out_path = "mockups/preview/momo_floating_dock_preview.png"
+out_path = Path(__file__).resolve().parents[1] / "momo_floating_dock_preview.png"
 canvas.save(out_path, quality=95)
 print(f"Rendered successfully to {out_path}")

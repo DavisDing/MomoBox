@@ -156,8 +156,8 @@ UNION SELECT scope_id FROM sync_applied_changes
     await _database.delete(_database.syncOutbox).go();
     await _database.delete(_database.syncAppliedChanges).go();
     await _database.delete(_database.syncStates).go();
+    await _database.customStatement('DROP TABLE IF EXISTS media_ocr_fts');
     for (final table in [
-      'media_ocr_fts',
       'backend_media_state',
       'backend_media_reassign',
       'stock_movement_sources',

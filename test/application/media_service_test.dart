@@ -48,12 +48,16 @@ void main() {
   expect(await h.storage.existingPaths(),isEmpty);
   expect((await h.otherService.reconcile()).deletedMetadata,0);
  });
- test('OCR and cleanup share one media queue and NAS result updates local search cache',() async {
+ test('OCR and cleanup share one media queue and NAS result updates local OCR text',() async {
   final h=await _Harness.create();final asset=await h.seed('image');final gate=h.gate();h.backend.ocrGate=gate;
   final ocr=h.track(h.service.runOcr(asset));await gate.entered.future;
   final cleanup=h.track(h.otherService.reconcile());await _drainMicrotasks();expect(h.repository.activeLoads,0);
   gate.release();expect(await ocr,'NAS text');await cleanup;
   expect((await h.repository.loadAllActive()).single.ocrText,'NAS text');
+  final obsoleteIndex = await h.database.customSelect(
+    "SELECT 1 FROM sqlite_master WHERE name = 'media_ocr_fts'",
+  ).get();
+  expect(obsoleteIndex, isEmpty);
  });
  test('offline user writes are rejected before creating source files',() async {
   final h=await _Harness.create();final readOnly=MediaService(h.repository,h.storage,backend:h.backend,

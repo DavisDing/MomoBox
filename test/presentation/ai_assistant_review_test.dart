@@ -155,7 +155,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1000, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final settings = MemorySettingsRepository();
-      settings.values['ai_assistant_context_consent_v2'] = 'true';
+      settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
       addTearDown(settings.close);
       await tester.pumpWidget(ProviderScope(
         overrides: [
@@ -196,7 +196,7 @@ Future<void> _pumpAssistant(WidgetTester tester, _ControlledAssistant service) a
   await tester.binding.setSurfaceSize(const Size(1000, 1100));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final settings = MemorySettingsRepository();
-  settings.values['ai_assistant_context_consent_v2'] = 'true';
+  settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
   addTearDown(settings.close);
   await tester.pumpWidget(ProviderScope(
     overrides: [

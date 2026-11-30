@@ -91,14 +91,14 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 
 NAS 阶段已实现 Go 后端基础能力：家庭账号与成员、同步设备、增量同步、库存命令、PostgreSQL migration、Home Assistant 外部连接/发现/实体权限/typed control，以及独立 Dockerfile、双服务 Compose、PostgreSQL 备份恢复与安全更新脚本。GitHub Actions 会在默认分支后端变更通过 Go 测试、vet 和双架构 Buildx 构建后发布公开 GHCR `latest`/`sha-<commit>` 镜像，并在正式产品 Release 发布 `vX.Y.Z` 镜像；NAS 生产部署必须在 `.env` 中固定到版本标签、`sha-<commit>` 或 digest，不使用 `latest` 作为默认部署值；首次发布后仍需在 GitHub Packages 将该包设为 Public。**历史基线记录（superseded，非 2026-10-07 工作区验收）**：此前记录 Go 测试、vet、Linux 二进制构建和静态契约检查通过；因本机无 Docker/PostgreSQL 客户端，镜像构建、Compose 启动、真实 migration/备份恢复、HA 实机联调及 Flutter 端到端联调仍为 `NOT_EXECUTED`。
 
-说明书外部搜索和基于本地 OCR 片段的问答已接入商品详情页；7/30/90 天统计服务与图表页面、采购建议基础、远端冲突 API 与最小解决 UI 已落地。社区共享数据仍未实现；snapshot 跨实体非全事务是 2026-09-27 基线，本批次原子写入改动见下方 2026-10-03 更新。部分实体同步与真实 NAS/HA/端到端联调仍需后续完成或验证。
+说明书外部搜索和基于 NAS OCR 片段的问答已接入商品详情页；手机缓存 OCR 文本用于展示和同步。7/30/90 天统计服务与图表页面、采购建议基础、远端冲突 API 与最小解决 UI 已落地。社区共享数据仍未实现；snapshot 跨实体非全事务是 2026-09-27 基线，本批次原子写入改动见下方 2026-10-03 更新。部分实体同步与真实 NAS/HA/端到端联调仍需后续完成或验证。
 
 ## 7. 开发规则
 
 - 先读取 docs 和当前代码，再修改；
 - 小范围修改，保护已确认 UI；
 - Controller 不堆业务，业务规则放 Application/Domain；
-- 修改数据库结构必须增加 schemaVersion 和迁移；
+- 开发阶段的结构改动可直接更新初始化定义并用新库验证。NAS 启动继续严格核对台账和 SQL 校验和；
 - 不把 Mock 当真实能力，不伪造测试结果；
 - 本机没有 Flutter 时不得声称已通过 analyze/test/build；应标记 `NOT_EXECUTED`，交给 GitHub Actions 验证。
 

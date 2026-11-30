@@ -150,8 +150,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _checkingConsent = true;
     try {
       final settings = ref.read(settingsRepositoryProvider);
-      final backendMode = (await settings.getValue('nas_server_url'))?.trim().isNotEmpty == true;
-      final consentKey = backendMode ? 'ai_assistant_context_consent_backend_v1' : 'ai_assistant_context_consent_v2';
+      const consentKey = 'ai_assistant_context_consent_backend_v1';
       if (await settings.getValue(consentKey) != 'true') {
         if (!mounted) return;
         final consent = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(

@@ -54,7 +54,6 @@ type MigrationTransaction interface {
 	AppliedMigrations(context.Context) ([]MigrationRecord, error)
 	ExecuteMigration(context.Context, string) error
 	InsertMigration(context.Context, MigrationRecord) error
-	UpdateMigrationChecksum(context.Context, int64, string) error
 	Commit() error
 	Rollback() error
 }
@@ -69,31 +68,18 @@ type SQLMigrationRunner struct {
 }
 
 type migrationFile struct {
-	version         int64
-	name            string
-	contents        string
-	checksum        string
-	legacyChecksum  string
-	legacyName      string
-	legacyVersion   int64
-	hasLegacyMarker bool
+	version  int64
+	name     string
+	contents string
+	checksum string
 }
 
 var migrationFilenamePattern = regexp.MustCompile(`^(\d+)_([A-Za-z0-9][A-Za-z0-9._-]*)\.sql$`)
-var legacyMigrationRecordPattern = regexp.MustCompile(`(?is)INSERT\s+INTO\s+schema_migrations\s*\(\s*version\s*,\s*name\s*,\s*checksum\s*\)\s*VALUES\s*\(\s*(\d+)\s*,\s*'((?:''|[^'])*)'\s*,\s*'([^']*)'\s*\)`)
 
 const sqlSpaceAndComments = `\s*(?:(?:--[^\n]*(?:\n|$)|/\*.*?\*/)\s*)*`
 
 var leadingBeginPattern = regexp.MustCompile(`(?is)^` + sqlSpaceAndComments + `BEGIN\s*;`)
 var trailingCommitPattern = regexp.MustCompile(`(?is);` + sqlSpaceAndComments + `COMMIT\s*;` + sqlSpaceAndComments + `$`)
-
-// legacyMigrationChecksums contains the exact file checksum for migrations
-// whose SQL historically inserted a non-cryptographic compatibility marker.
-// A legacy marker is accepted only for this immutable file identity; otherwise
-// editing a legacy migration could silently bypass checksum verification.
-var legacyMigrationChecksums = map[int64]string{
-	1: "sha256:51bf0b495c5f3495031352f3a0ef7f07e00b630c97a74d04dd4e7a1a674415e7",
-}
 
 func (r SQLMigrationRunner) Run(ctx context.Context) error {
 	if strings.TrimSpace(r.DatabaseURL) == "" {
@@ -180,12 +166,6 @@ func loadMigrationFiles(directory string) ([]migrationFile, error) {
 			contents: string(contents),
 			checksum: checksumMigration(contents),
 		}
-		if legacyVersion, legacyName, legacyChecksum, ok := parseLegacyMigrationRecord(migration.contents); ok {
-			migration.legacyVersion = legacyVersion
-			migration.legacyName = legacyName
-			migration.legacyChecksum = legacyChecksum
-			migration.hasLegacyMarker = true
-		}
 		seenVersions[version] = entry.Name()
 		migrations = append(migrations, migration)
 	}
@@ -236,11 +216,6 @@ func applyMigration(ctx context.Context, db MigrationDatabase, migration migrati
 		if err := validateMigrationRecord(record, knownMigration); err != nil {
 			return err
 		}
-		if needsLegacyChecksumUpgrade(record, knownMigration) {
-			if err := tx.UpdateMigrationChecksum(ctx, record.Version, knownMigration.checksum); err != nil {
-				return fmt.Errorf("upgrade legacy checksum for version %d: %w", record.Version, err)
-			}
-		}
 	}
 	if requireEmptyBootstrap {
 		for _, record := range applied {
@@ -265,31 +240,8 @@ func applyMigration(ctx context.Context, db MigrationDatabase, migration migrati
 		return fmt.Errorf("execute SQL: %w", err)
 	}
 
-	applied, err = tx.AppliedMigrations(ctx)
-	if err != nil {
-		return fmt.Errorf("read schema_migrations after execution: %w", err)
-	}
-	var record *MigrationRecord
-	for i := range applied {
-		if applied[i].Version == migration.version {
-			candidate := applied[i]
-			record = &candidate
-			break
-		}
-	}
-	if record == nil {
-		if err := tx.InsertMigration(ctx, MigrationRecord{Version: migration.version, Name: migration.name, Checksum: migration.checksum}); err != nil {
-			return fmt.Errorf("record migration: %w", err)
-		}
-	} else {
-		if err := validateMigrationRecord(*record, migration); err != nil {
-			return err
-		}
-		if needsLegacyChecksumUpgrade(*record, migration) {
-			if err := tx.UpdateMigrationChecksum(ctx, migration.version, migration.checksum); err != nil {
-				return fmt.Errorf("upgrade legacy checksum for version %d: %w", migration.version, err)
-			}
-		}
+	if err := tx.InsertMigration(ctx, MigrationRecord{Version: migration.version, Name: migration.name, Checksum: migration.checksum}); err != nil {
+		return fmt.Errorf("record migration: %w", err)
 	}
 
 	return commitMigration(tx)
@@ -302,24 +254,7 @@ func validateMigrationRecord(record MigrationRecord, migration migrationFile) er
 	if record.Checksum == migration.checksum {
 		return nil
 	}
-	if needsLegacyChecksumUpgrade(record, migration) {
-		return nil
-	}
 	return fmt.Errorf("%w: version %d (%s), recorded %q, expected %q", ErrMigrationChecksumMismatch, record.Version, record.Name, record.Checksum, migration.checksum)
-}
-
-func needsLegacyChecksumUpgrade(record MigrationRecord, migration migrationFile) bool {
-	if !migration.hasLegacyMarker ||
-		record.Version != migration.legacyVersion ||
-		record.Name != migration.legacyName ||
-		record.Checksum != migration.legacyChecksum ||
-		migration.legacyChecksum == migration.checksum ||
-		migration.legacyVersion != migration.version ||
-		migration.legacyName != migration.name {
-		return false
-	}
-	expectedChecksum, ok := legacyMigrationChecksums[migration.version]
-	return ok && migration.checksum == expectedChecksum
 }
 
 func commitMigration(tx MigrationTransaction) error {
@@ -332,18 +267,6 @@ func commitMigration(tx MigrationTransaction) error {
 func checksumMigration(contents []byte) string {
 	digest := sha256.Sum256(contents)
 	return "sha256:" + hex.EncodeToString(digest[:])
-}
-
-func parseLegacyMigrationRecord(contents string) (int64, string, string, bool) {
-	matches := legacyMigrationRecordPattern.FindStringSubmatch(contents)
-	if len(matches) != 4 {
-		return 0, "", "", false
-	}
-	version, err := strconv.ParseInt(matches[1], 10, 64)
-	if err != nil || version <= 0 {
-		return 0, "", "", false
-	}
-	return version, strings.ReplaceAll(matches[2], "''", "'"), matches[3], true
 }
 
 // stripOuterTransaction lets the runner own the transaction. Existing SQL
@@ -360,8 +283,6 @@ func stripOuterTransaction(contents string) string {
 type sqlMigrationDatabase struct{ db *sql.DB }
 
 type sqlMigrationTransaction struct{ tx *sql.Tx }
-
-type sqlMigrationRows struct{ rows *sql.Rows }
 
 func newSQLMigrationDatabase(db DB) (MigrationDatabase, bool) {
 	switch value := db.(type) {
@@ -435,19 +356,5 @@ func (tx sqlMigrationTransaction) InsertMigration(ctx context.Context, record Mi
 	return err
 }
 
-func (tx sqlMigrationTransaction) UpdateMigrationChecksum(ctx context.Context, version int64, checksum string) error {
-	_, err := tx.tx.ExecContext(ctx, `UPDATE schema_migrations SET checksum = $1 WHERE version = $2`, checksum, version)
-	return err
-}
-
 func (tx sqlMigrationTransaction) Commit() error   { return tx.tx.Commit() }
 func (tx sqlMigrationTransaction) Rollback() error { return tx.tx.Rollback() }
-
-// ErrMigrationsNotImplemented and PlaceholderMigrationRunner are retained for
-// callers that explicitly test the old platform-only skeleton. Production
-// startup uses SQLMigrationRunner instead.
-var ErrMigrationsNotImplemented = errors.New("database migrations are not implemented in the platform skeleton")
-
-type PlaceholderMigrationRunner struct{}
-
-func (PlaceholderMigrationRunner) Run(context.Context) error { return ErrMigrationsNotImplemented }

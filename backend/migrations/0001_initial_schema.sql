@@ -1,9 +1,5 @@
 -- MomoBox NAS PostgreSQL schema, migration 0001.
 --
--- This migration is intentionally idempotent. It may be executed again after a
--- successful run; existing objects are preserved and the migration record is
--- not duplicated. Future incompatible changes must use a new versioned file.
-
 BEGIN;
 
 -- Serialize migration execution even when more than one backend container
@@ -14,13 +10,6 @@ SET LOCAL TIME ZONE 'UTC';
 SET LOCAL search_path = public;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version       BIGINT PRIMARY KEY,
-    name          TEXT NOT NULL,
-    checksum      TEXT NOT NULL,
-    applied_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
 
 CREATE OR REPLACE FUNCTION momo_set_updated_at()
 RETURNS TRIGGER
@@ -751,30 +740,6 @@ BEGIN
             'trg_' || table_name || '_updated_at', table_name
         );
     END LOOP;
-END;
-$$;
-
--- Record the schema version only after every DDL statement above succeeds.
--- The checksum value is the immutable migration identity used by the SQL-only
--- bootstrap. A future migration must use a new version instead of rewriting
--- this file.
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1
-        FROM schema_migrations
-        WHERE version = 1
-          AND name = '0001_initial_schema.sql'
-          AND checksum = 'sha256:0001-initial-schema-v1'
-    ) THEN
-        NULL;
-    ELSIF EXISTS (SELECT 1 FROM schema_migrations WHERE version = 1) THEN
-        RAISE EXCEPTION
-            'schema migration version 1 is already recorded with a different name or checksum';
-    ELSE
-        INSERT INTO schema_migrations (version, name, checksum)
-        VALUES (1, '0001_initial_schema.sql', 'sha256:0001-initial-schema-v1');
-    END IF;
 END;
 $$;
 

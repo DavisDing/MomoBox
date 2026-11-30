@@ -42,7 +42,7 @@ void main() {
             await tester.pumpWidget(ProviderScope(
               overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),databaseProvider.overrideWithValue(database)],
+          databaseProvider.overrideWithValue(database)],
               child: const MomoBoxApp(enableMediaReconciliation: false),
             ));
             await _frames(tester);

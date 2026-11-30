@@ -181,7 +181,6 @@ class _Fixture {
       ProviderScope(
         overrides: [
           nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
-          legacyClientCleanupProvider.overrideWith((ref) async {}),
           selectedAiModelProvider.overrideWith((ref) => Stream.value(null)),
           aiConfigurationStatusProvider.overrideWith(
             (ref) => Stream.value(false),
