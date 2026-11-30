@@ -1,0 +1,110 @@
+name: MomoBox performance
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_artifact:
+        description: Artifact containing the APK from the release build.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android startup and memory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    continue-on-error: ${{ inputs.release_artifact != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the signed release APK
+        if: inputs.release_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.release_artifact }}
+          path: performance-apk
+
+      - name: Set up Flutter for a standalone run
+        if: inputs.release_artifact == ''
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.9
+          cache: true
+
+      - name: Build a release-mode test APK with the generated development key
+        if: inputs.release_artifact == ''
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.0'
+          scripts/ci/prepare-flutter-platforms.sh
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter build apk --release --target-platform android-x64
+          mkdir -p performance-apk
+          cp build/app/outputs/flutter-apk/app-release.apk performance-apk/
+
+      - name: Run on a fresh Android 16 emulator
+        timeout-minutes: 15
+        env:
+          ANDROID_SERIAL: emulator-5554
+          APK_SOURCE: ${{ inputs.release_artifact != '' && 'release-artifact' || 'standalone-build' }}
+        run: |
+          set -euo pipefail
+          mkdir -p performance-android
+          sudo chmod a+rw /dev/kvm
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          system_image='system-images;android-36;google_apis;x86_64'
+          "$sdk_tools/sdkmanager" --install emulator "$system_image"
+          "$sdk_tools/avdmanager" create avd --name momobox-perf --package "$system_image" --device pixel_6 <<< no
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd momobox-perf -port 5554 -accel on \
+            -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader \
+            > performance-android/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 360s bash -euc '
+            until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do
+              kill -0 "$1"
+              sleep 2
+            done
+          ' _ "$emulator_pid"
+          adb shell wm dismiss-keyguard
+          python3 scripts/ci/measure-performance.py android performance-android/android.json performance-apk/*.apk
+
+      - name: Upload Android performance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-performance-${{ github.sha }}
+          path: performance-android/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  docker:
+    name: Docker startup, sync and resource usage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ inputs.release_artifact != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the backend image from this commit
+        run: docker build --tag momobox-backend:performance backend
+
+      - name: Measure the backend container using an isolated Compose project
+        run: python3 scripts/ci/measure-performance.py docker performance-docker/docker.json
+
+      - name: Upload Docker performance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-performance-${{ github.sha }}
+          path: performance-docker/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14

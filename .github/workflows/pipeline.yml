@@ -405,6 +405,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  performance:
+    name: Performance baseline
+    needs: [prepare, build-release-packages]
+    if: needs.prepare.outputs.release_required == 'true'
+    uses: ./.github/workflows/performance.yml
+    with:
+      release_artifact: momobox-${{ needs.prepare.outputs.tag }}
+
   publish:
     name: Publish image and GitHub Release
     needs: [prepare, build-release-packages]
