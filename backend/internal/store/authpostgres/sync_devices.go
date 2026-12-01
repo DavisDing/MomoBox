@@ -9,10 +9,7 @@ import (
 	"github.com/momobox/backend/internal/syncdevice"
 )
 
-// SyncDeviceRepository is the full device-management adapter used by
-// syncdevice.Service. The schema must provide sync_devices.last_sync_cursor
-// and sync_devices.last_sync_at; see the delivery note for the pending schema
-// dependency.
+// SyncDeviceRepository is the PostgreSQL device adapter used by syncdevice.Service.
 type SyncDeviceRepository struct{ db *sql.DB }
 
 func NewSyncDeviceRepository(db *sql.DB) *SyncDeviceRepository {
@@ -30,7 +27,7 @@ func (r *SyncDeviceRepository) Register(ctx context.Context, device syncdevice.D
 			(id, family_id, user_id, device_name, platform, app_version,
 			 created_at, last_seen_at, last_sync_cursor, last_sync_at)
 		SELECT $1::uuid, fm.family_id, fm.user_id, $4, $5, NULLIF($6, ''),
-		       $7, $8, $9, $10
+		       $7::timestamptz, $8::timestamptz, $9::bigint, $10::timestamptz
 		FROM family_members AS fm
 		JOIN families AS f ON f.id = fm.family_id AND f.deleted_at IS NULL
 		WHERE fm.family_id = $2::uuid

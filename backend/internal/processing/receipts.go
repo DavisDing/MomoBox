@@ -38,7 +38,7 @@ type PriceEntry struct {
 
 func (v Receipt) valid() bool {
 	if !UUID(v.ID) || !validText(v.Store, 1, 255) || !validDay(&v.PurchaseDate) ||
-		!currencyCode.MatchString(v.Currency) || v.TotalMinor == nil || *v.TotalMinor < 0 || *v.TotalMinor > maxAmountMinor ||
+		!validCurrency(v.Currency) || v.TotalMinor == nil || *v.TotalMinor < 0 || *v.TotalMinor > maxAmountMinor ||
 		len(v.Lines) == 0 || len(v.Lines) > 30 {
 		return false
 	}

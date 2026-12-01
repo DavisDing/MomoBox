@@ -25,11 +25,11 @@
 | 提醒 | 商品→家庭→默认30天，关闭不改库存事实 | app_settings作用域覆盖；非空opened_warning_days仍拒绝 |
 | 同步 | 幂等库存命令、不丢本地意图、scope静默才应用权威快照 | 队列/游标/checkpoint/冲突结算/有界前台调度有代码；首次基线、分类出站、完整历史未闭环 |
 | 媒体/备份 | NAS保存和处理图片/OCR，手机暂存及缓存 | 核心JSON排除媒体、身份、密钥、同步现场及已停用手机AI配置 |
-| NAS部署 | Go+PG模块化单体，双服务、固定镜像、无AI服务容器 | docker-compose.yaml和local-build override；health只验证DB连接 |
+| NAS部署 | Go+PG模块化单体，双服务、固定镜像、无AI服务容器 | docker-compose.yaml 和 local-build override；生产 health 检查数据库连接和当前镜像的迁移台账 |
 | 工作区 | 已批准单活跃工作区保护，不自动搬迁 | 第18节；已有未提交实现及本地回归，迁移/多工作区仍待确认，不等于设备验收 |
 | 灾备/时区 | 不假定已解决 | REQUIREMENT D-04/D-07与DR-01～07待确认；epoch/readiness/fencing未实现，D-06窄门禁见第17节 |
 
-当前本地Drift schema 7、PostgreSQL migration 0001～0010、wire schema/protocol 1/1分别版本化；capabilities版本不证明数据库migration完整或历史未回退。
+当前本地 Drift schema 7、PostgreSQL migration 0001～0011、wire schema/protocol 1/1 分别版本化；capabilities版本不证明数据库migration完整或历史未回退。
 
 ## 0.3 文档职责与索引
 
@@ -2036,3 +2036,9 @@ AssistantActionEntry复用次级MomoCapsuleButton，保留原生按钮的焦点/
 手机端移除本地 OCR 全文索引及搜索入口，媒体记录继续缓存 OCR 文本供展示和同步。用户确认重置本机工作区时，同时清除可能曾存储 OCR 副本的旧索引。应用启动使用唯一的 NAS 对话授权键，备份继续过滤已退役的手机 AI 设置和凭据。
 
 移除 NAS 早期手工建库的台账写入和校验和转换，统一由启动 runner 写入并核对实际 SQL 文件的校验和。使用新的专属开发库验证，继续拒绝有业务表却缺少台账的库及校验和不匹配的库。设备导航回归在模拟 NAS 接入状态下覆盖门禁、五个主页面和今日快捷入口。
+
+## 66. 助手通用图片问答
+
+「拍摄」和「上传」将单张图片附在现有输入框上，发送时逐次确认。附图草稿关联当前家庭与会话，可在附件菜单选择原小票识别和核对入库流程。图片问答仅传当前图片、问题和最多六条近期文字，回复按可选择的纯文本展示。对话存档保存图片标记，文字追问可参考前轮回答。
+
+沿用认证后的 `POST /ai/analyze` 和持久幂等回执，`ai_image_input` 声明后端支持图片请求。图片经现有尺寸/字节限制、并发门禁和 JPEG 归一化后交给配置的 AI。两种上游协议各自封装图文消息，失败沿用现有 NAS 备用服务规则，未知结果等待用户核实。无需变更数据库或新增依赖。

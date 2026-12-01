@@ -127,7 +127,9 @@ class HouseholdAiService {
     final answerText = await answer(
       task:
           '提取 OCR 中明确印出的资料。只返回 JSON，字段为 title、body、provider、service_date、'
-          'warranty_until、cost_minor、currency。日期用 YYYY-MM-DD，金额用货币最小单位整数（元乘以 100）；'
+          'warranty_until、cost_minor、currency。日期用 YYYY-MM-DD，币种用 ISO 4217。'
+          '按该币种最小单位转换为整数，例如 12.90 CNY 为 1290，'
+          '1200 JPY 为 1200，1.250 KWD 为 1250；币种不明时省略费用和币种。'
           '不明确就省略，不自行计算保修截止日期。',
       question: '把这份资料做成可编辑的草稿。',
       sources: [
@@ -147,7 +149,9 @@ class HouseholdAiService {
           '{"store":"门店","purchase_date":"YYYY-MM-DD","currency":"CNY","total_minor":1290,'
           '"lines":[{"label":"原始商品行名称","specification":"原文规格","quantity":2,"net_minor":1290,'
           '"discount_minor":100,"product_id":"目录中明确匹配的ID"}]}。'
-          '金额以分表示，net_minor 是整行折后实付，不是单价。优惠只在明确归属时填写；'
+          '币种用 ISO 4217，金额按该币种最小单位表示，例如 12.90 CNY 为 1290，'
+          '1200 JPY 为 1200，1.250 KWD 为 1250；币种不明时省略所有金额和币种。'
+          'net_minor 是整行折后实付，不是单价。优惠只在明确归属时填写；'
           '不编造数量、金额、年份或规格；缺失字段留空。称重数量留空。只提取购买行，最多 30 行，'
           '如果有更多商品返回 {"truncated":true}。'
           '匹配目录仅作建议，要求名称、规格一致，已有明确的别名优先，不确定不填 ID。',

@@ -51,7 +51,8 @@ func (r *DeviceRepository) UpsertDevice(ctx context.Context, record auth.DeviceR
 	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO sync_devices
 			(id, family_id, user_id, device_name, platform, app_version, last_seen_at, created_at)
-		SELECT $1::uuid, fm.family_id, fm.user_id, $4, $5, NULLIF($6, ''), COALESCE($7, $8), $8
+		SELECT $1::uuid, fm.family_id, fm.user_id, $4, $5, NULLIF($6, ''),
+		       COALESCE($7::timestamptz, $8::timestamptz), $8::timestamptz
 		FROM family_members AS fm
 		JOIN families AS f ON f.id = fm.family_id AND f.deleted_at IS NULL
 		WHERE fm.family_id = $2::uuid

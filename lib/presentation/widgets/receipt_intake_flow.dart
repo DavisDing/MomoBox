@@ -23,7 +23,10 @@ class ReceiptRecognitionException implements Exception {
   final String message;
 }
 
-Future<XFile?> pickReceiptImage(BuildContext context) async {
+Future<XFile?> pickReceiptImage(
+  BuildContext context, {
+  bool useReceiptLabels = true,
+}) async {
   final source = await showModalBottomSheet<ImageSource>(
     context: context,
     builder:
@@ -32,12 +35,12 @@ Future<XFile?> pickReceiptImage(BuildContext context) async {
             children: [
               ListTile(
                 leading: const Icon(Icons.camera_alt_outlined),
-                title: const Text('拍摄购物小票'),
+                title: Text(useReceiptLabels ? '拍摄购物小票' : '拍摄'),
                 onTap: () => Navigator.pop(context, ImageSource.camera),
               ),
               ListTile(
                 leading: const Icon(Icons.photo_library_outlined),
-                title: const Text('从相册选择小票'),
+                title: Text(useReceiptLabels ? '从相册选择小票' : '上传'),
                 onTap: () => Navigator.pop(context, ImageSource.gallery),
               ),
             ],
@@ -48,11 +51,18 @@ Future<XFile?> pickReceiptImage(BuildContext context) async {
   try {
     return await ImagePicker().pickImage(source: source, imageQuality: 100);
   } on PlatformException {
-    throw const ReceiptRecognitionException('无法取得小票图片，请检查相机或相册权限。');
+    throw ReceiptRecognitionException(
+      useReceiptLabels
+          ? '无法取得小票图片，请检查相机或相册权限。'
+          : '无法取得图片，请检查相机或相册权限。',
+    );
   }
 }
 
-Future<bool?> confirmReceiptImage(BuildContext context, XFile image) =>
+Future<bool?> confirmReceiptImage(
+  BuildContext context,
+  XFile image,
+) =>
     showDialog<bool>(
       context: context,
       builder:
@@ -68,8 +78,8 @@ Future<bool?> confirmReceiptImage(BuildContext context, XFile image) =>
                   cacheHeight: 660,
                   fit: BoxFit.contain,
                   semanticLabel: '小票预览',
-                  errorBuilder:
-                      (_, _, _) => const Icon(Icons.receipt_long_outlined),
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.receipt_long_outlined),
                 ),
                 const SizedBox(height: 12),
                 const Text('图片将上传到家庭 NAS 识别。'),
@@ -127,6 +137,7 @@ Future<List<ReceiptLine>?> recognizeReceipt(
             scrollable: true,
             content: Text(
               'NAS 将把小票识别出的文字（约 ${text.length} 字）发送给配置的 AI。'
+              '启用备用 AI 服务时，文字也可能发送给该服务。'
               '文字可能包含商家或付款信息。原图留在 NAS 的 OCR 流程中。',
             ),
             actions: [

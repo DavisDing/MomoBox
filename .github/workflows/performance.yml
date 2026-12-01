@@ -59,19 +59,26 @@ jobs:
           system_image='system-images;android-36;google_apis;x86_64'
           "$sdk_tools/sdkmanager" --install emulator "$system_image"
           "$sdk_tools/avdmanager" create avd --name momobox-perf --package "$system_image" --device pixel_6 <<< no
+          emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -accel-check
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd momobox-perf -port 5554 -accel on \
-            -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader \
+          "$emulator" -avd momobox-perf -port 5554 -accel on \
+            -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -partition-size 2048 \
             > performance-android/emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          timeout 360s bash -euc '
+          if ! timeout 360s bash -euc '
             until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do
-              kill -0 "$1"
+              kill -0 "$1" 2>/dev/null
               sleep 2
             done
-          ' _ "$emulator_pid"
+          ' _ "$emulator_pid"; then
+            echo 'Android emulator failed to boot. Emulator log:'
+            cat performance-android/emulator.log
+            adb devices -l
+            exit 1
+          fi
           adb shell wm dismiss-keyguard
           python3 scripts/ci/measure-performance.py android performance-android/android.json performance-apk/*.apk
 

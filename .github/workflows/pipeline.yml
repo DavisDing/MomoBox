@@ -52,6 +52,9 @@ jobs:
       - name: Validate versioned NAS release assets
         run: python3 scripts/ci/test-nas-release-assets.py
 
+      - name: Validate the NAS API contract against the router
+        run: ruby scripts/ci/test-nas-api-contract.rb
+
       - name: Calculate release and backend publication plan
         id: plan
         env:
@@ -142,6 +145,16 @@ jobs:
 
       - name: Generate Android and iOS project shells
         run: scripts/ci/prepare-flutter-platforms.sh
+
+      - name: Cache Gradle dependencies for Android builds
+        if: github.ref_name == github.event.repository.default_branch && github.event_name != 'pull_request'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/**/*.lock
+            !~/.gradle/caches/modules-2/**/gc.properties
+          key: momobox-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Resolve dependencies
         run: flutter pub get
@@ -301,6 +314,12 @@ jobs:
         working-directory: backend
         run: go vet ./...
 
+      - name: Verify fresh NAS startup, login, device registration and sync
+        timeout-minutes: 10
+        run: |
+          docker build --tag momobox-backend:performance backend
+          python3 scripts/ci/measure-performance.py docker-smoke nas-smoke/report.json
+
   build-release-packages:
     name: Build release packages
     needs: [prepare, flutter-verify, ios-verify, backend-verify]
@@ -308,7 +327,7 @@ jobs:
     steps:
       - name: Explain why release packages are not needed
         if: needs.prepare.outputs.release_required != 'true'
-        run: echo 'This is not a push to the default branch; release packages are not required.'
+        run: echo 'This run does not require release packages.'
 
       - name: Check out source
         if: needs.prepare.outputs.release_required == 'true'
@@ -328,6 +347,16 @@ jobs:
       - name: Generate the Android project shell
         if: needs.prepare.outputs.release_required == 'true'
         run: scripts/ci/prepare-flutter-platforms.sh
+
+      - name: Restore Gradle dependencies from Android verification
+        if: needs.prepare.outputs.release_required == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/**/*.lock
+            !~/.gradle/caches/modules-2/**/gc.properties
+          key: momobox-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Configure fixed Android release signing (no debug fallback)
         if: needs.prepare.outputs.release_required == 'true'
@@ -383,6 +412,8 @@ jobs:
               "deploy/nas/variants/${variant}/.env.example" > "dist/MomoBox-v${VERSION}-${variant}.env.example"
           done
           cp deploy/nas/variants/README.md "dist/MomoBox-v${VERSION}-nas-variants-README.md"
+          sed "s#^    image: .*#    image: ghcr.io/${image_owner}/momobox-backend:v${VERSION}#" \
+            deploy/nas/ugreen-v0.12.67/docker-compose.yaml > "dist/MomoBox-v${VERSION}-ugreen-docker-compose.yaml"
           # Explicit allowlist: never archive live .env, dumps, proofs or locks.
           COPYFILE_DISABLE=1 tar -czf "dist/MomoBox-v${VERSION}-nas-operations.tar.gz" -C deploy/nas \
             OPERATIONS.md scripts/backup.sh scripts/restore.sh scripts/update.sh \
@@ -507,6 +538,7 @@ jobs:
             "dist/MomoBox-v${VERSION}-with-postgres.env.example"
             "dist/MomoBox-v${VERSION}-external-postgres-docker-compose.yaml"
             "dist/MomoBox-v${VERSION}-external-postgres.env.example"
+            "dist/MomoBox-v${VERSION}-ugreen-docker-compose.yaml"
             "dist/MomoBox-v${VERSION}-nas-variants-README.md"
             "dist/MomoBox-v${VERSION}-nas-operations.tar.gz"
             'dist/SHA256SUMS.txt'

@@ -1,8 +1,8 @@
 # UGREEN NAS：复用现有 PostgreSQL 的单文件部署
 
-只部署 MomoBox 后端，连接 NAS 上已经运行的 PostgreSQL 19，可复用当前的官方 `postgres:latest`（截至 2026-11-23 为 19.0）。不部署、升级或停止 PostgreSQL，不挂载或修改现有 PostgreSQL 数据卷。不使用 `.env`，所有部署参数直接填在 `docker-compose.yaml`。
+此模板在绿联 Docker Projects 中启动 MomoBox 后端，复用 NAS 上已有的 PostgreSQL 19。部署参数全部填写在单个 YAML 文件中。
 
-模板使用2026-11-03从公开GHCR解析的固定manifest digest；更新时需明确更换digest，不随latest漂移。发布流程会把实际构建版本写入二进制。**容器自动初始化需要包含 `start` 入口的新镜像；本次改动尚未发布，现有固定 digest 不会自动获得此能力。** 它基于项目已有 external-postgres 方案精简，不是正式发布资产的逐字副本。
+优先使用与 App 同一 Release 的 `MomoBox-v<版本>-ugreen-docker-compose.yaml`，该附件固定到配套后端版本。如果 Release 尚未提供该附件，可复制仓库模板，并将 `image` 替换为已发布且与 App 配套的固定后端标签或 digest。仓库模板中的固定 digest 是 2026-11-03 的历史快照。
 
 ## 直接填写 YAML
 
@@ -15,15 +15,15 @@
 
 ## AI / LiteLLM配置
 
-在同一YAML的environment中填写AI_ENDPOINT（NAS可达的网关base URL，如http://litellm:4000/v1）、AI_API_KEY（网关虚拟Key）即可。AI_MODEL可留空，自动获取模型并在App选择；需要固定默认模型时再填写。AI_MODELS可留空自动读取/models，也可填写逗号分隔的允许模型别名；AI_PROTOCOL默认auto。未使用AI时将AI_ENDPOINT、AI_API_KEY、AI_MODEL置空，不能保留CHANGE_ME示例。更改后重建后端容器；App助手中选择NAS提供的模型，不再填写手机AI密钥。
+在同一YAML的environment中填写AI_ENDPOINT（NAS可达的网关base URL，如http://litellm:4000/v1）、AI_API_KEY（网关虚拟Key）即可。AI_MODEL可留空，自动获取模型并在App选择；需要固定默认模型时再填写。AI_MODELS可留空自动读取/models，也可填写逗号分隔的允许模型别名；AI_PROTOCOL默认auto。AI_ENDPOINT 和 AI_API_KEY 默认为空，可按需启用。更改后重建后端容器；App助手中选择NAS提供的模型，不再填写手机AI密钥。
 
-模型目录和强制NAS自动接入需要新App与新后端，当前模板固定的2026-11-03 digest未包含本次未发布改动，发布后须明确更新image。HA仍按需在App配置。首账号自动创建家庭，后续成员填NAS地址、邀请码和账号资料加入，设备和同步自动准备。
+使用同一 Release 的 App 与 NAS 镜像。HA 按需在 App 配置。首账号自动创建家庭，后续成员填写 NAS 地址、邀请码和账号资料加入，设备和同步自动准备。
 
 ## 密钥自动管理
 
-全新部署首次执行 `migrate` 或 `serve` 时，程序使用系统密码学随机源独立生成登录签名、刷新令牌摘要及 HA 凭据加密所需的三项密钥，并以权限 `0600` 原子保存为 `./data/secrets.json`。并发初始化只采用同一份完整文件，重启/更新复用；文件损坏、权限过宽或首次保存失败时报错，不覆盖旧文件。健康检查和 schema-check 只读，不会创建密钥文件。
+全新部署首次默认启动时，程序使用系统密码学随机源独立生成登录签名、刷新令牌摘要及 HA 凭据加密所需的三项密钥，并以权限 `0600` 原子保存为 `./data/secrets.json`。并发初始化只采用同一份完整文件，重启/更新复用；文件损坏、权限过宽或首次保存失败时报错，不覆盖旧文件。健康检查和 schema-check 只读，不会创建密钥文件。
 
-保留登录和自动续期，使用者无需手动生成或填写这些密钥。2026-11-10 按用户要求，Dockerfile 默认以 root（UID 0）运行，无需在 Compose 中增加 `user`；此变更须构建并发布新镜像后生效，现有固定 digest 不会自动更新。`./data` 需要运行用户可读写，并支持同目录硬链接；新建目录权限为 `0700`，密钥文件权限为 `0600`。既有目录/密钥不自动修改所有权；模板的 `cap_drop: ALL` 下，root 也不能绕过其他所有者的私有文件权限，旧 UID 10001 创建的文件仍需按实际权限处理，不能承诺仅更换用户即可修复所有挂载问题。请随数据库备份妥善备份 `secrets.json`，不要删除、公开或提交 Git；丢失后不能解密原 HA 凭据，原有登录与刷新令牌也会失效。Compose 仍含数据库密码，同样不要公开。
+保留登录和自动续期，使用者无需手动生成或填写这些密钥。当前 Dockerfile 默认以 root（UID 0）运行。`./data` 需要运行用户可读写，并支持同目录硬链接；新建目录权限为 `0700`，密钥文件权限为 `0600`。既有目录/密钥不自动修改所有权；模板的 `cap_drop: ALL` 下，root 也不能绕过其他所有者的私有文件权限，旧 UID 10001 创建的文件仍需按实际权限处理，不能承诺仅更换用户即可修复所有挂载问题。请随数据库备份妥善备份 `secrets.json`，不要删除、公开或提交 Git；丢失后不能解密原 HA 凭据，原有登录与刷新令牌也会失效。Compose 仍含数据库密码，同样不要公开。
 
 **已有 MomoBox 数据的部署继续保留原 JWT_SECRET、REFRESH_TOKEN_PEPPER、HA_TOKEN_ENCRYPTION_KEY 环境变量，不可直接删除后换用此全新安装模板。** 三项均显式提供时沿用旧行为，不读写密钥文件。部分环境变量存在时，仅在首次创建文件时将其原值与补齐的新值一起保存；已有文件时环境变量优先，但不回写或轮换文件。移除环境变量前必须确认文件中的对应值与原值一致，不能把自动生成当作旧密钥迁移。
 
@@ -31,7 +31,7 @@
 
 ## 容器自动初始化与后续启动
 
-包含本次改动的镜像默认执行 `start`：连接已创建的 MomoBox 专属库，首次空库自动建表并记录迁移；后续启动保留数据和密钥，只执行新增迁移，完成只读校验后才监听 HTTP。无需在 Compose 添加 `command`、初始化服务或手工运行 `migrate`。检测以数据库迁移记录为准，删除或重建后端容器不会重置数据库。
+配套发布镜像默认执行 `start`：连接已创建的 MomoBox 专属库，首次空库自动建表并记录迁移；后续启动保留数据和密钥，只执行新增迁移，完成只读校验后才监听 HTTP。无需在 Compose 添加 `command`、初始化服务或手工运行 `migrate`。检测以数据库迁移记录为准，删除或重建后端容器不会重置数据库。
 
 UGOS 创建项目时选择本 YAML；使用已发布且包含此入口的固定镜像后可直接启动。在原 NAS 项目目录也可执行以下命令（项目名需与 UGOS 登记一致）：
 
@@ -53,6 +53,11 @@ dc run --rm --no-deps momo-backend schema-check
 ```
 
 迁移只连接 DATABASE_URL 指定的 MomoBox 专属库；不应指向其他应用库。已有业务数据升级前仍先备份数据库和 `data/secrets.json`，停止其他使用同一 MomoBox 库的后端，不进行不同镜像版本的滚动升级。备份、恢复隔离及准入流程保持有效，自动启动不代表旧备份恢复可以直接重新开放。
+
+### 启动故障定位
+
+- `SQLSTATE 3D000` 表示目标数据库不存在。核对 `DATABASE_URL` 的实例地址和路径里的库名，连接同一实例的 `postgres` 管理库，确认专属库已创建且目标角色可以登录，再启动后端。
+- `applied migration checksum does not match the file` 表示现有库的迁移台账与镜像不一致。开发期可新建一个专属空库，例如 `momobox_dev`，将 `DATABASE_URL` 的库名改为新库后重新创建后端容器。原库可留待核对或备份。保留业务数据的部署需先核对创建该库的原镜像及备份。
 
 等后端 healthy 后，访问 `http://NAS地址:18473/api/v1/health`（改过映射端口时使用新端口）。健康接口不代表完整业务验收。
 

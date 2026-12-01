@@ -37,6 +37,9 @@ class NasReleaseAssetsTests(unittest.TestCase):
             stage = Path(temp)
             shutil.copytree(ROOT / 'deploy/nas/variants', stage / 'deploy/nas/variants',
                             ignore=shutil.ignore_patterns('.env', 'backups'))
+            ugreen = Path('deploy/nas/ugreen-v0.12.67/docker-compose.yaml')
+            (stage / ugreen).parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / ugreen, stage / ugreen)
             for name in ('docker-compose.yaml', '.env.example'):
                 shutil.copyfile(ROOT / 'deploy/nas' / name, stage / 'deploy/nas' / name)
             for name in OPERATIONS_FILES:
@@ -61,6 +64,7 @@ class NasReleaseAssetsTests(unittest.TestCase):
             dist = stage / 'dist'
             expected = {'MomoBox-v0.12.35.apk', 'MomoBox-v0.12.35.aab',
                         'MomoBox-v0.12.35-docker-compose.yaml',
+                        'MomoBox-v0.12.35-ugreen-docker-compose.yaml',
                         'MomoBox-v0.12.35-nas.env.example',
                         'MomoBox-v0.12.35-nas-variants-README.md',
                         'MomoBox-v0.12.35-nas-operations.tar.gz', 'SHA256SUMS.txt'}
@@ -73,6 +77,15 @@ class NasReleaseAssetsTests(unittest.TestCase):
                               path.read_text())
                 self.assertIn('APP_VERSION=v0.12.35', path.read_text())
             for path in dist.glob('*docker-compose.yaml'):
+                if path.name.endswith('-ugreen-docker-compose.yaml'):
+                    expected_yaml, replacements = re.subn(
+                        r'^    image: .*$',
+                        '    image: ghcr.io/davisding/momobox-backend:v0.12.35',
+                        (ROOT / ugreen).read_text(), flags=re.MULTILINE)
+                    self.assertEqual(replacements, 1)
+                    self.assertEqual(path.read_text(), expected_yaml)
+                    self.assertNotIn('${', expected_yaml)
+                    continue
                 variant = next((v for v in ('with-postgres', 'external-postgres')
                                 if v in path.name), None)
                 source = (ROOT / 'deploy/nas/variants' / variant / 'docker-compose.yaml'

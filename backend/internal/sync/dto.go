@@ -271,12 +271,12 @@ type ConflictListRequest struct {
 }
 
 type ConflictResolveRequest struct {
-	DeviceID       string
-	ConflictID     string
-	Action         ConflictAction
-	ExpectedVersion int64
-	MergedPayload  map[string]any
-	IdempotencyKey string
+	DeviceID        string         `json:"device_id"`
+	ConflictID      string         `json:"-"`
+	Action          ConflictAction `json:"action"`
+	ExpectedVersion int64          `json:"expected_version"`
+	MergedPayload   map[string]any `json:"merged_payload"`
+	IdempotencyKey  string         `json:"idempotency_key"`
 }
 
 type ConflictListResponse struct {

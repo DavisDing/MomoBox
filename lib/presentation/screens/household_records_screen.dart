@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../application/ai_fallback_executor.dart';
 import '../../application/household_ai_service.dart';
 import '../../data/nas/nas_api_error.dart';
+import '../../domain/models/currency_amount.dart';
 import '../widgets/household_ai_fields.dart';
 
 const _recordKinds = {
@@ -69,7 +70,7 @@ class _HouseholdRecordsScreenState extends State<HouseholdRecordsScreen> {
         context,
         title: '使用 AI 回答资料问题',
         body:
-            '会把问题和找到的 ${sources.length} 份资料的文字片段发送给 NAS 配置的 AI。'
+            '会把问题和找到的 ${sources.length} 份资料的文字片段发送给 NAS 配置的 AI，包括可能使用的备用服务。'
             '片段可能包含费用、商家和保修信息。原始图片保留在 NAS。',
         action: '发送并回答',
       );
@@ -247,7 +248,10 @@ class _HouseholdRecordDetailState extends State<_HouseholdRecordDetail> {
             ])
               if (rowText(row, key).isNotEmpty) Text('$label  ${row[key]}'),
             if (row['cost_minor'] != null)
-              Text('费用  ${row['currency']} ${moneyText(row['cost_minor'])}'),
+              Text(
+                '费用  ${row['currency']} '
+                '${moneyText(row['cost_minor'], row['currency'])}',
+              ),
             if (rowText(row, 'body').isNotEmpty) ...[
               const SizedBox(height: 12),
               SelectableText(row['body'] as String),
@@ -369,22 +373,32 @@ class _HouseholdRecordEditorState extends State<_HouseholdRecordEditor> {
       final allowed = await confirmHousehold(
         context,
         title: '提取资料字段',
-        body: '把照片识别出的文字发送给 NAS 配置的 AI，用来填写草稿。',
+        body: '把照片识别出的文字发送给 NAS 配置的 AI（可能使用备用服务），用来填写草稿。',
         action: '确认发送',
       );
       if (!allowed || !mounted) return;
       final draft = await widget.service.extractDocument(_ocrText);
       if (!mounted) return;
+      final currency = rowText(draft, 'currency').toUpperCase();
+      final currentCurrency = _text('currency').toUpperCase();
+      final cost = moneyText(draft['cost_minor'], currency);
+      if (_text('cost_minor').isEmpty &&
+          cost.isNotEmpty &&
+          (currentCurrency.isEmpty || currentCurrency == currency)) {
+        _fields['cost_minor']!.text = cost;
+        _fields['currency']!.text = currency;
+      }
       for (final entry in _fields.entries) {
-        if (entry.value.text.isNotEmpty) continue;
-        entry.value.text =
-            entry.key == 'cost_minor'
-                ? moneyText(draft[entry.key])
-                : rowText(
-                  draft,
-                  entry.key,
-                  limit: entry.key == 'body' ? 24000 : 255,
-                );
+        if (entry.value.text.isNotEmpty ||
+            entry.key == 'cost_minor' ||
+            entry.key == 'currency') {
+          continue;
+        }
+        entry.value.text = rowText(
+          draft,
+          entry.key,
+          limit: entry.key == 'body' ? 24000 : 255,
+        );
       }
     } catch (error) {
       if (mounted) householdNotice(context, aiFailureMessage(error));
@@ -395,7 +409,8 @@ class _HouseholdRecordEditorState extends State<_HouseholdRecordEditor> {
 
   Future<void> _save() async {
     if (_submission == null && !_form.currentState!.validate()) return;
-    final cost = parseMoney(_text('cost_minor'));
+    final currency = _text('currency').toUpperCase();
+    final cost = parseMoney(_text('cost_minor'), currency);
     setState(() {
       _busy = true;
       _submission ??= {
@@ -410,7 +425,7 @@ class _HouseholdRecordEditorState extends State<_HouseholdRecordEditor> {
         'warranty_until':
             _text('warranty_until').isEmpty ? null : _text('warranty_until'),
         'cost_minor': cost,
-        'currency': cost == null ? '' : _text('currency').toUpperCase(),
+        'currency': cost == null ? '' : currency,
       };
     });
     try {
@@ -515,9 +530,10 @@ class _HouseholdRecordEditorState extends State<_HouseholdRecordEditor> {
                       ),
                       validator:
                           (value) =>
-                              value!.trim().isEmpty || parseMoney(value) != null
+                              value!.trim().isEmpty ||
+                                      parseMoney(value, _text('currency')) != null
                                   ? null
-                                  : '请输入有效金额',
+                                  : '请输入符合币种精度的金额',
                     ),
                     householdField(
                       _fields['currency']!,
@@ -526,11 +542,9 @@ class _HouseholdRecordEditorState extends State<_HouseholdRecordEditor> {
                       validator:
                           (value) =>
                               _text('cost_minor').isEmpty ||
-                                      RegExp(
-                                        r'^[A-Z]{3}$',
-                                      ).hasMatch(value!.trim().toUpperCase())
+                                      currencyMinorDigits(value ?? '') != null
                                   ? null
-                                  : '请输入三位币种代码',
+                                  : '请输入有效的币种代码',
                     ),
                   ],
                 ),

@@ -15,6 +15,9 @@ class ControlledAssistant implements AiAssistantService {
     List<ChatMessage> history, {
     String? requestToken,
   }) => result.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {

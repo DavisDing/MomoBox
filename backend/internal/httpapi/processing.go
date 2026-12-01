@@ -42,6 +42,10 @@ func processingError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, processing.ErrAIImageInvalid):
+		writeError(w, r, 400, "AI_IMAGE_INVALID", "image must be a valid JPEG or PNG within processing limits", nil)
+	case errors.Is(err, processing.ErrAIImageRejected):
+		writeError(w, r, 422, "AI_IMAGE_REJECTED", "AI provider rejected the image request", nil)
 	case errors.Is(err, processing.ErrOutcomeUnknown):
 		writeError(w, r, 409, "AI_RESULT_UNKNOWN", "original AI request result is unknown; review before explicitly starting a new request", nil)
 	case errors.Is(err, processing.ErrInvalid):

@@ -16,6 +16,9 @@ tags:
   - name: sync
   - name: home-assistant
   - name: ai
+  - name: media
+  - name: inventory
+  - name: household
 paths:
   /health:
     get:
@@ -23,7 +26,7 @@ paths:
       security: []
       responses:
         '200':
-          description: 服务和数据库健康
+          description: 服务可连接数据库，生产后端的迁移台账与当前镜像一致
           content:
             application/json:
               schema:
@@ -99,8 +102,9 @@ paths:
     post:
       tags: [ai]
       description: |
-        需要当前有效家庭和设备会话。客户端仅提供文字、合法参数及可选模型别名，不能提供地址、密钥或工具。
+        需要当前有效家庭和设备会话。客户端可提供文字、单张图片及可选模型别名，不能提供地址、密钥或工具。
         省略 model 使用 NAS 默认；显式 model 必须属于 NAS 允许目录。
+        图片输入要求 ai_image_input 能力与支持图像的上游模型。NAS 校验并重编码图片后发送，不持久化请求图片。
         request_id 为同家庭/用户下持久化幂等身份，相同 ID 不得更换内容；未知结果不自动重跑推理。
       requestBody:
         required: true
@@ -123,6 +127,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: 请求正在处理、内容冲突或原结果未知（AI_RESULT_UNKNOWN），需核对后明确新建请求
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 上游拒绝图片请求（AI_IMAGE_REJECTED）。
           content:
             application/json:
               schema:
@@ -414,7 +424,7 @@ paths:
     get:
       tags: [sync]
       parameters:
-        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/DeviceIdQuery'
       responses:
         '200':
           description: 首次连接快照和合并提示
@@ -475,6 +485,7 @@ paths:
     get:
       tags: [sync]
       parameters:
+        - $ref: '#/components/parameters/DeviceIdQuery'
         - name: cursor
           in: query
           required: true
@@ -789,6 +800,851 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /sync/conflicts:
+    get:
+      tags: [sync]
+      description: 列出当前家庭的同步冲突，需要登记设备会话。
+      parameters:
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: status
+          in: query
+          schema: {type: string, enum: [open, resolved, rejected]}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200}
+        - name: offset
+          in: query
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConflictPage'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sync/conflicts/{conflict_id}:
+    get:
+      tags: [sync]
+      description: 读取当前家庭的指定冲突。
+      parameters:
+        - name: conflict_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SyncConflict'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /sync/conflicts/{conflict_id}/resolve:
+    post:
+      tags: [sync]
+      description: 结算指定冲突。manual_merge 需要 merged_payload，结果包含是否接受。
+      parameters:
+        - name: conflict_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveConflictRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResolveConflictResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /sync/import/capabilities:
+    get:
+      tags: [sync]
+      description: 读取家庭首次导入能力与上限。
+      parameters:
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportCapabilities'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sync/import/preflight:
+    post:
+      tags: [sync]
+      description: 管理员预检首次导入并取得确认凭据。业务记录按首次导入协议传输，参见 05-initial-import-contract.md。
+      parameters:
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImportPreflightRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportReceipt'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /sync/import/history:
+    get:
+      tags: [sync]
+      description: 分页读取首次导入归档。until=0 取得本轮上界，后续页沿用返回值。
+      parameters:
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: after
+          in: query
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: until
+          in: query
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportHistoryPage'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /sync/import/{import_id}:
+    get:
+      tags: [sync]
+      description: 读取指定导入回执。
+      parameters:
+        - name: import_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportReceipt'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /sync/import/{import_id}/confirm:
+    post:
+      tags: [sync]
+      description: 管理员凭 checkpoint 和 fingerprint 确认原子导入。
+      parameters:
+        - name: import_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: device_id
+          in: query
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImportConfirmRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportReceipt'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /media/upload:
+    post:
+      tags: [media]
+      description: 登记并上传图片。content 为 Base64 编码的图片，解码后上限 8 MiB。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UploadMediaRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAsset'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /media:
+    get:
+      tags: [media]
+      description: 按类型列出家庭图片元数据及删除记录。每页最多 50 条，after 为上一页末尾的 id。
+      parameters:
+        - name: entity_type
+          in: query
+          required: true
+          schema: {type: string, enum: [product, intake_draft]}
+        - name: entity_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: after
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaList'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /media/{media_id}:
+    get:
+      tags: [media]
+      description: 读取媒体对象。未删除对象的 content 为 Base64 图片。
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAsset'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /media/{media_id}/delete:
+    post:
+      tags: [media]
+      description: 删除图片及 OCR 内容并保留删除记录。
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaDeleteResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /media/{media_id}/ocr:
+    post:
+      tags: [media]
+      description: 由 NAS 对现有图片执行 OCR，返回媒体状态及识别文本。
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAsset'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /media/{media_id}/reassign:
+    post:
+      tags: [media]
+      description: 将入库草稿的图片关联到当前家庭中的商品。
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReassignMediaRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaReassignResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /media/manual/search:
+    post:
+      tags: [media]
+      description: 在商品已完成 OCR 的资料中搜索文字片段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManualSearchRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManualSearchResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /inventory/history:
+    get:
+      tags: [inventory]
+      description: 分页读取库存流水。until=0 取得本轮上界，后续页沿用返回值。
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: until
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: limit
+          in: query
+          required: true
+          schema: {type: integer, minimum: 1, maximum: 500}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryHistoryPage'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /household/records:
+    get:
+      tags: [household]
+      description: 检索当前家庭的说明书、保修单、维修记录和家庭规则。
+      parameters:
+        - name: q
+          in: query
+          schema: {type: string}
+        - name: id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HouseholdSources'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [household]
+      description: 保存家庭资料，可关联已上传附件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HouseholdRecord'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HouseholdSaveResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /household/receipts:
+    get:
+      tags: [household]
+      description: 检索小票中的历史价格，可按商品或关键字查询。
+      parameters:
+        - name: q
+          in: query
+          schema: {type: string}
+        - name: product_id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PurchasePriceHistory'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [household]
+      description: 确认保存小票。金额为币种的最小单位，各行折后实付必须合计为小票实付。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HouseholdReceipt'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HouseholdSaveResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/observations:
+    get:
+      tags: [home-assistant]
+      description: 读取家庭时区内指定日的授权 HA 事件和当前保养状态。默认查询当天。
+      parameters:
+        - name: date
+          in: query
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAObservationReport'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [home-assistant]
+      description: 管理员设置或禁用事件规则。cycle 需要两个不同的状态，且至少配置一种保养阈值。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAObservationRule'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HASaveResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /home-assistant/maintenance:
+    post:
+      tags: [home-assistant]
+      description: 管理员登记一次保养完成。同一登记 ID 可安全重试。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAMaintenanceRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HASaveResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /home-assistant/consumable-groups:
+    get:
+      tags: [home-assistant]
+      description: 列出当前家庭的耗材组。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableGroupList'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [home-assistant]
+      description: 管理员创建耗材组。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAConsumableGroup'}
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableGroupResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/consumable-groups/{group_id}:
+    put:
+      tags: [home-assistant]
+      description: 管理员更新指定耗材组。
+      parameters:
+        - name: group_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAConsumableGroup'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableGroupResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/consumable-recipes:
+    get:
+      tags: [home-assistant]
+      description: 列出当前家庭的耗材配方。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableRecipeList'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [home-assistant]
+      description: 管理员创建耗材配方。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAConsumableRecipe'}
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableRecipeResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/consumable-recipes/{recipe_id}:
+    put:
+      tags: [home-assistant]
+      description: 管理员更新指定耗材配方。
+      parameters:
+        - name: recipe_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HAConsumableRecipe'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HAConsumableRecipeResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/linkage-rules:
+    get:
+      tags: [home-assistant]
+      description: 列出当前家庭的联动规则。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HALinkageRuleList'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [home-assistant]
+      description: 管理员创建联动规则。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HALinkageRule'}
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HALinkageRuleResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/linkage-rules/{rule_id}:
+    put:
+      tags: [home-assistant]
+      description: 管理员更新指定联动规则。
+      parameters:
+        - name: rule_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HALinkageRule'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HALinkageRuleResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/linkage-suggestions:
+    get:
+      tags: [home-assistant]
+      description: 按可选状态查看家庭耗材联动建议。
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [pending, deducted, ignored, insufficient_stock]}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HALinkageSuggestionList'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /home-assistant/linkage-suggestions/{suggestion_id}/resolve:
+    post:
+      tags: [home-assistant]
+      description: 确认尝试扣减耗材或忽略建议，回执给出实际状态。
+      parameters:
+        - name: suggestion_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveHALinkageSuggestionRequest'}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HALinkageSuggestionResponse'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /home-assistant/events:
+    post:
+      tags: [home-assistant]
+      description: 保留路由。App Bearer 会话无法提交设备事件。
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: HA_EVENT_SOURCE_UNTRUSTED。NAS 通过已配置的可信 HA 订阅接收事件。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+
 components:
   securitySchemes:
     bearerAuth:
@@ -801,6 +1657,13 @@ components:
       name: device_id
       in: path
       required: true
+      schema:
+        type: string
+        format: uuid
+    DeviceIdQuery:
+      name: device_id
+      in: query
+      description: 可省略。提供时必须与当前访问令牌的设备一致。
       schema:
         type: string
         format: uuid
@@ -921,6 +1784,12 @@ components:
           type: string
           minLength: 1
           description: 最多100000字节。
+        image_base64:
+          type: string
+          contentEncoding: base64
+          minLength: 1
+          maxLength: 11184812
+          description: 单张 JPEG 或 PNG，解码后最多 8 MiB，宽高各不超过 12000 像素且总像素不超过 2400 万。图片校验失败返回 AI_IMAGE_INVALID。只接受图片字节。
         history:
           type: array
           maxItems: 6
@@ -1181,11 +2050,22 @@ components:
         revoked_at:
           type: string
           format: date-time
-          nullable: true
+        status:
+          type: string
+          enum: [active, revoked]
+        last_sync_cursor:
+          type: integer
+          format: int64
+          minimum: 0
+        last_sync_at:
+          type: string
+          format: date-time
+        is_current:
+          type: boolean
 
     BootstrapResponse:
       type: object
-      required: [schema_version, sync_protocol_version, server_cursor, merge_required, available_modes]
+      required: [schema_version, sync_protocol_version, server_cursor, merge_required, bootstrap_state, available_modes]
       properties:
         schema_version:
           type: integer
@@ -1196,6 +2076,11 @@ components:
           format: int64
         merge_required:
           type: boolean
+        bootstrap_state:
+          type: string
+        checkpoint:
+          type: string
+          format: uuid
         available_modes:
           type: array
           items:
@@ -1209,7 +2094,7 @@ components:
 
     BootstrapConfirmRequest:
       type: object
-      required: [mode, device_id]
+      required: [mode]
       properties:
         mode:
           type: string
@@ -1220,10 +2105,19 @@ components:
         local_workspace_id:
           type: string
           format: uuid
+        snapshot_cursor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 远端同步模式须填写快照的 server_cursor。
+        checkpoint:
+          type: string
+          format: uuid
+          description: 远端同步模式须填写对应快照的 checkpoint。
 
     BootstrapConfirmResponse:
       type: object
-      required: [accepted, next_action, server_cursor]
+      required: [accepted, next_action, server_cursor, bootstrap_state]
       properties:
         accepted:
           type: boolean
@@ -1233,6 +2127,11 @@ components:
         server_cursor:
           type: integer
           format: int64
+        checkpoint:
+          type: string
+          format: uuid
+        bootstrap_state:
+          type: string
 
     SyncChange:
       type: object
@@ -1502,7 +2401,7 @@ components:
 
     HAIntegration:
       type: object
-      required: [id, name, base_url, status, created_at]
+      required: [id, name, base_url, status, created_at, updated_at, enabled]
       properties:
         id:
           type: string
@@ -1518,13 +2417,14 @@ components:
         last_checked_at:
           type: string
           format: date-time
-          nullable: true
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+        enabled:
+          type: boolean
 
     HAConnectionTestResponse:
       type: object
@@ -1539,7 +2439,6 @@ components:
           type: string
         error_code:
           type: string
-          nullable: true
 
     DiscoverHAResponse:
       type: object
@@ -1565,6 +2464,9 @@ components:
         integration_id:
           type: string
           format: uuid
+        device_id:
+          type: string
+          format: uuid
         entity_id:
           type: string
         domain:
@@ -1573,14 +2475,20 @@ components:
           type: string
         area_name:
           type: string
-          nullable: true
         capabilities:
           type: array
           items:
             type: string
+        hvac_modes:
+          type: array
+          items:
+            type: string
+        temperature_min:
+          type: number
+        temperature_max:
+          type: number
         current_state:
           type: string
-          nullable: true
         is_visible:
           type: boolean
         is_controllable:
@@ -1588,7 +2496,6 @@ components:
         last_state_at:
           type: string
           format: date-time
-          nullable: true
 
     HAEntityState:
       type: object
@@ -1701,13 +2608,23 @@ components:
 
     CapabilitiesResponse:
       type: object
-      required: [schema_version, sync_protocol_version, media_upload, ai_proxy, ollama_embedded, inventory_commands, home_assistant]
+      required: [schema_version, sync_protocol_version, media_upload, backend_ocr, backend_ai, operation_history, ai_proxy, ollama_embedded, inventory_commands, home_assistant, ai_image_input]
       properties:
         schema_version:
           type: integer
         sync_protocol_version:
           type: integer
         media_upload:
+          type: boolean
+        backend_ocr:
+          type: boolean
+        backend_ai:
+          type: boolean
+          description: 是否配置了至少一个 NAS AI 端点。
+        ai_image_input:
+          type: boolean
+          description: 后端接口是否接受图片输入。模型的图片能力由配置的 AI 服务决定。
+        operation_history:
           type: boolean
         ai_proxy:
           type: boolean
@@ -1717,3 +2634,487 @@ components:
           type: boolean
         home_assistant:
           type: boolean
+
+    ConflictPage:
+      type: object
+      required: [conflicts, has_more]
+      properties:
+        conflicts: {type: array, items: {$ref: '#/components/schemas/SyncConflict'}}
+        has_more: {type: boolean}
+
+    ResolveConflictRequest:
+      type: object
+      required: [action]
+      properties:
+        device_id: {type: string, format: uuid}
+        action: {type: string, enum: [keep_local, keep_remote, manual_merge, defer]}
+        expected_version: {type: integer, format: int64, minimum: 0}
+        merged_payload: {type: object}
+        idempotency_key: {type: string, minLength: 16, maxLength: 255}
+
+    ResolveConflictResponse:
+      type: object
+      required: [conflict, accepted]
+      properties:
+        conflict: {$ref: '#/components/schemas/SyncConflict'}
+        accepted: {type: boolean}
+        result: {$ref: '#/components/schemas/AcceptedChange'}
+
+    ImportCapabilities:
+      type: object
+      required: [import_format_version, atomic_import, max_records, max_request_bytes, history_archive, calendar_dates, family_time_zone]
+      properties:
+        import_format_version: {type: integer}
+        atomic_import: {type: boolean}
+        max_records: {type: integer}
+        max_request_bytes: {type: integer}
+        history_archive: {type: boolean}
+        calendar_dates: {type: boolean}
+        family_time_zone: {type: string}
+
+    ImportPreflightRequest:
+      type: object
+      required: [format_version, import_id, local_workspace_id]
+      properties:
+        format_version: {type: integer, const: 1}
+        device_id: {type: string, format: uuid}
+        import_id: {type: string, format: uuid}
+        local_workspace_id: {type: string}
+        unsettled_outbox_count: {type: integer, const: 0}
+        categories: {type: array, items: {type: object}}
+        products: {type: array, items: {type: object}}
+        product_batches: {type: array, items: {type: object}}
+        shopping_items: {type: array, items: {type: object}}
+        reminder_settings: {type: array, items: {type: object}}
+        history: {type: array, items: {type: object}}
+
+    ImportConfirmRequest:
+      type: object
+      required: [checkpoint, fingerprint]
+      properties:
+        device_id: {type: string, format: uuid}
+        checkpoint: {type: string, format: uuid}
+        fingerprint: {type: string, minLength: 64, maxLength: 64}
+        unsettled_outbox_count: {type: integer, const: 0}
+
+    ImportBlocker:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        entity: {type: string}
+        entity_id: {type: string}
+        message: {type: string}
+
+    ImportReceipt:
+      type: object
+      required: [import_id, status, ready, fingerprint, counts, blockers, family_time_zone, server_cursor, history_cursor]
+      properties:
+        import_id: {type: string, format: uuid}
+        status: {type: string}
+        ready: {type: boolean}
+        checkpoint: {type: string, format: uuid}
+        fingerprint: {type: string}
+        counts: {type: object, additionalProperties: {type: integer}}
+        blockers: {type: array, items: {$ref: '#/components/schemas/ImportBlocker'}}
+        family_time_zone: {type: string}
+        server_cursor: {type: integer, format: int64, minimum: 0}
+        history_cursor: {type: integer, format: int64, minimum: 0}
+        completed_at: {type: string, format: date-time}
+
+    ImportHistoryPage:
+      type: object
+      required: [records, next_cursor, until, has_more]
+      properties:
+        records: {type: array, items: {type: object}}
+        next_cursor: {type: integer, format: int64, minimum: 0}
+        until: {type: integer, format: int64, minimum: 0}
+        has_more: {type: boolean}
+
+    UploadMediaRequest:
+      type: object
+      required: [id, entity_type, entity_id, media_type, content]
+      properties:
+        id: {type: string, format: uuid}
+        entity_type: {type: string, enum: [product, intake_draft]}
+        entity_id: {type: string, format: uuid}
+        media_type: {type: string}
+        content: {type: string, contentEncoding: base64}
+        ocr_text: {type: string}
+
+    MediaAsset:
+      type: object
+      required: [id, entity_type, entity_id, media_type, sha256, mime_type, size_bytes, ocr_status, ocr_text, ocr_error, created_at, deleted_at]
+      properties:
+        id: {type: string, format: uuid}
+        entity_type: {type: string, enum: [product, intake_draft]}
+        entity_id: {type: string, format: uuid}
+        media_type: {type: string}
+        sha256: {type: string}
+        content: {type: string, contentEncoding: base64}
+        mime_type: {type: string}
+        size_bytes: {type: integer}
+        ocr_status: {type: string}
+        ocr_text: {type: string}
+        ocr_error: {type: [string, "null"]}
+        created_at: {type: string, format: date-time}
+        deleted_at: {type: [string, "null"], format: date-time}
+
+    ReassignMediaRequest:
+      type: object
+      required: [product_id]
+      properties:
+        product_id: {type: string, format: uuid}
+
+    ManualSearchRequest:
+      type: object
+      required: [product_id, query]
+      properties:
+        product_id: {type: string, format: uuid}
+        query: {type: string}
+
+    ManualSource:
+      type: object
+      required: [asset_id, label, snippet, created_at]
+      properties:
+        asset_id: {type: string, format: uuid}
+        label: {type: string}
+        snippet: {type: string}
+        created_at: {type: string, format: date-time}
+
+    MediaDeleteResponse:
+      type: object
+      required: [deleted]
+      properties:
+        deleted: {type: boolean}
+
+    MediaReassignResponse:
+      type: object
+      required: [reassigned]
+      properties:
+        reassigned: {type: boolean}
+
+    MediaList:
+      type: object
+      required: [assets]
+      properties:
+        assets: {type: array, items: {$ref: '#/components/schemas/MediaAsset'}}
+
+    ManualSearchResponse:
+      type: object
+      required: [sources]
+      properties:
+        sources: {type: array, items: {$ref: '#/components/schemas/ManualSource'}}
+
+    InventoryHistoryRecord:
+      type: object
+      required: [cursor, id, product_id, batch_id, operation_id, type, quantity, note, created_at]
+      properties:
+        cursor: {type: integer, format: int64, minimum: 0}
+        id: {type: string, format: uuid}
+        product_id: {type: string, format: uuid}
+        batch_id: {type: string, format: uuid}
+        operation_id: {type: [string, "null"], format: uuid}
+        type: {type: string}
+        quantity: {type: integer}
+        note: {type: [string, "null"]}
+        created_at: {type: string, format: date-time}
+
+    InventoryHistoryPage:
+      type: object
+      required: [records, next_cursor, until, has_more]
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/InventoryHistoryRecord'}}
+        next_cursor: {type: integer, format: int64, minimum: 0}
+        until: {type: integer, format: int64, minimum: 0}
+        has_more: {type: boolean}
+
+    HouseholdRecord:
+      type: object
+      required: [id, kind, title]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [manual, warranty, repair, rule]}
+        title: {type: string}
+        body: {type: string}
+        service_date: {type: [string, "null"], format: date}
+        warranty_until: {type: [string, "null"], format: date}
+        provider: {type: string}
+        cost_minor: {type: [integer, "null"], minimum: 0, maximum: 999999999}
+        currency: {type: string, description: 有费用时为受支持的 ISO 4217 币种，否则为空}
+        asset_id: {type: [string, "null"], format: uuid}
+
+    HouseholdSource:
+      type: object
+      required: [id, kind, title, body, service_date, warranty_until, provider, cost_minor, currency, asset_id]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [manual, warranty, repair, rule]}
+        title: {type: string}
+        body: {type: string}
+        service_date: {type: [string, "null"], format: date}
+        warranty_until: {type: [string, "null"], format: date}
+        provider: {type: string}
+        cost_minor: {type: [integer, "null"], minimum: 0, maximum: 999999999}
+        currency: {type: string, description: 有费用时为受支持的 ISO 4217 币种，否则为空}
+        asset_id: {type: [string, "null"], format: uuid}
+        snippet: {type: string}
+
+    HouseholdSaveResponse:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
+
+    ReceiptLine:
+      type: object
+      required: [label, net_minor]
+      properties:
+        label: {type: string}
+        product_id: {type: [string, "null"], format: uuid}
+        specification: {type: string}
+        quantity: {type: [integer, "null"], minimum: 1, maximum: 9999}
+        net_minor: {type: integer, minimum: 0, maximum: 999999999}
+        discount_minor: {type: integer, minimum: 0, maximum: 999999999}
+
+    HouseholdReceipt:
+      type: object
+      required: [id, store, purchase_date, currency, total_minor, lines]
+      properties:
+        id: {type: string, format: uuid}
+        store: {type: string}
+        purchase_date: {type: string, format: date}
+        currency: {type: string, pattern: "^[A-Z]{3}$", description: 有数字次级单位的 ISO 4217 币种}
+        total_minor: {type: integer, minimum: 0, maximum: 999999999}
+        lines: {type: array, minItems: 1, maxItems: 30, items: {$ref: '#/components/schemas/ReceiptLine'}}
+
+    PurchasePrice:
+      type: object
+      required: [label, product_id, specification, quantity, net_minor, discount_minor, store, purchase_date, currency, product_name]
+      properties:
+        label: {type: string}
+        product_id: {type: [string, "null"], format: uuid}
+        specification: {type: string}
+        quantity: {type: [integer, "null"], minimum: 1, maximum: 9999}
+        net_minor: {type: integer, minimum: 0, maximum: 999999999}
+        discount_minor: {type: integer, minimum: 0, maximum: 999999999}
+        store: {type: string}
+        purchase_date: {type: string, format: date}
+        currency: {type: string, pattern: "^[A-Z]{3}$", description: 有数字次级单位的 ISO 4217 币种}
+        product_name: {type: string}
+
+    HouseholdSources:
+      type: object
+      required: [records]
+      properties:
+        records: {type: array, items: {$ref: '#/components/schemas/HouseholdSource'}}
+
+    PurchasePriceHistory:
+      type: object
+      required: [prices]
+      properties:
+        prices: {type: array, items: {$ref: '#/components/schemas/PurchasePrice'}}
+
+    HAObservationRule:
+      type: object
+      required: [integration_id, entity_id, kind]
+      properties:
+        integration_id: {type: string, format: uuid}
+        entity_id: {type: string}
+        kind: {type: string, enum: [activity, cycle, disabled]}
+        start_state: {type: string}
+        end_state: {type: string}
+        cycle_limit: {type: integer, minimum: 0, maximum: 100000}
+        day_limit: {type: integer, minimum: 0, maximum: 3660}
+
+    HAObservationGroup:
+      type: object
+      required: [integration_id, entity_id, name, kind, count, first_at, last_at]
+      properties:
+        integration_id: {type: string, format: uuid}
+        entity_id: {type: string}
+        name: {type: string}
+        kind: {type: string}
+        count: {type: integer}
+        first_at: {type: string, format: date-time}
+        last_at: {type: string, format: date-time}
+
+    HAMaintenanceStatus:
+      type: object
+      required: [integration_id, entity_id, kind, start_state, end_state, cycle_limit, day_limit, name, since, cycles, due]
+      properties:
+        integration_id: {type: string, format: uuid}
+        entity_id: {type: string}
+        kind: {type: string, enum: [activity, cycle, disabled]}
+        start_state: {type: string}
+        end_state: {type: string}
+        cycle_limit: {type: integer, minimum: 0, maximum: 100000}
+        day_limit: {type: integer, minimum: 0, maximum: 3660}
+        name: {type: string}
+        since: {type: string, format: date-time}
+        cycles: {type: integer}
+        due: {type: boolean}
+
+    HAObservationReport:
+      type: object
+      required: [date, time_zone, events, maintenance]
+      properties:
+        date: {type: string, format: date}
+        time_zone: {type: string}
+        events: {type: array, items: {$ref: '#/components/schemas/HAObservationGroup'}}
+        maintenance: {type: array, items: {$ref: '#/components/schemas/HAMaintenanceStatus'}}
+
+    HAMaintenanceRequest:
+      type: object
+      required: [integration_id, entity_id, id]
+      properties:
+        integration_id: {type: string, format: uuid}
+        entity_id: {type: string}
+        id: {type: string, format: uuid}
+
+    HASaveResponse:
+      type: object
+      required: [saved]
+      properties:
+        saved: {type: boolean}
+
+    HAConsumableGroupItem:
+      type: object
+      required: [product_id, quantity, unit]
+      properties:
+        id: {type: string, format: uuid}
+        group_id: {type: string, format: uuid}
+        product_id: {type: string, format: uuid}
+        quantity: {type: integer}
+        unit: {type: string, enum: [piece, capsule, tablet, load, cycle]}
+
+    HAConsumableRecipeGroup:
+      type: object
+      required: [group_id, quantity, unit]
+      properties:
+        id: {type: string, format: uuid}
+        recipe_id: {type: string, format: uuid}
+        group_id: {type: string, format: uuid}
+        quantity: {type: integer}
+        unit: {type: string, enum: [piece, capsule, tablet, load, cycle]}
+
+    HAConsumableGroup:
+      type: object
+      required: [name, items]
+      properties:
+        id: {type: string, format: uuid}
+        family_id: {type: string, format: uuid}
+        name: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        description: {type: string}
+        items: {type: array, items: {$ref: '#/components/schemas/HAConsumableGroupItem'}}
+
+    HAConsumableRecipe:
+      type: object
+      required: [name, groups]
+      properties:
+        id: {type: string, format: uuid}
+        family_id: {type: string, format: uuid}
+        name: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        description: {type: string}
+        groups: {type: array, items: {$ref: '#/components/schemas/HAConsumableRecipeGroup'}}
+
+    HALinkageRule:
+      type: object
+      required: [name, integration_id, entity_id, appliance_domain, start_state, complete_state, recipe_id]
+      properties:
+        id: {type: string, format: uuid}
+        family_id: {type: string, format: uuid}
+        name: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        integration_id: {type: string, format: uuid}
+        entity_id: {type: string}
+        appliance_domain: {type: string}
+        start_state: {type: string}
+        complete_state: {type: string}
+        recipe_id: {type: string, format: uuid}
+        enabled: {type: boolean}
+        requires_confirmation: {type: boolean}
+
+    HAConsumableGroupResponse:
+      type: object
+      required: [group]
+      properties:
+        group: {$ref: '#/components/schemas/HAConsumableGroup'}
+
+    HAConsumableGroupList:
+      type: object
+      required: [groups]
+      properties:
+        groups: {type: array, items: {$ref: '#/components/schemas/HAConsumableGroup'}}
+
+    HAConsumableRecipeResponse:
+      type: object
+      required: [recipe]
+      properties:
+        recipe: {$ref: '#/components/schemas/HAConsumableRecipe'}
+
+    HAConsumableRecipeList:
+      type: object
+      required: [recipes]
+      properties:
+        recipes: {type: array, items: {$ref: '#/components/schemas/HAConsumableRecipe'}}
+
+    HALinkageRuleResponse:
+      type: object
+      required: [rule]
+      properties:
+        rule: {$ref: '#/components/schemas/HALinkageRule'}
+
+    HALinkageRuleList:
+      type: object
+      required: [rules]
+      properties:
+        rules: {type: array, items: {$ref: '#/components/schemas/HALinkageRule'}}
+
+    HAPurchaseSuggestion:
+      type: object
+      required: [product_id, product_name, quantity, unit]
+      properties:
+        product_id: {type: string, format: uuid}
+        product_name: {type: string}
+        quantity: {type: integer}
+        unit: {type: string, enum: [piece, capsule, tablet, load, cycle]}
+
+    HALinkageSuggestion:
+      type: object
+      required: [id, family_id, rule_id, recipe_id, appliance_run_id, status, requires_confirmation, purchase_suggestions, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        family_id: {type: string, format: uuid}
+        rule_id: {type: string, format: uuid}
+        recipe_id: {type: string, format: uuid}
+        appliance_run_id: {type: string}
+        status: {type: string, enum: [pending, deducted, ignored, insufficient_stock]}
+        requires_confirmation: {type: boolean}
+        purchase_suggestions: {type: array, items: {$ref: '#/components/schemas/HAPurchaseSuggestion'}}
+        created_at: {type: string, format: date-time}
+        resolved_at: {type: string, format: date-time}
+        resolved_by: {type: string, format: uuid}
+
+    ResolveHALinkageSuggestionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [confirm, ignore]}
+
+    HALinkageSuggestionList:
+      type: object
+      required: [suggestions]
+      properties:
+        suggestions: {type: array, items: {$ref: '#/components/schemas/HALinkageSuggestion'}}
+
+    HALinkageSuggestionResponse:
+      type: object
+      required: [suggestion]
+      properties:
+        suggestion: {$ref: '#/components/schemas/HALinkageSuggestion'}

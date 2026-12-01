@@ -129,12 +129,34 @@ def sync_token(port):
             payload={**account, "nickname": "Performance fixture"},
         )
         api(conn, "/api/v1/families/initialize", method="POST", token=registration["access_token"])
+        # The mobile client logs in without a device, registers it, then binds
+        # the session through refresh. Test that path as well as device login.
+        session = api(conn, "/api/v1/auth/login", method="POST", payload=account)
+        device = {"device_id": str(uuid4()), "device_name": "CI app", "platform": "other"}
+        api(conn, "/api/v1/devices", method="POST", status=201,
+            token=session["access_token"], payload=device)
+        bound = api(conn, "/api/v1/auth/refresh", method="POST", payload={
+            "refresh_token": session["refresh_token"], "device_id": device["device_id"],
+        })
+        token = bound["access_token"]
+        snapshot = api(conn, "/api/v1/sync/bootstrap", token=token)
+        confirmation = api(
+            conn, "/api/v1/sync/bootstrap/confirm", method="POST", token=token,
+            payload={"mode": "join_and_merge", "snapshot_cursor": snapshot["server_cursor"],
+                     "checkpoint": snapshot["checkpoint"]},
+        )
+        if confirmation.get("accepted") is not True:
+            raise ValueError("The backend did not accept bootstrap confirmation")
+        pull_once(conn, token)
+        login_device = {**device, "device_id": str(uuid4())}
         login = api(
             conn, "/api/v1/auth/login", method="POST", payload={
-                **account,
-                "device": {"device_id": str(uuid4()), "device_name": "CI", "platform": "other"},
+                **account, "device": login_device,
             },
         )
+        pull_once(conn, login["access_token"])
+        login = api(conn, "/api/v1/auth/login", method="POST",
+                    payload={**account, "device": login_device})
     return login["access_token"]
 
 
@@ -208,7 +230,7 @@ def sync_load(port, token, docker, container_id, report):
         raise RuntimeError("Sync workload failed or did not produce valid load samples")
 
 
-def measure_docker(report):
+def measure_docker(report, *, smoke_only=False):
     password = secrets.token_hex(16)
     image = "momobox-backend:performance"
     # Use only test values for all Compose interpolation, including optional integrations.
@@ -252,7 +274,12 @@ def measure_docker(report):
             port = int(address.removeprefix("127.0.0.1:"))
             return port, wait_for_backend(port, started)
 
-        _, report["fresh_ready_ms"] = start_backend()
+        port, report["fresh_ready_ms"] = start_backend()
+        if smoke_only:
+            token = sync_token(port)
+            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                pull_once(conn, token)
+            return
         for _ in range(3):
             docker("stop", "--timeout", "15", container)
             port, elapsed_ms = start_backend()
@@ -272,6 +299,7 @@ def main():
     android.add_argument("report", type=Path)
     android.add_argument("apk", type=Path)
     subparsers.add_parser("docker").add_argument("report", type=Path)
+    subparsers.add_parser("docker-smoke").add_argument("report", type=Path)
     args = parser.parse_args()
 
     report = {
@@ -284,7 +312,7 @@ def main():
         if args.target == "android":
             measure_android(args.apk, report)
         else:
-            measure_docker(report)
+            measure_docker(report, smoke_only=args.target == "docker-smoke")
         report["status"] = "completed"
     except Exception as error:
         report["error"] = str(error)

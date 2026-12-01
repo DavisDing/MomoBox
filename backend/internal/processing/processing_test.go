@@ -14,6 +14,20 @@ import (
 	"testing"
 )
 
+func TestHouseholdAmountsRequireSupportedCurrency(t *testing.T) {
+	const id = "10000000-0000-4000-8000-000000000001"
+	amount := int64(120)
+	for _, code := range []string{"JPY", "CNY", "KWD", "CLF", "ZZZ"} {
+		record := HouseholdRecord{ID: id, Kind: "repair", Title: "Repair", CostMinor: &amount, Currency: code}
+		receipt := Receipt{ID: id, Store: "Store", PurchaseDate: "2026-11-30", Currency: code,
+			TotalMinor: &amount, Lines: []ReceiptLine{{Label: "Item", NetMinor: &amount}}}
+		want := code != "ZZZ"
+		if record.valid() != want || receipt.valid() != want {
+			t.Fatalf("record or receipt accepted %q incorrectly", code)
+		}
+	}
+}
+
 func TestNormalizeImageRejectsInvalidAndStripsMetadata(t *testing.T) {
 	for _, raw := range [][]byte{nil, []byte("not an image"), make([]byte, MaxImageBytes+1)} {
 		if _, err := NormalizeImage(raw); err == nil {
@@ -60,16 +74,88 @@ func TestOrientationUsesViewWithoutFullImageCopy(t *testing.T) {
 }
 
 func TestAIUnknownProviderOutcomeDoesNotAutomaticallyFailOver(t *testing.T) {
-	calls := 0
-	c := AIConfig{Endpoints: []AIEndpoint{{Endpoint: "http://one.test/v1", Model: "model", Protocol: "chat"}, {Endpoint: "http://two.test/v1", Model: "model", Protocol: "chat"}}, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { calls++; return nil, context.DeadlineExceeded })}}
-	if _, err := c.call(context.Background(), AIRequest{User: "text"}); err != ErrOutcomeUnknown || calls != 1 {
-		t.Fatalf("automatic duplicate inference: calls=%d err=%v", calls, err)
+	for _, image := range [][]byte{nil, {1, 2, 3}} {
+		calls := 0
+		c := AIConfig{
+			Endpoints: []AIEndpoint{
+				{Endpoint: "http://one.test/v1", Model: "model", Protocol: "chat"},
+				{Endpoint: "http://two.test/v1", Model: "model", Protocol: "chat"},
+			},
+			Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, context.DeadlineExceeded
+			})},
+		}
+		if _, err := c.call(context.Background(), AIRequest{User: "text", Image: image}); err != ErrOutcomeUnknown || calls != 1 {
+			t.Fatalf("automatic duplicate inference: calls=%d err=%v", calls, err)
+		}
 	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAIImagePayload(t *testing.T) {
+	const imageURL = "data:image/jpeg;base64,AQID"
+	type inputMessage struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	for _, protocol := range []string{"chat", "responses"} {
+		t.Run(protocol, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var body struct {
+					Messages []inputMessage `json:"messages"`
+					Input    []inputMessage `json:"input"`
+					Store    *bool          `json:"store"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				messages := body.Messages
+				wantParts := `[{"text":"What is in the photo?","type":"text"},{"image_url":{"url":"` + imageURL + `"},"type":"image_url"}]`
+				wantPath := "/v1/chat/completions"
+				if protocol == "responses" {
+					messages = body.Input
+					wantParts = `[{"text":"What is in the photo?","type":"input_text"},{"image_url":"` + imageURL + `","type":"input_image"}]`
+					wantPath = "/v1/responses"
+					if body.Store == nil || *body.Store {
+						t.Fatal("Responses must disable storage")
+					}
+				}
+				if req.URL.Path != wantPath || len(messages) != 3 ||
+					messages[2].Role != "user" || string(messages[2].Content) != wantParts ||
+					string(messages[1].Content) != `"Earlier answer"` {
+					t.Fatalf("unexpected request path or messages: %s %#v", req.URL.Path, messages)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"output_text":"A box."}`))}, nil
+			})}
+			config := AIConfig{Client: client, Endpoints: []AIEndpoint{{Endpoint: "http://operator.local/v1", Model: "vision", Protocol: protocol}}}
+			out, err := config.call(context.Background(), AIRequest{
+				User: "What is in the photo?", Image: []byte{1, 2, 3},
+				History: []Message{{Role: "assistant", Content: "Earlier answer"}},
+			})
+			if err != nil || out.Content != "A box." {
+				t.Fatalf("unexpected result: %#v %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAIBadImageRejectedBeforeDatabaseOrInference(t *testing.T) {
+	config := AIConfig{Endpoints: []AIEndpoint{{Endpoint: "http://operator.local/v1", Model: "vision", Protocol: "chat"}}}
+	service := New(nil, config)
+	for _, image := range [][]byte{{}, []byte("not an image"), make([]byte, MaxImageBytes+1)} {
+		_, err := service.Analyze(context.Background(), "", "", AIRequest{
+			ID: "10000000-0000-4000-8000-000000000001", User: "Describe this", Image: image,
+		})
+		if err != ErrAIImageInvalid {
+			t.Fatalf("expected invalid image, got %v", err)
+		}
+	}
+}
+
 func TestAIUsesOnlyOperatorDestinationAndExtractsText(t *testing.T) {
 	for _, protocol := range []string{"chat", "responses"} {
 		t.Run(protocol, func(t *testing.T) {

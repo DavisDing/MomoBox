@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/momobox/backend/internal/auth"
+	syncdomain "github.com/momobox/backend/internal/sync"
 )
 
 type testVerifier struct {
@@ -43,6 +44,37 @@ func TestProtectedRouteRequiresBearerToken(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 	if resp.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d; body=%s", resp.Code, http.StatusUnauthorized, resp.Body.String())
+	}
+}
+
+type conflictResolveService struct {
+	SyncService
+	request syncdomain.ConflictResolveRequest
+}
+
+func (s *conflictResolveService) ResolveConflict(_ context.Context, request syncdomain.ConflictResolveRequest) (syncdomain.ConflictResolveResponse, error) {
+	s.request = request
+	return syncdomain.ConflictResolveResponse{Accepted: true}, nil
+}
+
+func TestResolveConflictAcceptsAppJSON(t *testing.T) {
+	service := &conflictResolveService{}
+	handler := NewRouter(Dependencies{Sync: service, Verifier: testVerifier{claims: auth.AccessTokenClaims{
+		UserID: "user-1", DeviceID: "device-1", ExpiresAt: time.Now().Add(time.Hour),
+	}}})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync/conflicts/conflict-1/resolve", strings.NewReader(`{
+		"device_id":"device-1","action":"manual_merge","expected_version":3,
+		"merged_payload":{"name":"updated"},"idempotency_key":"test-resolution-key"
+	}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	got := service.request
+	if resp.Code != http.StatusOK || got.DeviceID != "device-1" || got.ConflictID != "conflict-1" ||
+		got.Action != syncdomain.ConflictActionManualMerge || got.ExpectedVersion != 3 ||
+		got.IdempotencyKey != "test-resolution-key" || got.MergedPayload["name"] != "updated" {
+		t.Fatalf("unexpected conflict resolution: HTTP %d, request=%#v, body=%s", resp.Code, got, resp.Body.String())
 	}
 }
 

@@ -4,6 +4,12 @@
 
 长期工具链与本次临时SDK验证分开记录。2026-11-13本机使用已有隔离临时Flutter/Dart和Go工具链执行静态检查与测试；这些结果不作为Android/iOS构建、Release或NAS/设备验收。正式安装验收仍使用对应提交的发布制品。
 
+## 2026-12-01 助手通用图片问答
+
+- Flutter 3.47.9 / Dart 3.13.7：依赖按现有锁文件解析，Drift 生成成功，静态分析无诊断。全套测试 1,180 项通过，清理测试冗余导入后复跑图片问答、小票和 NAS 请求校验 14 项通过。
+- Go 1.22.8：macOS 使用外部链接器运行 `go test -ldflags=-linkmode=external ./...` 通过，后端二进制构建通过。模拟上游验证两种协议的图片载荷、无效图片拦截及未知结果不自动重试。
+- OpenAPI 路由检查覆盖 70 个操作，`git diff --check` 通过。真实 PostgreSQL 集成、NAS 视觉模型、安装包和真机拍摄未执行。
+
 ## CI 与发布链路验证
 
 `.github/workflows/pipeline.yml` 是构建与发布入口，响应 Pull Request、分支推送和手动触发：
@@ -12,15 +18,15 @@
 2. 并行验证：
    - `flutter-verify` 使用 Flutter stable，安装 Android 17 SDK platform，生成平台壳和 Drift 文件，执行 `flutter analyze`、`flutter test` 与 Android debug build；
    - `ios-verify` 使用 `runs-on: xcode-27`，确认 iOS 27 SDK 可用，生成平台壳和 Drift 文件并执行 iOS unsigned build；
-   - `backend-verify` 使用 Go 1.22.8；2026-10-07 落盘配置新增 PostgreSQL 16 service 和 `MOMO_TEST_DATABASE_URL`，执行 `go test -count=1 ./...` 和 `go vet ./...`（本轮尚未执行，不能将配置视为通过）；
-3. `build-release-packages`：通过 `needs` 等待三项验证全部成功；默认分支每次推送都构建版本化 APK/AAB、生成 SHA256SUMS 并上传临时制品；
+   - `backend-verify` 使用 Go 1.22.8 和 `postgres:latest` service（PG19 部署基线），通过 `MOMO_TEST_DATABASE_URL` 运行 PostgreSQL 回归，再执行 `go vet ./...`。同一 job 构建当前 Docker 镜像，在临时 Compose 项目验证空库启动、注册、设备登记、登录与同步；
+3. `build-release-packages`：通过 `needs` 等待三项验证全部成功；默认分支的推送或手动运行构建版本化 APK/AAB 和 NAS 部署资产，生成 SHA256SUMS 并上传临时制品；
 4. `publish`：通过 `needs` 等待打包节点成功后，才允许推送 GHCR 镜像和创建/更新 GitHub Release。
 
-任一发布必需的验证或打包节点失败时，后续发布不会执行。PR 和其他分支仍完成完整验证，但不构建正式安装包或创建 GitHub Release；默认分支的每次推送均创建或更新 Release，后端变更还会在同一链路末端发布 `latest`/`sha-*` 镜像。
+任一发布必需的验证或打包节点失败时，后续发布不会执行。PR 和其他分支运行验证。默认分支推送或手动运行通过门禁后创建或更新 Release，发布同版本、`latest` 及 `sha-*` 后端镜像。
 
 ### 性能基线
 
-成功生成发布包后，`pipeline.yml` 调用 `performance.yml`，与发布并行采集性能数据。也可从 Actions 的 **MomoBox performance** 手动运行，此时构建独立的 release 模式测试 APK。两个任务分别上传 JSON 报告，保留 14 天。发布无需等待性能任务，本阶段暂设为报告采集，不设性能阈值。
+成功生成发布包后，`pipeline.yml` 调用 `performance.yml`，与发布并行采集性能数据。也可从 Actions 的 **MomoBox performance** 手动运行，此时构建独立的 release 模式测试 APK。两个任务分别上传 JSON 报告，保留 14 天。性能采集独立于发布门禁，暂未设置性能阈值。发布所需的 Docker 功能检查在 `backend-verify` 中执行。
 
 - **Android** 使用 Android 16 x86_64 模拟器。发布触发时用同一运行中生成的正式 APK，记录包体、未配置 NAS 时的首次启动和十次进程冷启动的首帧时间及启动后两秒的 PSS。模拟器数据用于 CI 趋势，iOS 和真机滑动流畅度需要独立测量。
 - **Docker** 从同一提交构建 Linux amd64 镜像并用标准 NAS Compose 启动隔离的临时项目，记录镜像大小、首次及三次重启就绪时间；四个客户端对已登录设备的空家庭执行 12 秒增量拉取，报告 p50/p95/p99、吞吐、错误率和后端容器 CPU/内存样本。PostgreSQL 仅提供临时业务数据。此结果适用于 CI Runner，NAS 实测另行记录。

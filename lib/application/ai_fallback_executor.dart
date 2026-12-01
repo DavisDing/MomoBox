@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:uuid/uuid.dart';
 import '../data/nas/nas_api_error.dart';
 import 'backend_processing_service.dart';
@@ -60,20 +63,52 @@ class AiFallbackExecutor {
 
   Future<AiFallbackResponse> execute({required String systemPrompt,
     required String userPrompt, List<Map<String,String>> chatHistory = const [],
-    double temperature = 0.2}) async {
+    double temperature = 0.2}) => _execute(
+      systemPrompt: systemPrompt, userPrompt: userPrompt,
+      chatHistory: chatHistory, temperature: temperature,
+    );
+
+  Future<AiFallbackResponse> executeImage({
+    required String systemPrompt,
+    required String userPrompt,
+    required List<Map<String, String>> chatHistory,
+    required Uint8List image,
+    required void Function() assertCurrent,
+  }) => _execute(
+    systemPrompt: systemPrompt, userPrompt: userPrompt,
+    chatHistory: chatHistory, temperature: 0.3, image: image,
+    assertCurrent: assertCurrent,
+  );
+
+  Future<AiFallbackResponse> _execute({
+    required String systemPrompt,
+    required String userPrompt,
+    required List<Map<String, String>> chatHistory,
+    required double temperature,
+    Uint8List? image,
+    void Function()? assertCurrent,
+  }) async {
+    assertCurrent?.call();
     final api = await backendResolver();
+    assertCurrent?.call();
     if (api == null) throw const BackendProcessingSetupException('请先连接 NAS 后端并登录家庭账号。');
     final model = await modelReader?.call();
     api.assertCurrentSession();
     final capabilities = await api.processingRequest('/capabilities',method:'GET');
+    assertCurrent?.call();
     if (capabilities['backend_ai'] != true) {
       throw const BackendProcessingSetupException('NAS 尚未配置 AI 网关。请在 NAS Compose 设置 AI_ENDPOINT 和 AI_API_KEY 后重建后端容器（AI_MODEL 可留空自动获取）。');
+    }
+    if (image != null && capabilities['ai_image_input'] != true) {
+      throw const BackendProcessingSetupException('请更新 NAS 后端后再使用图片问答。');
     }
     final result = await api.processingRequest('/ai/analyze', body:{
       'request_id':const Uuid().v4(), 'system_prompt':systemPrompt,
       'user_prompt':userPrompt, 'history':chatHistory, 'temperature':temperature,
       if (model?.isNotEmpty == true) 'model':model,
+      if (image != null) 'image_base64': base64Encode(image),
     });
+    assertCurrent?.call();
     api.assertCurrentSession();
     final content = result['content'];
     if (content is! String || content.trim().isEmpty ||
@@ -101,6 +136,8 @@ String aiFailureMessage(Object error) {
     return switch (error.code) {
       'AI_RESULT_UNKNOWN' => 'NAS 上一次 AI 请求结果不明，请核实后再手动发起新请求。',
       'PROCESSING_BUSY' => 'NAS 正在处理其他请求，请稍后重试。',
+      'AI_IMAGE_INVALID' => '无法处理这张图片，请选择较小的 JPEG 或 PNG 图片。',
+      'AI_IMAGE_REJECTED' => 'AI 服务拒绝了图片请求，请选择支持图片输入的模型，或换一张图片后重试。',
       'PROCESSOR_UNAVAILABLE' => 'NAS AI 服务不可用，请检查 NAS 上的模型地址、模型、密钥及网络。',
       'PROCESSING_FAILED' => 'NAS AI 处理失败，请检查 NAS 后端日志。',
       _ => switch (error.kind) {

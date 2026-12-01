@@ -32,6 +32,7 @@ class AiSession {
                 'content': m.content,
                 'timestamp': m.timestamp.toIso8601String(),
                 if (m.isReceipt) 'isReceipt': true,
+                if (m.isImageQuestion) 'isImageQuestion': true,
               },
             )
             .toList(),
@@ -50,6 +51,7 @@ class AiSession {
                 content: m['content'] as String,
                 timestamp: DateTime.parse(m['timestamp'] as String),
                 isReceipt: m['isReceipt'] == true,
+                isImageQuestion: m['isImageQuestion'] == true,
               ),
             )
             .toList(),
@@ -136,7 +138,13 @@ class AiConversationStore extends ChangeNotifier {
         final interrupted =
             sessions.where((s) => s.id == pendingId).firstOrNull;
         if (interrupted != null) {
-          interrupted.messages.add(_reply('上次请求因应用退出而中断，未执行任何操作，请重新发送。'));
+          final wasImage = interrupted.messages.lastOrNull?.isImageQuestion == true;
+          interrupted.messages.add(_reply(
+            wasImage
+                ? '上次图片问答因应用退出而中断，请重新附图后发送。'
+                : '上次请求因应用退出而中断，未执行任何操作，请重新发送。',
+            isImageQuestion: wasImage,
+          ));
         }
       }
       ready = true;
@@ -268,17 +276,20 @@ class AiConversationStore extends ChangeNotifier {
     _saveAndNotify();
   }
 
-  static ChatMessage _reply(String content) => ChatMessage(
+  static ChatMessage _reply(String content, {required bool isImageQuestion}) => ChatMessage(
     id: const Uuid().v4(),
     role: 'assistant',
     content: content,
     timestamp: DateTime.now(),
+    isImageQuestion: isImageQuestion,
   );
 
   Future<void> send(
     String text,
     AiAssistantService service, {
     String? localReply,
+    Uint8List? image,
+    void Function()? assertWorkspace,
   }) async {
     if (!ready || isLoading || text.trim().isEmpty) return;
     final origin = current;
@@ -295,6 +306,7 @@ class AiConversationStore extends ChangeNotifier {
         role: 'user',
         content: text,
         timestamp: DateTime.now(),
+        isImageQuestion: image != null,
       ),
     );
     _changed();
@@ -302,14 +314,24 @@ class AiConversationStore extends ChangeNotifier {
     try {
       await save();
       if (!isCurrent()) return;
-      final answer =
-          localReply ??
-          await service.ask(text, history, requestToken: const Uuid().v4());
-      if (isCurrent()) origin.messages.add(_reply(answer));
+      final answer = image == null
+          ? localReply ?? await service.ask(text, history, requestToken: const Uuid().v4())
+          : await service.askImage(text, history, image: image, assertCurrent: () {
+              if (!isCurrent()) throw StateError('原图片会话已删除。');
+              assertWorkspace?.call();
+            });
+      if (isCurrent()) {
+        origin.messages.add(_reply(answer, isImageQuestion: image != null));
+      }
     } catch (error) {
       if (isCurrent()) {
         origin.messages.add(
-          _reply('本次请求失败，未执行任何库存或设备操作。${aiFailureMessage(error)}'),
+          _reply(
+            image == null
+                ? '本次请求失败，未执行任何库存或设备操作。${aiFailureMessage(error)}'
+                : '图片问答失败。${aiFailureMessage(error)}',
+            isImageQuestion: image != null,
+          ),
         );
       }
     } finally {

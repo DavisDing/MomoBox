@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:image_picker/image_picker.dart';
 import '../widgets/nas_ai_models.dart';
 import '../widgets/assistant_message_body.dart';
 import '../widgets/assistant_action_review.dart';
@@ -12,6 +14,7 @@ import '../../app/momo_typography.dart';
 import '../../application/ai_assistant_service.dart';
 import '../../application/ai_conversation_store.dart';
 import '../../application/ai_inventory_action_service.dart';
+import '../../application/backend_processing_error.dart';
 import '../controllers/providers.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/intake_sheet.dart';
@@ -50,6 +53,19 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   bool _checkingConsent = false;
   bool _handlingReceipt = false;
   String? _receiptProgress;
+  ({AiConversationStore store, AiSession session, String? workspace, XFile image})?
+      _imageDraft;
+
+  XFile? get _attachedImage {
+    final draft = _imageDraft;
+    if (draft == null ||
+        !identical(draft.store, _store) ||
+        !identical(draft.session, _currentSession) ||
+        draft.workspace != ref.read(syncWorkspaceIdentityProvider)?.encode()) {
+      return null;
+    }
+    return draft.image;
+  }
 
   AiSession get _currentSession {
     return _sessions.firstWhere(
@@ -62,6 +78,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   void _createNewSession() {
     _composerFocus.unfocus();
+    _imageDraft = null;
     _store.create();
     _scrollToBottom();
   }
@@ -89,11 +106,13 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   void _switchSession(String sessionId) {
     _composerFocus.unfocus();
+    if (sessionId != _currentSessionId) _imageDraft = null;
     _store.select(sessionId);
     _scrollToBottom();
   }
 
   void _deleteSession(String sessionId) {
+    if (_imageDraft?.session.id == sessionId) _imageDraft = null;
     final previousSessionId = _currentSessionId;
     _store.delete(sessionId);
     if (_currentSessionId != previousSessionId) _scrollToBottom();
@@ -144,19 +163,26 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   }
 
   Future<void> _sendMessage([String? presetText]) async {
+    if (_isLoading || _checkingConsent || _handlingReceipt) return;
     final text = (presetText ?? _textController.text).trim();
-    if (text.isEmpty || _isLoading || _checkingConsent || _handlingReceipt) return;
+    final image = presetText == null ? _attachedImage : null;
+    if (image != null) {
+      await _sendImageQuestion(image, text);
+      return;
+    }
+    if (text.isEmpty) return;
     _composerFocus.unfocus();
     _checkingConsent = true;
     try {
       final settings = ref.read(settingsRepositoryProvider);
-      const consentKey = 'ai_assistant_context_consent_backend_v1';
+      const consentKey = 'ai_assistant_context_consent_backend_v2';
       if (await settings.getValue(consentKey) != 'true') {
         if (!mounted) return;
         final consent = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
           title: const Text('发送给你配置的 AI 服务？'), scrollable: true,
           content: const Text('提问会携带近期对话，以及当前库存/批次、采购、待处理提醒、已保存家务和已授权设备状态。'
-            '先发送到家庭 NAS，由 NAS 使用其配置的 AI 服务。不向模型发送图片、密钥或账号凭据。'
+            '数据先发送到家庭 NAS，再由 NAS 转交给配置的主 AI 服务，必要时也可能发送到备用服务。'
+            '不会向模型发送图片、密钥或账号凭据。'
             '\n同意发送不代表同意操作，任何变更仍须逐次确认。此选择会保存在本机。'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
@@ -182,11 +208,117 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     if (mounted) _scrollToBottom();
   }
 
-  Future<void> _sendReceipt() async {
+  Future<void> _pickImage() async {
     if (_isLoading || _checkingConsent || _handlingReceipt) return;
     _composerFocus.unfocus();
     if (ref.read(nasAppAccessProvider) != NasAppAccess.connected) {
-      showAppSnackBar(context, const SnackBar(content: Text('请连接家庭 NAS 后识别小票。')));
+      showAppSnackBar(
+        context,
+        const SnackBar(content: Text('请连接家庭 NAS 后上传图片。')),
+      );
+      return;
+    }
+    final store = _store;
+    final origin = store.current;
+    final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
+    setState(() => _checkingConsent = true);
+    try {
+      final image = await pickReceiptImage(context, useReceiptLabels: false);
+      if (!mounted || image == null ||
+          !identical(store, _store) || !identical(origin, store.current) ||
+          workspace != ref.read(syncWorkspaceIdentityProvider)?.encode() ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      _imageDraft = (store: store, session: origin, workspace: workspace, image: image);
+    } on ReceiptRecognitionException catch (error) {
+      if (mounted) showAppSnackBar(context, SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted) setState(() => _checkingConsent = false);
+    }
+  }
+
+  Future<void> _sendImageQuestion(XFile image, String question) async {
+    _composerFocus.unfocus();
+    final container = ProviderScope.containerOf(context, listen: false);
+    final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
+    void assertWorkspace() {
+      if (workspace != container.read(syncWorkspaceIdentityProvider)?.encode() ||
+          container.read(nasAppAccessProvider) != NasAppAccess.connected) {
+        throw const BackendProcessingSetupException('NAS 会话已变更或连接不可用，请检查连接后重试。');
+      }
+    }
+
+    setState(() => _checkingConsent = true);
+    Future<void>? operation;
+    try {
+      assertWorkspace();
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('发送图片给 AI？'),
+          scrollable: true,
+          content: const Text(
+            '图片、问题和近期对话会发送到家庭 NAS，再由 NAS 将处理后的图片和文字转交给你配置的 AI 服务。'
+            '启用备用服务时，也可能发给备用服务。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('同意并发送'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || !identical(_attachedImage, image)) return;
+      final length = await image.length();
+      if (!mounted || !identical(_attachedImage, image)) return;
+      if (length == 0 || length > AiAssistantService.maxImageBytes) {
+        throw const BackendProcessingSetupException('请选择不超过 8 MiB 的 JPEG 或 PNG 图片。');
+      }
+      final bytes = await image.readAsBytes();
+      if (!mounted || _isLoading || !identical(_attachedImage, image) ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      assertWorkspace();
+      final store = _store;
+      final service = ref.read(aiAssistantServiceProvider);
+      _imageDraft = null;
+      if (_textController.text.trim() == question) _textController.clear();
+      operation = store.send(
+        question.isEmpty ? AiAssistantService.defaultImageQuestion : question,
+        service,
+        image: bytes,
+        assertWorkspace: assertWorkspace,
+      );
+    } on BackendProcessingSetupException catch (error) {
+      if (mounted) showAppSnackBar(context, SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (mounted) {
+        showAppSnackBar(context, const SnackBar(content: Text('无法读取图片，请重新选择。')));
+      }
+    } finally {
+      if (mounted) setState(() => _checkingConsent = false);
+    }
+    if (operation == null) return;
+    _scrollToBottom();
+    await operation;
+    if (mounted) _scrollToBottom();
+  }
+
+  Future<void> _sendReceipt(XFile image) async {
+    if (_isLoading || _checkingConsent || _handlingReceipt ||
+        !identical(_attachedImage, image)) {
+      return;
+    }
+    _composerFocus.unfocus();
+    if (ref.read(nasAppAccessProvider) != NasAppAccess.connected) {
+      showAppSnackBar(context, const SnackBar(content: Text('请连接家庭 NAS 后上传图片。')));
       return;
     }
     final store = _store;
@@ -208,12 +340,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     setState(() => _handlingReceipt = true);
     var sent = false;
     try {
-      final image = await pickReceiptImage(context);
-      if (!mounted || image == null || !canContinue()) return;
-      final confirmed = await confirmReceiptImage(context, image);
+      final confirmed = await confirmReceiptImage(
+        context,
+        image,
+      );
       if (!mounted || confirmed != true || !canContinue()) return;
+      _imageDraft = null;
       sent = true;
-      addMessage('购物小票图片', fromUser: true);
+      addMessage('图片', fromUser: true);
       setState(() => _receiptProgress = '正在识别小票文字…');
       final items = await recognizeReceipt(
         context,
@@ -417,6 +551,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Widget build(BuildContext context) {
     ref.watch(aiConversationStoreProvider);
     ref.watch(aiInventoryPermissionProvider);
+    ref.watch(syncWorkspaceIdentityProvider);
     final palette = MomoPalette.fromStoredValue(ref.watch(themeNameProvider).valueOrNull);
     final theme = Theme.of(context);
 
@@ -507,8 +642,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     if (welcome) return _buildWelcome(theme);
                     final msg = _messages[_messages.length - 1 - index];
                     final isUser = msg.role == 'user';
-                    final action = isUser || msg.isReceipt ? null : AiInventoryAction.parse(msg.content);
-                    final householdLink = isUser || msg.isReceipt ? null : _householdLink(msg.content);
+                    final readOnly = msg.isReceipt || msg.isImageQuestion;
+                    final action = isUser || readOnly ? null : AiInventoryAction.parse(msg.content);
+                    final householdLink = isUser || readOnly ? null : _householdLink(msg.content);
                     return Align(
                       key: ValueKey(msg.id),
                       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -530,7 +666,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                           children: [
                             if (isUser && msg.isReceipt)
                               const Icon(Icons.receipt_long_outlined, size: 20),
-                            if (!isUser && !msg.isReceipt)
+                            if (isUser && msg.isImageQuestion)
+                              const Icon(Icons.image_outlined, size: 20, semanticLabel: '图片'),
+                            if (!isUser && !readOnly)
                               AssistantMessageBody(content: msg.content)
                             else
                               SelectableText(
@@ -593,7 +731,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   }
 
   Widget _buildComposer(double availableHeight) {
-    final disabled = _isLoading || _handlingReceipt;
+    final disabled = _isLoading || _handlingReceipt || _checkingConsent;
+    final image = _attachedImage;
     return Padding(
       padding: MomoMobileLayout.pageInsets(context).add(
         const EdgeInsets.only(top: 8, bottom: 12),
@@ -602,52 +741,93 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         margin: EdgeInsets.zero,
         borderRadius: 22,
         padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            IconButton(
-              tooltip: '发送小票图片',
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              onPressed: disabled ? null : _sendReceipt,
-            ),
-            Expanded(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: (availableHeight / 3).clamp(48.0, double.infinity),
+            if (image != null) _buildImagePreview(image, disabled),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: '添加图片',
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  onPressed: disabled ? null : _pickImage,
                 ),
-                child: TextField(
-                  controller: _textController,
-                  focusNode: _composerFocus,
-                  // Read-only SelectableText bubbles have their own tap region.
-                  groupId: _composerFocus,
-                  onTapOutside: (_) => _composerFocus.unfocus(),
-                  decoration: const InputDecoration(
-                    hintText: '问问家里的事…',
-                    hintStyle: TextStyle(fontSize: MomoTextSize.body),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    filled: false,
-                    contentPadding: EdgeInsets.symmetric(vertical: 10),
-                    isDense: true,
+                Expanded(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: (availableHeight / 3).clamp(48.0, double.infinity),
+                    ),
+                    child: TextField(
+                      controller: _textController,
+                      focusNode: _composerFocus,
+                      // Read-only SelectableText bubbles have their own tap region.
+                      groupId: _composerFocus,
+                      onTapOutside: (_) => _composerFocus.unfocus(),
+                      decoration: const InputDecoration(
+                        hintText: '问问家里的事…',
+                        hintStyle: TextStyle(fontSize: MomoTextSize.body),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        contentPadding: EdgeInsets.symmetric(vertical: 10),
+                        isDense: true,
+                      ),
+                      minLines: 1,
+                      maxLines: 5,
+                      onSubmitted: (_) => _sendMessage(),
+                    ),
                   ),
-                  minLines: 1,
-                  maxLines: 5,
-                  onSubmitted: (_) => _sendMessage(),
                 ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              tooltip: '发送消息',
-              icon: const Icon(Icons.arrow_upward_rounded, size: 20),
-              onPressed: disabled ? null : () => _sendMessage(),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  tooltip: '发送消息',
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                  onPressed: disabled ? null : () => _sendMessage(),
+                ),
+              ],
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildImagePreview(XFile image, bool disabled) => Row(
+    children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.file(
+          File(image.path),
+          width: 52,
+          height: 52,
+          cacheWidth: 156,
+          fit: BoxFit.cover,
+          semanticLabel: '待发送图片',
+          errorBuilder: (_, _, _) => const SizedBox(
+            width: 52,
+            height: 52,
+            child: Icon(Icons.image_outlined),
+          ),
+        ),
+      ),
+      IconButton(
+        tooltip: '移除图片',
+        icon: const Icon(Icons.close_rounded),
+        onPressed: disabled ? null : () => setState(() => _imageDraft = null),
+      ),
+      PopupMenuButton<String>(
+        tooltip: '图片操作',
+        enabled: !disabled,
+        onSelected: (_) => _sendReceipt(image),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'receipt', child: Text('识别小票并入库')),
+        ],
+      ),
+    ],
+  );
 
   Widget _buildWelcome(ThemeData theme) => Padding(
     padding: const EdgeInsets.only(top: 24, bottom: 12),

@@ -64,7 +64,7 @@ class _HaObservationScreenState extends ConsumerState<HaObservationScreen> {
         context,
         title: '生成家居事件摘要',
         body:
-            '将把 ${report['date']} 的最近 ${recent.length} 组事件发送给 NAS 配置的 AI，包括实体名称、事件次数和首末时间。',
+            '将把 ${report['date']} 的最近 ${recent.length} 组事件发送给 NAS 配置的 AI（可能使用备用服务），包括实体名称、事件次数和首末时间。',
         action: '发送并总结',
       );
       if (!confirmed || !mounted) return;

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/ai_fallback_executor.dart';
 import '../../application/household_ai_service.dart';
 import '../../data/nas/nas_api_error.dart';
+import '../../domain/models/currency_amount.dart';
 import '../../domain/models/inventory_models.dart';
 import '../controllers/providers.dart';
 import '../widgets/household_ai_fields.dart';
@@ -65,7 +66,7 @@ class _PurchasePricesScreenState extends ConsumerState<PurchasePricesScreen> {
       final confirmed = await confirmHousehold(
         context,
         title: '使用 AI 比较价格',
-        body: '把匹配商品最近 ${prices.length} 条采购记录的日期、门店、规格和价格发送给 NAS 配置的 AI。',
+        body: '把匹配商品最近 ${prices.length} 条采购记录的日期、门店、规格和价格发送给 NAS 配置的 AI，包括可能使用的备用服务。',
         action: '发送并比较',
       );
       if (!confirmed || !mounted) return;
@@ -87,7 +88,7 @@ class _PurchasePricesScreenState extends ConsumerState<PurchasePricesScreen> {
                 'quantity',
               ])
                 field: row[field],
-              'line_paid': moneyText(row['net_minor']),
+              'line_paid': moneyText(row['net_minor'], row['currency']),
               'unit_paid': _unitPrice(row),
             },
         ],
@@ -104,7 +105,8 @@ class _PurchasePricesScreenState extends ConsumerState<PurchasePricesScreen> {
     final quantity = price['quantity'];
     final net = price['net_minor'];
     if (quantity is! int || quantity < 1 || net is! int) return null;
-    return moneyText((net + quantity ~/ 2) ~/ quantity);
+    final text = moneyText((net + quantity ~/ 2) ~/ quantity, price['currency']);
+    return text.isEmpty ? null : text;
   }
 
   @override
@@ -177,11 +179,11 @@ class _PurchasePricesScreenState extends ConsumerState<PurchasePricesScreen> {
                     subtitle: Text(
                       [
                         '${row['purchase_date']} · ${row['store']}',
-                        '实付 ${row['currency']} ${moneyText(row['net_minor'])}'
+                        '实付 ${row['currency']} ${moneyText(row['net_minor'], row['currency'])}'
                             '${_unitPrice(row) == null ? '' : ' · ${_unitPrice(row)} / 件'}',
                         if (row['discount_minor'] is int &&
                             row['discount_minor'] > 0)
-                          '优惠 ${moneyText(row['discount_minor'])}',
+                          '优惠 ${moneyText(row['discount_minor'], row['currency'])}',
                         if (row['label'] != row['product_name'])
                           '小票名称  ${row['label']}',
                       ].join('\n'),
@@ -265,7 +267,7 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
         context,
         title: '识别小票价格并匹配商品',
         body:
-            '会把 OCR 文字和部分家庭商品的名称、规格及已确认的小票简称发送给 NAS 配置的 AI。'
+            '会把 OCR 文字和部分家庭商品的名称、规格及已确认的小票简称发送给 NAS 配置的 AI，包括可能使用的备用服务。'
             '请在保存前核对折后金额和商品匹配。',
         action: '确认发送',
       );
@@ -305,10 +307,12 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
       candidates.sort((a, b) => relevance(b).compareTo(relevance(a)));
       final draft = await widget.service.extractReceipt(text, candidates);
       if (!mounted) return;
+      final currency = rowText(draft, 'currency').toUpperCase();
       final lines = [
         for (final row in HouseholdAiService.rows(draft, 'lines'))
           _PriceLineEditor(
             row,
+            currency: currency,
             suggested:
                 productIds.contains(row['product_id'])
                     ? row['product_id'] as String
@@ -319,9 +323,8 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
       setState(() {
         _store.text = rowText(draft, 'store');
         _date.text = rowText(draft, 'purchase_date', limit: 10);
-        final currency = rowText(draft, 'currency', limit: 3).toUpperCase();
-        _currency.text = currency;
-        _total.text = moneyText(draft['total_minor']);
+        _currency.text = currencyMinorDigits(currency) == null ? '' : currency;
+        _total.text = moneyText(draft['total_minor'], currency);
         _lines = lines;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -360,15 +363,19 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
   Future<void> _save() async {
     if (_submission == null) {
       if (!_form.currentState!.validate()) return;
-      final total = parseMoney(_total.text)!;
+      final currency = _currency.text.trim().toUpperCase();
+      final total = parseMoney(_total.text, currency)!;
       final sum = _lines.fold(
         0,
-        (sum, line) => sum + parseMoney(line.net.text)!,
+        (sum, line) => sum + parseMoney(line.net.text, currency)!,
       );
       if (sum != total) {
+        final lineTotal = moneyText(sum, currency);
         householdNotice(
           context,
-          '商品折后实付合计 ${moneyText(sum)}，与小票实付 ${moneyText(total)} 不一致。',
+          lineTotal.isEmpty
+              ? '商品折后实付合计超出金额上限。'
+              : '商品折后实付合计 $lineTotal，与小票实付 ${moneyText(total, currency)} 不一致。',
         );
         return;
       }
@@ -377,7 +384,7 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
         title: '保存采购价格',
         body:
             '将记录 ${_store.text.trim()} 的 ${_lines.length} 项商品，'
-            '合计 ${_currency.text.trim().toUpperCase()} ${moneyText(total)}。'
+            '合计 $currency ${moneyText(total, currency)}。'
             '如需补充库存，可使用小票批量入库。',
         action: '保存价格',
       );
@@ -386,7 +393,7 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
         'id': _id,
         'store': _store.text.trim(),
         'purchase_date': _date.text.trim(),
-        'currency': _currency.text.trim().toUpperCase(),
+        'currency': currency,
         'total_minor': total,
         'lines': [
           for (final line in _lines)
@@ -394,8 +401,8 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
               'label': line.label.text.trim(),
               'specification': line.specification.text.trim(),
               'quantity': int.tryParse(line.quantity.text.trim()),
-              'net_minor': parseMoney(line.net.text),
-              'discount_minor': parseMoney(line.discount.text) ?? 0,
+              'net_minor': parseMoney(line.net.text, currency),
+              'discount_minor': parseMoney(line.discount.text, currency) ?? 0,
               'product_id': line.productId,
             },
         ],
@@ -426,7 +433,9 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
     String? requiredText(String? text) =>
         text?.trim().isNotEmpty == true ? null : '请输入内容';
     String? amount(String? text) =>
-        parseMoney(text ?? '') == null ? '请输入有效金额' : null;
+        parseMoney(text ?? '', _currency.text) == null
+            ? '请输入符合币种精度的金额'
+            : null;
     const numeric = TextInputType.numberWithOptions(decimal: true);
     return PopScope(
       canPop: !_busy,
@@ -472,11 +481,9 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
                         maxLength: 3,
                         validator:
                             (value) =>
-                                RegExp(
-                                      r'^[A-Z]{3}$',
-                                    ).hasMatch(value!.trim().toUpperCase())
+                                currencyMinorDigits(value ?? '') != null
                                     ? null
-                                    : '请输入三位币种代码',
+                                    : '请输入有效的币种代码',
                       ),
                       householdField(
                         _total,
@@ -604,7 +611,7 @@ class _PriceReceiptEditorState extends ConsumerState<_PriceReceiptEditor> {
 }
 
 class _PriceLineEditor {
-  _PriceLineEditor(HouseholdRow data, {this.suggested})
+  _PriceLineEditor(HouseholdRow data, {this.suggested, String? currency})
     : label = TextEditingController(text: rowText(data, 'label')),
       specification = TextEditingController(
         text: rowText(data, 'specification'),
@@ -612,8 +619,10 @@ class _PriceLineEditor {
       quantity = TextEditingController(
         text: data['quantity'] is int ? '${data['quantity']}' : '',
       ),
-      net = TextEditingController(text: moneyText(data['net_minor'])),
-      discount = TextEditingController(text: moneyText(data['discount_minor']));
+      net = TextEditingController(text: moneyText(data['net_minor'], currency)),
+      discount = TextEditingController(
+        text: moneyText(data['discount_minor'], currency),
+      );
 
   final TextEditingController label, specification, quantity, net, discount;
   final String? suggested;

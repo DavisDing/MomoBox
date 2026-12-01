@@ -173,6 +173,29 @@ WHERE family_id=$1`, familyID); err != nil {
 		if err != nil || len(after.Maintenance) != 1 || after.Maintenance[0].Due || after.Maintenance[0].Cycles != 0 {
 			t.Fatalf("maintenance did not reset cycles: %#v %v", after, err)
 		}
+		if _, err := db.ExecContext(ctx, `
+UPDATE ha_observation_rules SET recorded_from=now()-interval '10 days', maintained_at=now()-interval '5 days'
+WHERE family_id=$1`, familyID); err != nil {
+			t.Fatal(err)
+		}
+		policy.CycleLimit, policy.DayLimit = 0, 1
+		saved, err = events.SaveObservationRule(ctx, familyID, "owner", policy)
+		if err != nil || !saved {
+			t.Fatalf("update observation threshold: %v", err)
+		}
+		beforeChange, err := events.ObservationReport(ctx, familyID, "owner", day)
+		if err != nil || len(beforeChange.Maintenance) != 1 || !beforeChange.Maintenance[0].Due {
+			t.Fatalf("updating only the threshold reset the due date: %#v %v", beforeChange, err)
+		}
+		policy.EndState = "idle"
+		saved, err = events.SaveObservationRule(ctx, familyID, "owner", policy)
+		if err != nil || !saved {
+			t.Fatalf("change the observed end state: %v", err)
+		}
+		reset, err := events.ObservationReport(ctx, familyID, "owner", day)
+		if err != nil || len(reset.Maintenance) != 1 || reset.Maintenance[0].Due {
+			t.Fatalf("changing the observed state did not reset the due date: %#v %v", reset, err)
+		}
 	})
 
 	event := homeassistant.HAEvent{

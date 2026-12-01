@@ -222,6 +222,8 @@ scripts/update.sh
 - 不在每个 HTTP 请求中执行迁移；
 - 迁移失败时不启动可写业务服务。
 
+开发期使用新的专属空库验证当前 schema。如遇 `3D000`，核对 `DATABASE_URL` 的 PostgreSQL 实例与库名，在同一实例预建该库并授权。如遇迁移 checksum 不匹配，可切换到新的专属空开发库，由镜像启动入口初始化。需要保留的库先备份再处理。
+
 `serve`监听前以有界只读snapshot核对migration ledger与镜像文件的版本/名称/checksum，缺表/缺版本/未知版本/不匹配拒绝服务。`schema-check`提供同一核验而不migration、不写ledger。默认 `start` 先执行受保护的 migration，再进入此只读门禁；显式执行 `serve` 不自动迁移。它们仅证明记录身份，不证明物理schema、恢复历史或epoch。
 
 ## 7. 健康检查

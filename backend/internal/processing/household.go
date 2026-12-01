@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,8 +26,6 @@ type HouseholdSource struct {
 	HouseholdRecord
 	Snippet string `json:"snippet,omitempty"`
 }
-
-var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
 const maxAmountMinor = 999999999
 
@@ -55,7 +52,7 @@ func (v HouseholdRecord) valid() bool {
 		validText(v.Provider, 0, 255) && validDay(v.ServiceDate) && validDay(v.WarrantyUntil) &&
 		(v.AssetID == nil || UUID(*v.AssetID)) &&
 		(v.CostMinor == nil && v.Currency == "" ||
-			v.CostMinor != nil && *v.CostMinor >= 0 && *v.CostMinor <= maxAmountMinor && currencyCode.MatchString(v.Currency))
+			v.CostMinor != nil && *v.CostMinor >= 0 && *v.CostMinor <= maxAmountMinor && validCurrency(v.Currency))
 }
 
 func (s *Service) SaveHouseholdRecord(ctx context.Context, family, user string, v HouseholdRecord) error {

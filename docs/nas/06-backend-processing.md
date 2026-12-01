@@ -46,9 +46,11 @@ MAX_REQUEST_BODY_BYTES=12582912
 | POST /api/v1/media/UUID/reassign | product_id；草稿转商品关联，可安全重试；不支持任意商品间改关联 |
 | POST /api/v1/media/manual/search | product_id/query；在后端检索OCR并返回最多5个片段 |
 | GET /api/v1/ai/models | models:[{id,default}]；仅返回允许模型别名，最多500条，不触发推理 |
-| POST /api/v1/ai/analyze | request_id/system_prompt/user_prompt/history/temperature及可选model别名；仅后端配置的模型推理，不执行工具、SQL或库存写入 |
+| POST /api/v1/ai/analyze | request_id/system_prompt/user_prompt/history/temperature、可选 model 别名和 image_base64；仅后端配置的模型推理，不执行工具、SQL或库存写入 |
 
 模型目录失败使用独立错误码：AI_NOT_CONFIGURED、AI_MODELS_AUTH_FAILED、AI_MODELS_NOT_FOUND、AI_MODELS_REDIRECT、AI_MODELS_TIMEOUT、AI_MODELS_UNREACHABLE、AI_MODELS_INVALID_RESPONSE、AI_MODELS_EMPTY、AI_MODELS_UPSTREAM_FAILED。上游401/403返回NAS HTTP502，不能误触发NAS登录续期；未配置为503、超时为504。App显示对应排查提示和合法请求编号，不显示上游正文或URL。
+
+助手图片问答使用支持图像的 NAS AI 模型。App 每次发送前确认，发送单张 JPEG 或 PNG、问题和最多六条近期消息的文字。NAS 去除图片元数据并重编码为 JPEG，再通过所配置的 Chat Completions 或 Responses 协议传输到 AI 服务。原图和请求 Base64 不写入媒体库、日志或请求回执，NAS 持久化幂等指纹及结果。重新分析原图时需再次附图。默认 12 MiB 请求体上限容纳最多 8 MiB 的图片及 Base64 开销，自定义反代也需允许相应请求体。
 
 模型请求到达当前后端后记录`ai_models_lookup`，包含request_id、result、upstream_status、model_count、duration_ms；日志不包含密钥、地址、响应正文。沿用容器标准错误输出，无另建日志文件。可在Docker项目日志或`docker compose logs --tail=50 momo-backend`查看。若App的家庭/设备连接尚未就绪，请求会在本机拦截，后端没有该请求日志；旧镜像没有此诊断事件。模型目录失败不等于密钥错误，LiteLLM容器停止也会导致无法连接。
 

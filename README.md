@@ -44,7 +44,7 @@ flutter test
 
 ## CI 与发布
 
-唯一工作流是 [`.github/workflows/pipeline.yml`](.github/workflows/pipeline.yml)：PR、分支推送和手动触发均会进入验证；默认分支的成功推送才会构建版本化 Android 安装包并创建/更新 GitHub Release。后端变更的发布镜像可用于 NAS 部署，但生产部署必须固定版本标签或 digest，不能以 `latest` 作为默认值。
+[`pipeline.yml`](.github/workflows/pipeline.yml) 验证 PR、分支推送和手动运行。默认分支的推送或手动运行通过门禁后会构建版本化 Android 安装包，并发布同版本后端镜像及 GitHub Release。[`performance.yml`](.github/workflows/performance.yml) 可由主流程调用或单独手动运行，采集 Android 和 Docker 性能数据。NAS 部署应固定后端镜像版本或 digest。
 
 发布需要 GitHub Actions 具备仓库内容与包写权限，并按 [Android 签名说明](docs/ANDROID_RELEASE_SIGNING.md) 配置正式 Android 签名。CI 配置存在不等于某个提交已经发布成功；请以对应 Actions run 与 Release 为准。
 
@@ -56,9 +56,9 @@ flutter test
 | --- | --- |
 | 标准双服务部署（后端 + PostgreSQL 19，使用全新数据卷） | [NAS 部署说明](deploy/nas/README.md) |
 | 新建独立 PostgreSQL 19，或复用已有 PostgreSQL 19 实例 | [NAS 变体说明](deploy/nas/variants/README.md) |
-| 绿联 NAS 上复用 `postgres:latest`（当前为 19.0）、无需 `.env` 的单文件模板 | [UGREEN 外部 PostgreSQL 模板](deploy/nas/ugreen-v0.12.67/README.md) |
+| 绿联 NAS 复用已有 PostgreSQL 19、无需 `.env` 的单文件模板 | [UGREEN 外部 PostgreSQL 模板](deploy/nas/ugreen-v0.12.67/README.md) |
 
-复用已有 PostgreSQL 时，为 MomoBox 创建专属数据库和非超级用户角色；容器内不能用 `localhost` 指向另一个数据库容器。UGREEN 单文件模板会首次生成并持久化内部密钥到 `data/secrets.json`，应与数据库一起备份；该模板要求使用包含该功能的已发布镜像，实际 NAS/PG19/Docker 验收仍待执行。NAS 必选与模型目录接口需要同时更新 App 和后端镜像；模板中旧的固定 digest 不会获得未发布的新代码。
+复用已有 PostgreSQL 时，为 MomoBox 创建专属数据库和非超级用户角色；容器内不能用 `localhost` 指向另一个数据库容器。UGREEN 单文件模板会首次生成并持久化内部密钥到 `data/secrets.json`，应与数据库一起备份；支持此模板的 Release 随包提供 `MomoBox-v<版本>-ugreen-docker-compose.yaml`，固定到配套后端镜像。使用 Git 仓库中的历史模板时，先按部署说明更新镜像引用。
 
 ## 目录概览
 
@@ -73,4 +73,4 @@ scripts/ci/   平台壳生成和 CI 辅助脚本
 
 ## 贡献约定
 
-修改前先阅读 [AGENTS.md](AGENTS.md) 与 `docs/` 中的相关权威文档。保护已有未提交改动；数据库结构变化需要兼容性与迁移方案；不要把 mock、脚本语法检查或文档审查当作设备、部署或端到端验收。
+修改前先阅读 [AGENTS.md](AGENTS.md) 与 `docs/` 中的相关权威文档。保护已有未提交改动；开发期数据库结构变更使用新的专属空库验证，有用数据清理前先备份；不要把 mock、脚本语法检查或文档审查当作设备、部署或端到端验收。

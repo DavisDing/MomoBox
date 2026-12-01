@@ -61,19 +61,6 @@ void householdNotice(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 }
 
-int? parseMoney(String raw) {
-  final text = raw.trim();
-  if (!RegExp(r'^\d{1,7}(\.\d{1,2})?$').hasMatch(text)) return null;
-  final parts = text.split('.');
-  return int.parse(parts.first) * 100 +
-      (parts.length == 2 ? int.parse(parts.last.padRight(2, '0')) : 0);
-}
-
-String moneyText(Object? minor) {
-  if (minor is! int || minor < 0 || minor > 999999999) return '';
-  return '${minor ~/ 100}.${(minor % 100).toString().padLeft(2, '0')}';
-}
-
 String? validateHouseholdDate(String? value, {bool required = false}) {
   final text = value?.trim() ?? '';
   if (text.isEmpty) return required ? '请输入日期' : null;

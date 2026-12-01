@@ -64,14 +64,23 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 		`INSERT INTO families(id,name,created_by_user_id) VALUES('` + family + `','test','` + user + `')`,
 		`INSERT INTO family_members(family_id,user_id,role) VALUES('` + family + `','` + user + `','owner')`,
 		`UPDATE users SET current_family_id='` + family + `' WHERE id='` + user + `'`,
-		`INSERT INTO sync_devices(id,family_id,user_id,device_name,platform) VALUES('` + phone + `','` + family + `','` + user + `','phone','other')`,
 	} {
 		if _, err := db.ExecContext(ctx, query); err != nil {
 			t.Fatal(err)
 		}
 	}
-	repository := NewRefreshTokenRepository(db)
 	now := time.Now().UTC()
+	devices := NewDeviceRepository(db)
+	device := auth.DeviceRecord{ID: phone, FamilyID: family, UserID: user, DeviceName: "phone", Platform: "other", CreatedAt: now}
+	if err := devices.UpsertDevice(ctx, device); err != nil {
+		t.Fatalf("upsert login device with no last-seen time: %v", err)
+	}
+	lastSeen := now.Add(time.Minute).Truncate(time.Microsecond)
+	device.LastSeenAt = &lastSeen
+	if err := devices.UpsertDevice(ctx, device); err != nil {
+		t.Fatalf("upsert existing login device: %v", err)
+	}
+	repository := NewRefreshTokenRepository(db)
 	initial := auth.RefreshTokenRecord{ID: "11111111-1111-4111-8111-111111111111", UserID: user, FamilyID: family, TokenHash: "unbound", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
 	if err := repository.Create(ctx, initial); err != nil {
 		t.Fatal(err)
@@ -88,8 +97,9 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listed, err := NewDeviceRepository(db).ListUserDevices(ctx, user)
-	if err != nil || len(listed) != 1 || listed[0].ID != phone {
+	listed, err := devices.ListUserDevices(ctx, user)
+	if err != nil || len(listed) != 1 || listed[0].ID != phone ||
+		listed[0].LastSeenAt == nil || !listed[0].LastSeenAt.Equal(lastSeen) {
 		t.Fatalf("device listing escaped current owner/family: %+v %v", listed, err)
 	}
 	for _, unavailable := range []string{"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa", "ffffffff-ffff-4fff-8fff-ffffffffffff"} {

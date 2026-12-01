@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:momo_box/application/ai_assistant_service.dart';
 import 'package:momo_box/application/ai_conversation_store.dart';
 import 'package:momo_box/application/ai_draft_service.dart';
 import 'package:momo_box/application/ai_inventory_action_service.dart';
@@ -21,13 +24,80 @@ import 'package:momo_box/presentation/screens/assistant_screen.dart';
 import '../support/memory_settings_repository.dart';
 
 void main() {
+  testWidgets('图片和问题经同意后发送，只保存文字与图片标记', (tester) async {
+    final fixture = await _Fixture.pump(tester);
+    await fixture.choosePicture(tester);
+    await tester.enterText(find.byType(TextField), '图片上写了什么？');
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    expect(find.text('发送图片给 AI？'), findsOneWidget);
+    expect(fixture.vision.questions, isEmpty);
+    await fixture.confirmImageQuestion(tester);
+    expect(fixture.vision.questions, ['图片上写了什么？']);
+    expect(fixture.vision.images.single, fixture.imageBytes);
+    expect(fixture.media.uploads, 0);
+    expect(find.text(_ImageAssistant.reply), findsOneWidget);
+    expect(AiInventoryAction.parse(_ImageAssistant.reply), isNotNull);
+    expect(find.text('查看并确认操作'), findsNothing);
+    expect(find.byTooltip('移除图片'), findsNothing);
+
+    final saved = AiConversationStore(fixture.settings);
+    addTearDown(saved.dispose);
+    await saved.load();
+    final messages = saved.current.messages.where((m) => m.isImageQuestion);
+    expect(messages.map((m) => m.content), ['图片上写了什么？', _ImageAssistant.reply]);
+    final archive = fixture.settings.values[AiConversationStore.storageKey];
+    expect(archive, isNot(contains(base64Encode(fixture.imageBytes))));
+    expect(archive, isNot(contains(fixture.imagePath)));
+  });
+
+  testWidgets('仅发图时可取消授权，确认后使用默认问题', (tester) async {
+    final fixture = await _Fixture.pump(tester);
+    await fixture.choosePicture(tester, camera: true);
+    expect(fixture.sourceIndex, ImageSource.camera.index);
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(fixture.vision.questions, isEmpty);
+    expect(
+      fixture.store.current.messages.where((m) => m.isImageQuestion),
+      isEmpty,
+    );
+    expect(find.byTooltip('移除图片'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    await fixture.confirmImageQuestion(tester);
+    expect(fixture.vision.questions, [AiAssistantService.defaultImageQuestion]);
+  });
+
+  testWidgets('授权期间切换会话，旧图片不会发到新会话', (tester) async {
+    final fixture = await _Fixture.pump(tester);
+    final origin = fixture.store.current;
+    await fixture.choosePicture(tester);
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    fixture.store.create();
+    await tester.pump();
+    await tester.tap(find.text('同意并发送'));
+    await tester.pumpAndSettle();
+    expect(fixture.vision.questions, isEmpty);
+    expect(origin.messages.where((m) => m.isImageQuestion), isEmpty);
+    expect(
+      fixture.store.current.messages.where((m) => m.isImageQuestion),
+      isEmpty,
+    );
+    expect(find.byTooltip('移除图片'), findsNothing);
+  });
+
   testWidgets('发送相册小票，确认授权后解析并核对，最终确认才入库', (tester) async {
     final fixture = await _Fixture.pump(tester);
     await fixture.sendPicture(tester);
     expect(find.text('确认发送 OCR 文本？'), findsOneWidget);
     expect(fixture.media.uploads, 1);
     expect(fixture.ai.texts, isEmpty);
-    expect(fixture.store.current.messages.last.content, '购物小票图片');
+    expect(fixture.store.current.messages.last.content, '图片');
 
     await tester.tap(find.text('确认发送'));
     await tester.pumpAndSettle();
@@ -60,7 +130,7 @@ void main() {
     final fixture = await _Fixture.pump(tester);
     await fixture.choosePicture(tester, camera: true);
     expect(fixture.sourceIndex, ImageSource.camera.index);
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.byTooltip('移除图片'));
     await tester.pumpAndSettle();
     expect(fixture.media.uploads, 0);
     expect(fixture.store.current.messages.where((m) => m.isReceipt), isEmpty);
@@ -84,9 +154,9 @@ void main() {
     expect(fixture.store.current.messages.last.content, contains('未识别到文字'));
     expect(fixture.ai.texts, isEmpty);
     expect(fixture.media.deletions, 1);
-    await tester.tap(find.byTooltip('发送小票图片'));
+    await tester.tap(find.byTooltip('添加图片'));
     await tester.pumpAndSettle();
-    expect(find.text('从相册选择小票'), findsOneWidget);
+    expect(find.text('上传'), findsOneWidget);
   });
 
   testWidgets('切换会话后，延迟返回的小票 OCR 不弹窗也不进入新会话', (tester) async {
@@ -94,7 +164,7 @@ void main() {
     final origin = fixture.store.current;
     final ocr = Completer<String>();
     fixture.media.ocrText = ocr.future;
-    await fixture.choosePicture(tester);
+    await fixture.openReceiptConfirmation(tester);
     await tester.tap(find.text('发送图片'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -137,6 +207,11 @@ class _Fixture {
   final InventoryService inventory;
   final media = _ReceiptMedia();
   final ai = _ReceiptAi();
+  final vision = _ImageAssistant();
+  final imageBytes = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMw7nABAAHxAQAL2XYpAAAAAElFTkSuQmCC',
+  );
+  late final String imagePath;
   int? sourceIndex;
 
   static Future<_Fixture> pump(WidgetTester tester) async {
@@ -152,12 +227,17 @@ class _Fixture {
       InventoryService(InventoryRepository(db)),
     );
 
+    final temp = Directory.systemTemp.createTempSync('assistant-picture-');
+    final file = File('${temp.path}/image.png')
+      ..writeAsBytesSync(fixture.imageBytes);
+    fixture.imagePath = file.path;
+    addTearDown(() => temp.deleteSync(recursive: true));
     const channel = MethodChannel('plugins.flutter.io/image_picker');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'pickImage');
       fixture.sourceIndex = call.arguments['source'] as int;
-      return '/fake/receipt.jpg';
+      return fixture.imagePath;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     addTearDown(() => tester.runAsync(db.close));
@@ -181,6 +261,7 @@ class _Fixture {
           ),
           mediaServiceProvider.overrideWithValue(fixture.media),
           aiDraftServiceProvider.overrideWithValue(fixture.ai),
+          aiAssistantServiceProvider.overrideWithValue(fixture.vision),
         ],
         child: const MaterialApp(home: AssistantScreen()),
       ),
@@ -190,16 +271,47 @@ class _Fixture {
   }
 
   Future<void> choosePicture(WidgetTester tester, {bool camera = false}) async {
-    await tester.tap(find.byTooltip('发送小票图片'));
+    await tester.tap(find.byTooltip('添加图片'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(camera ? '拍摄购物小票' : '从相册选择小票'));
+    final menu = find.byType(BottomSheet);
+    expect(
+      find.descendant(of: menu, matching: find.byType(ListTile)),
+      findsNWidgets(2),
+    );
+    expect(
+      find.descendant(of: menu, matching: find.text('拍摄')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: menu, matching: find.text('上传')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text(camera ? '拍摄' : '上传'));
     await tester.pumpAndSettle();
-    expect(find.text('发送图片'), findsOneWidget);
+    expect(find.byTooltip('移除图片'), findsOneWidget);
     expect(media.uploads, 0);
   }
 
-  Future<void> sendPicture(WidgetTester tester) async {
+  Future<void> openReceiptConfirmation(WidgetTester tester) async {
     await choosePicture(tester);
+    await tester.tap(find.byTooltip('图片操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('识别小票并入库'));
+    await tester.pumpAndSettle();
+    expect(find.text('发送小票图片'), findsOneWidget);
+  }
+
+  Future<void> confirmImageQuestion(WidgetTester tester) async {
+    await tester.tap(find.text('同意并发送'));
+    await tester.pumpAndSettle();
+    // The real file fixture yields twice, once for length and once for bytes.
+    for (var attempt = 0; attempt < 10 && vision.questions.isEmpty; attempt++) {
+      await _flush(tester);
+    }
+  }
+
+  Future<void> sendPicture(WidgetTester tester) async {
+    await openReceiptConfirmation(tester);
     expect(sourceIndex, ImageSource.gallery.index);
     await tester.tap(find.text('发送图片'));
     // The progress indicator stays active behind the authorization dialog.
@@ -216,6 +328,29 @@ class _Fixture {
       );
     });
   }
+}
+
+class _ImageAssistant implements AiAssistantService {
+  static const reply =
+      '{"reply":"示例答案","action":{"kind":"intake","name":"鸡蛋","quantity":2}}';
+  final questions = <String>[];
+  final images = <Uint8List>[];
+
+  @override
+  Future<String> askImage(
+    String question,
+    List<ChatMessage> history, {
+    required Uint8List image,
+    required void Function() assertCurrent,
+  }) async {
+    assertCurrent();
+    questions.add(question);
+    images.add(image);
+    return reply;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _ReceiptMedia implements MediaService {

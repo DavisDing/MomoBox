@@ -136,7 +136,7 @@ SELECT e.integration_id::text,e.entity_id,e.name,r.kind,r.start_state,r.end_stat
  greatest(r.recorded_from,r.maintained_at),counts.cycles,
  r.kind='cycle' AND ((r.cycle_limit>0 AND counts.cycles>=r.cycle_limit) OR
    (r.day_limit>0 AND (now() AT TIME ZONE $3)::date -
-    (r.maintained_at AT TIME ZONE $3)::date >= r.day_limit))
+    (greatest(r.recorded_from,r.maintained_at) AT TIME ZONE $3)::date >= r.day_limit))
 FROM visible e JOIN ha_observation_rules r ON r.family_id=e.family_id AND r.entity_id=e.id
 CROSS JOIN LATERAL (
  SELECT count(*) AS cycles FROM ha_observations o

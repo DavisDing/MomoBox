@@ -33,6 +33,9 @@ class _PendingAssistant implements AiAssistantService {
     List<ChatMessage> history, {
     String? requestToken,
   }) => reply.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -169,7 +172,7 @@ void main() {
 
   testWidgets('离开并重开助手页面保留在途回复和历史，无需新增会话', (tester) async {
     final settings = MemorySettingsRepository();
-    settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
+    settings.values['ai_assistant_context_consent_backend_v2'] = 'true';
     addTearDown(settings.close);
     final assistant = _PendingAssistant();
     await tester.pumpWidget(
@@ -280,7 +283,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(430, 950));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final settings = MemorySettingsRepository();
-    settings.values['ai_assistant_context_consent_backend_v1'] = 'true';
+    settings.values['ai_assistant_context_consent_backend_v2'] = 'true';
     addTearDown(settings.close);
     settings.values[AiInventoryActionService.permissionKey] = 'true';
     final db = AppDatabase.forTesting(NativeDatabase.memory());
