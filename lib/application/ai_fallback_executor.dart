@@ -63,9 +63,11 @@ class AiFallbackExecutor {
 
   Future<AiFallbackResponse> execute({required String systemPrompt,
     required String userPrompt, List<Map<String,String>> chatHistory = const [],
-    double temperature = 0.2}) => _execute(
+    double temperature = 0.2, void Function(String)? onDelta,
+    void Function()? assertCurrent}) => _execute(
       systemPrompt: systemPrompt, userPrompt: userPrompt,
-      chatHistory: chatHistory, temperature: temperature,
+      chatHistory: chatHistory, temperature: temperature, onDelta: onDelta,
+      assertCurrent: assertCurrent,
     );
 
   Future<AiFallbackResponse> executeImage({
@@ -74,10 +76,11 @@ class AiFallbackExecutor {
     required List<Map<String, String>> chatHistory,
     required Uint8List image,
     required void Function() assertCurrent,
+    void Function(String)? onDelta,
   }) => _execute(
     systemPrompt: systemPrompt, userPrompt: userPrompt,
     chatHistory: chatHistory, temperature: 0.3, image: image,
-    assertCurrent: assertCurrent,
+    assertCurrent: assertCurrent, onDelta: onDelta,
   );
 
   Future<AiFallbackResponse> _execute({
@@ -87,12 +90,14 @@ class AiFallbackExecutor {
     required double temperature,
     Uint8List? image,
     void Function()? assertCurrent,
+    void Function(String)? onDelta,
   }) async {
     assertCurrent?.call();
     final api = await backendResolver();
     assertCurrent?.call();
     if (api == null) throw const BackendProcessingSetupException('请先连接 NAS 后端并登录家庭账号。');
     final model = await modelReader?.call();
+    assertCurrent?.call();
     api.assertCurrentSession();
     final capabilities = await api.processingRequest('/capabilities',method:'GET');
     assertCurrent?.call();
@@ -102,12 +107,18 @@ class AiFallbackExecutor {
     if (image != null && capabilities['ai_image_input'] != true) {
       throw const BackendProcessingSetupException('请更新 NAS 后端后再使用图片问答。');
     }
-    final result = await api.processingRequest('/ai/analyze', body:{
+    final body = <String, dynamic>{
       'request_id':const Uuid().v4(), 'system_prompt':systemPrompt,
       'user_prompt':userPrompt, 'history':chatHistory, 'temperature':temperature,
       if (model?.isNotEmpty == true) 'model':model,
       if (image != null) 'image_base64': base64Encode(image),
-    });
+    };
+    final result = onDelta != null && capabilities['ai_streaming'] == true
+        ? await api.streamAiAnalysis(body, (delta) {
+            assertCurrent?.call();
+            onDelta(delta);
+          })
+        : await api.processingRequest('/ai/analyze', body: body);
     assertCurrent?.call();
     api.assertCurrentSession();
     final content = result['content'];
@@ -135,6 +146,7 @@ String aiFailureMessage(Object error) {
   if (error is NasApiError) {
     return switch (error.code) {
       'AI_RESULT_UNKNOWN' => 'NAS 上一次 AI 请求结果不明，请核实后再手动发起新请求。',
+      'AI_STREAM_INTERRUPTED' => 'AI 回复中断，未收到完整结果。请检查 NAS 连接后手动重试。',
       'PROCESSING_BUSY' => 'NAS 正在处理其他请求，请稍后重试。',
       'AI_IMAGE_INVALID' => '无法处理这张图片，请选择较小的 JPEG 或 PNG 图片。',
       'AI_IMAGE_REJECTED' => 'AI 服务拒绝了图片请求，请选择支持图片输入的模型，或换一张图片后重试。',

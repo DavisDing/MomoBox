@@ -60,13 +60,13 @@ func TestPostgresAIAbandonedClaimNeverCallsProvider(t *testing.T) {
 	calls := 0
 	s := processing.New(f.db, processing.AIConfig{Endpoints: []processing.AIEndpoint{{Endpoint: "http://provider.test/v1", Model: "model", Protocol: "chat"}}, Client: &http.Client{Transport: processingTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, context.DeadlineExceeded })}})
 	request := processing.AIRequest{ID: importPlan, User: "test"}
-	_, _ = s.Analyze(f.ctx, importFamily, importUser, request)
+	_, _ = s.Analyze(f.ctx, importFamily, importUser, request, nil)
 	if calls != 1 {
 		t.Fatal("provider not reached")
 	}
 	for _, status := range []string{"processing", "running", "failed"} {
 		f.exec(t, `UPDATE processing_ai_results SET status=$1,result=NULL`, status)
-		if _, err := s.Analyze(f.ctx, importFamily, importUser, request); !errors.Is(err, processing.ErrOutcomeUnknown) {
+		if _, err := s.Analyze(f.ctx, importFamily, importUser, request, nil); !errors.Is(err, processing.ErrOutcomeUnknown) {
 			t.Fatalf("%s did not return reviewable unknown: %v", status, err)
 		}
 	}

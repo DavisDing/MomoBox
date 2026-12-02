@@ -90,6 +90,8 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 
 助手通用图片问答使用 NAS 视觉模型。单张图片和近期对话经逐次授权发送，NAS 重编码去除元数据，聊天记录仅保存文字与图片标记。附件菜单提供小票识别流程。相关 API 与限制见 `docs/nas/06-backend-processing.md`。
 
+助手文字和图片问答通过 NAS 转发 Chat Completions 或 Responses 的 SSE 文字增量，能力标志为 `ai_streaming`。持久化回执后才发送最终结果，临时预览不写入 App 历史，结构化结果继续走原有校验与确认流程。反向代理需允许 SSE 实时转发。
+
 交互与维护规则：Android 系统返回优先关闭弹窗/返回子页，其他一级页回首页；首页首次返回提示“再按一次退出软件”，2 秒内再次返回才退出。一键清理须确认，仅清理条码缓存、AI 用量日志和无用图片；保留业务数据、服务配置、备份、在用图片及 1 天内的临时入库图片。统一工作流的发布包节点将相同的版本/构建号同时注入原生包和“关于”页；默认分支每次推送递增 patch 版本，并发推送使用运行序号避免标签冲突，重跑同一提交复用已有标签；本地自定义版本的编译参数见 README。
 
 NAS 阶段已实现 Go 后端基础能力：家庭账号与成员、同步设备、增量同步、库存命令、PostgreSQL migration、Home Assistant 外部连接/发现/实体权限/typed control，以及独立 Dockerfile、双服务 Compose、PostgreSQL 备份恢复与安全更新脚本。GitHub Actions 会在默认分支后端变更通过 Go 测试、vet 和双架构 Buildx 构建后发布公开 GHCR `latest`/`sha-<commit>` 镜像，并在正式产品 Release 发布 `vX.Y.Z` 镜像；NAS 生产部署必须在 `.env` 中固定到版本标签、`sha-<commit>` 或 digest，不使用 `latest` 作为默认部署值；首次发布后仍需在 GitHub Packages 将该包设为 Public。**历史基线记录（superseded，非 2026-10-07 工作区验收）**：此前记录 Go 测试、vet、Linux 二进制构建和静态契约检查通过；因本机无 Docker/PostgreSQL 客户端，镜像构建、Compose 启动、真实 migration/备份恢复、HA 实机联调及 Flutter 端到端联调仍为 `NOT_EXECUTED`。

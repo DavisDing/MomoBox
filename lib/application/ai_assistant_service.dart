@@ -11,6 +11,7 @@ import '../domain/models/ai_usage_models.dart';
 import '../domain/models/meal_plan.dart';
 import '../domain/recognition/ai_intake_contract.dart';
 import 'ai_request_superseded.dart';
+import 'ai_reply_preview.dart';
 import 'ai_fallback_executor.dart';
 import 'ai_usage_service.dart';
 import 'backend_processing_error.dart';
@@ -76,6 +77,7 @@ class AiAssistantService {
     List<ChatMessage> history, {
     required Uint8List image,
     required void Function() assertCurrent,
+    void Function(String)? onText,
   }) async {
     if (image.isEmpty || image.length > maxImageBytes) {
       throw const BackendProcessingSetupException('请选择不超过 8 MiB 的 JPEG 或 PNG 图片。');
@@ -99,6 +101,7 @@ class AiAssistantService {
       chatHistory: recentHistory,
       image: image,
       assertCurrent: assertCurrent,
+      onDelta: onText == null ? null : AiReplyPreview(onText, allowEnvelope: false).add,
     );
     assertCurrent();
     _recordUsage(
@@ -115,10 +118,13 @@ class AiAssistantService {
     String question,
     List<ChatMessage> history, {
     String? requestToken,
+    void Function()? assertCurrent,
+    void Function(String)? onText,
   }) async {
     final token = requestToken ?? createRequestToken();
     _latestRequestToken = token;
     void ensureCurrent() {
+      assertCurrent?.call();
       if (_latestRequestToken != token) {
         throw AiRequestSupersededException(token);
       }
@@ -171,7 +177,7 @@ class AiAssistantService {
     final systemPrompt = '''
 你是「MomoBox 嬷嬷的小箱子」内置的智能管家吉祥物。
 你的职责是查询真实家庭数据，并协助用户完成 App 已有业务操作。
-必须返回一个 JSON 对象，不用代码围栏包裹整个对象：{"reply":"回答或追问","action":null}。
+必须返回一个 JSON 对象，reply 必须是第一个字段，不用代码围栏包裹整个对象：{"reply":"回答或追问","action":null}。
 reply 字符串可使用 Markdown 标题、粗体、列表、引用、表格和代码块，内容保持简洁；JSON 中的换行与引号须正确转义。action 仍须按下面的合法参数表生成，不能放进 reply 代码块冒充可执行操作。
 用户询问家庭保修、维修记录、家庭规则或设备说明书时，返回 {"householdLookup":{"page":"records"}}。
 用户询问过去的采购门店、实付或价格变化时，返回 {"householdLookup":{"page":"prices","query":"商品名或便于搜索的规格关键词"}}。
@@ -229,6 +235,8 @@ ${buffer.toString()}
         userPrompt: question,
         chatHistory: recentHistory,
         temperature: 0.3,
+        assertCurrent: ensureCurrent,
+        onDelta: onText == null ? null : AiReplyPreview(onText, allowEnvelope: true).add,
       );
 
       ensureCurrent();

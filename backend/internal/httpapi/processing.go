@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -180,7 +182,37 @@ func (h *Handler) analyze(w http.ResponseWriter, r *http.Request) {
 	if !h.decodeJSON(w, r, &body) {
 		return
 	}
-	out, err := h.deps.Processing.Analyze(r.Context(), claims.FamilyID, claims.UserID, body)
+	var onDelta func(string) error
+	started := false
+	controller := http.NewResponseController(w)
+	writeEvent := func(payload any) error {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			return err
+		}
+		return controller.Flush()
+	}
+	if r.Header.Get("Accept") == "text/event-stream" {
+		onDelta = func(delta string) error {
+			if !started {
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, no-transform")
+				w.Header().Set("X-Accel-Buffering", "no")
+				started = true
+			}
+			return writeEvent(map[string]string{"delta": delta})
+		}
+	}
+	out, err := h.deps.Processing.Analyze(r.Context(), claims.FamilyID, claims.UserID, body, onDelta)
+	if started {
+		if err == nil {
+			_ = writeEvent(map[string]processing.AIResult{"result": out})
+		}
+		return
+	}
 	if err != nil {
 		processingError(w, r, err)
 		return

@@ -32,6 +32,8 @@ class _PendingAssistant implements AiAssistantService {
     String question,
     List<ChatMessage> history, {
     String? requestToken,
+    void Function()? assertCurrent,
+    void Function(String)? onText,
   }) => reply.future;
 
   @override

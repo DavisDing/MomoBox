@@ -1031,3 +1031,9 @@ PostgreSQL16.4源码经官方SHA256校验，编译到 `/private/tmp/momobox-pg16
 - 回归源码：新增320×640/844×390、1/3.4倍字号、深浅色下长说明滚动、确认/取消按钮可达与结果，以及完成状态不可点击提交的组件用例。根页面矩阵补充助手使用共享标题及原字号缩放断言；原物品资料/库存工作流保留真实数据、取消、执行和回执断言，仅将灰色禁用TextButton断言改为可读状态、操作入口消失及绑定回调为空。
 - NOT_EXECUTED：Flutter analyze/test/build、真实截图、原生选择/读屏与真机验收。当前PATH无Flutter/Dart，未安装工具或依赖；新增/调整用例未运行，差异检查不代表类型检查或视觉通过。
 - 后续入口：flutter analyze --no-pub；flutter test --no-pub test/presentation/assistant_action_layout_test.dart test/presentation/assistant_product_controls_test.dart test/presentation/ai_workflows_test.dart test/presentation/ai_assistant_review_test.dart test/presentation/mobile_redesign_test.dart test/presentation/page_navigation_regression_test.dart test/presentation/assistant_markdown_test.dart。重点验收取消/返回不执行、快速重复点击、长说明与大字按钮可达、模型菜单及历史切换。未提交/推送/打包/发布。
+
+## 2026-12-01 助手流式回复
+
+- Flutter 全量测试通过 1,189 项。覆盖先收到文字增量后收到最终结果、分片和转义解码、结构化数据隐藏、会话和家庭切换、断流及完整 JSON 响应。
+- Go 测试、vet、后端本机可执行文件构建和 OpenAPI 契约检查通过。上游模拟测试覆盖 Chat Completions 和 Responses，以及中断后不切换供应商重跑推理。
+- 真实 PostgreSQL、部署环境的 NAS 和反向代理、真实模型及手机真机未联调。本次不涉及数据库迁移。

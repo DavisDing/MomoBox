@@ -149,7 +149,7 @@ func TestPostgresAIReceiptsSuppressRepeatedPaidRequests(t *testing.T) {
 	})}})
 	request := processing.AIRequest{ID: importPlan, System: "contract", User: "text"}
 	for i := 0; i < 2; i++ {
-		result, err := s.Analyze(f.ctx, importFamily, importUser, request)
+		result, err := s.Analyze(f.ctx, importFamily, importUser, request, nil)
 		if err != nil || result.Content != "draft" {
 			t.Fatal("analyze", result, err)
 		}
@@ -158,13 +158,13 @@ func TestPostgresAIReceiptsSuppressRepeatedPaidRequests(t *testing.T) {
 		t.Fatal("repeated inference", calls.Load())
 	}
 	request.User = "different"
-	if _, err := s.Analyze(f.ctx, importFamily, importUser, request); !errors.Is(err, processing.ErrConflict) {
+	if _, err := s.Analyze(f.ctx, importFamily, importUser, request, nil); !errors.Is(err, processing.ErrConflict) {
 		t.Fatal("request id reused", err)
 	}
 	// Crash/unknown outcomes are not automatically charged again.
 	f.exec(t, `UPDATE processing_ai_results SET status='running',result=NULL WHERE id=$1::uuid`, importPlan)
 	request.User = "text"
-	if _, err := s.Analyze(f.ctx, importFamily, importUser, request); !errors.Is(err, processing.ErrOutcomeUnknown) {
+	if _, err := s.Analyze(f.ctx, importFamily, importUser, request, nil); !errors.Is(err, processing.ErrOutcomeUnknown) {
 		t.Fatal("unknown outcome retried", err)
 	}
 	if calls.Load() != 1 {

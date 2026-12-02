@@ -7,6 +7,7 @@ import '../support/memory_settings_repository.dart';
 
 class ControlledAssistant implements AiAssistantService {
   final result = Completer<String>();
+  void Function(String)? onText;
   @override
   String createRequestToken() => 'test';
   @override
@@ -14,7 +15,12 @@ class ControlledAssistant implements AiAssistantService {
     String question,
     List<ChatMessage> history, {
     String? requestToken,
-  }) => result.future;
+    void Function()? assertCurrent,
+    void Function(String)? onText,
+  }) {
+    this.onText = onText;
+    return result.future;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -47,8 +53,13 @@ void main() {
     await store.save();
     final data = jsonDecode(settings.values[AiConversationStore.storageKey]!);
     expect(data['sessions'][0]['messages'].last['content'], '库存查询');
+    service.onText!('正在生成的回复');
+    expect(store.replyPreview, '正在生成的回复');
+    await store.save();
+    expect(settings.values[AiConversationStore.storageKey], isNot(contains('正在生成的回复')));
     final origin = store.current;
     store.create();
+    expect(store.replyPreview, isEmpty);
     service.result.complete('真实回复');
     await request;
     await store.save();
@@ -74,6 +85,7 @@ void main() {
       await store.save();
       if (!clearLast) store.create();
       store.delete(origin);
+      expect(() => service.onText!('迟到片段'), throwsStateError);
       service.result.complete('迟到回复');
       await request;
       await store.save();
@@ -84,6 +96,27 @@ void main() {
       expect(store.isLoading, isFalse);
     });
   }
+
+  test('家庭身份变更后隐藏预览并丢弃最终结果', () async {
+    final settings = MemorySettingsRepository();
+    addTearDown(settings.close);
+    final store = AiConversationStore(settings);
+    addTearDown(store.dispose);
+    await store.load();
+    final service = ControlledAssistant();
+    var identityChanged = false;
+    final request = store.send('问一下库存', service, assertWorkspace: () {
+      if (identityChanged) throw StateError('工作区已切换');
+    });
+    await store.save();
+    service.onText!('旧家庭片段');
+    expect(store.replyPreview, '旧家庭片段');
+    identityChanged = true;
+    expect(store.replyPreview, isEmpty);
+    service.result.complete('旧家庭结果');
+    await request;
+    expect(store.current.messages.last.content, '问一下库存');
+  });
 
   test('损坏存档不被空会话覆盖', () async {
     final settings = MemorySettingsRepository();

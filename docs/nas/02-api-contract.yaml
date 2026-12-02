@@ -106,6 +106,7 @@ paths:
         省略 model 使用 NAS 默认；显式 model 必须属于 NAS 允许目录。
         图片输入要求 ai_image_input 能力与支持图像的上游模型。NAS 校验并重编码图片后发送，不持久化请求图片。
         request_id 为同家庭/用户下持久化幂等身份，相同 ID 不得更换内容；未知结果不自动重跑推理。
+        可发送 Accept: text/event-stream 请求增量生成。上游返回完整 JSON 或命中已有回执时仍返回 application/json。
       requestBody:
         required: true
         content:
@@ -119,6 +120,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AIAnalyzeResponse'
+            text/event-stream:
+              schema:
+                type: string
+              description: |
+                每个事件使用 data 行承载 JSON，以空行分隔。中间事件为 {"delta":"文字增量"}。
+                完整回执写入后，最后一个事件为 {"result":AIAnalyzeResponse}。
+                缺少 result 的连接关闭表示此次回复中断，客户端不可自动发起新推理。
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
@@ -2608,7 +2616,7 @@ components:
 
     CapabilitiesResponse:
       type: object
-      required: [schema_version, sync_protocol_version, media_upload, backend_ocr, backend_ai, operation_history, ai_proxy, ollama_embedded, inventory_commands, home_assistant, ai_image_input]
+      required: [schema_version, sync_protocol_version, media_upload, backend_ocr, backend_ai, operation_history, ai_proxy, ollama_embedded, inventory_commands, home_assistant, ai_image_input, ai_streaming]
       properties:
         schema_version:
           type: integer
@@ -2624,6 +2632,9 @@ components:
         ai_image_input:
           type: boolean
           description: 后端接口是否接受图片输入。模型的图片能力由配置的 AI 服务决定。
+        ai_streaming:
+          type: boolean
+          description: 后端是否接受助手流式请求。实际增量由配置的 AI 服务提供。
         operation_history:
           type: boolean
         ai_proxy:

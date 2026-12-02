@@ -270,6 +270,8 @@ class _PlanningModel extends AiFallbackExecutor {
     required String userPrompt,
     List<Map<String, String>> chatHistory = const [],
     double temperature = 0.2,
+    void Function(String)? onDelta,
+    void Function()? assertCurrent,
   }) async => AiFallbackResponse(
     content: jsonEncode(output),
     rawDecoded: const {},

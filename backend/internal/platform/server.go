@@ -94,7 +94,7 @@ func (s *Server) capabilitiesHandler(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"schema_version": s.Config.SchemaVersion, "sync_protocol_version": s.Config.SyncProtocolVersion,
 		"media_upload": true, "backend_ocr": true, "backend_ai": len(processing.AIFromEnv().Endpoints) > 0, "operation_history": true, "ai_proxy": true, "ollama_embedded": false,
-		"inventory_commands": true, "home_assistant": true, "ai_image_input": true,
+		"inventory_commands": true, "home_assistant": true, "ai_image_input": true, "ai_streaming": true,
 	})
 }
 

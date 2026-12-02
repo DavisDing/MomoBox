@@ -86,7 +86,7 @@ func TestAIUnknownProviderOutcomeDoesNotAutomaticallyFailOver(t *testing.T) {
 				return nil, context.DeadlineExceeded
 			})},
 		}
-		if _, err := c.call(context.Background(), AIRequest{User: "text", Image: image}); err != ErrOutcomeUnknown || calls != 1 {
+		if _, err := c.call(context.Background(), AIRequest{User: "text", Image: image}, nil); err != ErrOutcomeUnknown || calls != 1 {
 			t.Fatalf("automatic duplicate inference: calls=%d err=%v", calls, err)
 		}
 	}
@@ -135,7 +135,7 @@ func TestAIImagePayload(t *testing.T) {
 			out, err := config.call(context.Background(), AIRequest{
 				User: "What is in the photo?", Image: []byte{1, 2, 3},
 				History: []Message{{Role: "assistant", Content: "Earlier answer"}},
-			})
+			}, nil)
 			if err != nil || out.Content != "A box." {
 				t.Fatalf("unexpected result: %#v %v", out, err)
 			}
@@ -149,7 +149,7 @@ func TestAIBadImageRejectedBeforeDatabaseOrInference(t *testing.T) {
 	for _, image := range [][]byte{{}, []byte("not an image"), make([]byte, MaxImageBytes+1)} {
 		_, err := service.Analyze(context.Background(), "", "", AIRequest{
 			ID: "10000000-0000-4000-8000-000000000001", User: "Describe this", Image: image,
-		})
+		}, nil)
 		if err != ErrAIImageInvalid {
 			t.Fatalf("expected invalid image, got %v", err)
 		}
@@ -179,7 +179,7 @@ func TestAIUsesOnlyOperatorDestinationAndExtractsText(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
 			})}
 			c := AIConfig{Client: client, Endpoints: []AIEndpoint{{Endpoint: "http://operator.local/v1", Key: "server-secret", Model: "server-model", Protocol: protocol, Level: "primary"}}}
-			result, err := c.call(context.Background(), AIRequest{System: "contract", User: "untrusted OCR"})
+			result, err := c.call(context.Background(), AIRequest{System: "contract", User: "untrusted OCR"}, nil)
 			if err != nil || result.Content != "draft" || result.Model != "server-model" || result.Protocol != protocol || calls != 1 {
 				t.Fatalf("bad AI response: %#v %v calls=%d", result, err, calls)
 			}

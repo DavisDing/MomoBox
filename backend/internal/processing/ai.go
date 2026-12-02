@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,7 +85,7 @@ type AIResult struct {
 	ElapsedMS int64           `json:"elapsed_ms"`
 }
 
-func (s *Service) Analyze(ctx context.Context, family, user string, r AIRequest) (AIResult, error) {
+func (s *Service) Analyze(ctx context.Context, family, user string, r AIRequest, onDelta func(string) error) (AIResult, error) {
 	if !UUID(r.ID) || len(r.System) > 100000 || len(r.User) == 0 || len(r.User) > 100000 || len(r.History) > 6 || r.Temperature < 0 || r.Temperature > 1 {
 		return AIResult{}, ErrInvalid
 	}
@@ -199,7 +200,7 @@ func (s *Service) Analyze(ctx context.Context, family, user string, r AIRequest)
 	work, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
 	r.Image = normalizedImage
-	out, callErr := selectedConfig.call(work, r)
+	out, callErr := selectedConfig.call(work, r, onDelta)
 	status = "complete"
 	if callErr != nil {
 		status = "failed"
@@ -213,7 +214,7 @@ func (s *Service) Analyze(ctx context.Context, family, user string, r AIRequest)
 	}
 	return out, callErr
 }
-func (c AIConfig) call(ctx context.Context, r AIRequest) (AIResult, error) {
+func (c AIConfig) call(ctx context.Context, r AIRequest, onDelta func(string) error) (AIResult, error) {
 	start := time.Now()
 	client := c.Client
 	if client == nil {
@@ -266,7 +267,7 @@ func (c AIConfig) call(ctx context.Context, r AIRequest) (AIResult, error) {
 				}
 				messages = append(messages, map[string]any{"role": "user", "content": parts})
 			}
-			body := map[string]any{"model": e.Model, "temperature": r.Temperature, "stream": false}
+			body := map[string]any{"model": e.Model, "temperature": r.Temperature, "stream": onDelta != nil}
 			if p == "responses" {
 				body["input"] = messages
 				body["store"] = false
@@ -274,6 +275,9 @@ func (c AIConfig) call(ctx context.Context, r AIRequest) (AIResult, error) {
 			} else {
 				body["messages"] = messages
 				body["max_tokens"] = 4096
+				if onDelta != nil {
+					body["stream_options"] = map[string]bool{"include_usage": true}
+				}
 			}
 			encoded, _ := json.Marshal(body)
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(encoded))
@@ -284,12 +288,27 @@ func (c AIConfig) call(ctx context.Context, r AIRequest) (AIResult, error) {
 			if e.Key != "" {
 				req.Header.Set("Authorization", "Bearer "+e.Key)
 			}
-			attempt, stop := context.WithTimeout(ctx, 20*time.Second)
+			budget := 20 * time.Second
+			if onDelta != nil {
+				budget = 60 * time.Second
+				req.Header.Set("Accept", "text/event-stream, application/json")
+			}
+			attempt, stop := context.WithTimeout(ctx, budget)
 			req = req.WithContext(attempt)
 			resp, err := client.Do(req)
 			if err != nil {
 				stop()
 				return AIResult{}, ErrOutcomeUnknown
+			}
+			mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if onDelta != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && mediaType == "text/event-stream" {
+				content, usage, streamErr := readAIStream(resp.Body, p, onDelta)
+				resp.Body.Close()
+				stop()
+				if streamErr != nil {
+					return AIResult{}, streamErr
+				}
+				return AIResult{Content: content, Usage: usage, Model: e.Model, Protocol: p, Level: e.Level, ElapsedMS: time.Since(start).Milliseconds()}, nil
 			}
 			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
 			resp.Body.Close()

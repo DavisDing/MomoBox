@@ -185,7 +185,7 @@ func TestURLKeyOnlyConfigAndModelsURLInference(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`))}, nil
 	})}
-	if _, err := config.call(context.Background(), AIRequest{User: "hello"}); err != nil {
+	if _, err := config.call(context.Background(), AIRequest{User: "hello"}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

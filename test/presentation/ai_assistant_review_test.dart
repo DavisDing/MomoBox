@@ -13,6 +13,22 @@ import 'package:momo_box/presentation/screens/assistant_screen.dart';
 import '../support/memory_settings_repository.dart';
 
 void main() {
+  testWidgets('流式文字先显示，完整回复到达后原位替换', (tester) async {
+    final service = _ControlledAssistant();
+    await _pumpAssistant(tester, service);
+    await _ask(tester, '家里有多少牛奶？');
+    service.onText!('家里有');
+    await tester.pump();
+    expect(find.text('家里有'), findsOneWidget);
+    service.onText!('两盒');
+    await tester.pump();
+    expect(find.text('家里有两盒'), findsOneWidget);
+    service.reply.complete('{"reply":"家里有两盒牛奶。","action":null}');
+    await tester.pumpAndSettle();
+    expect(find.text('家里有两盒'), findsNothing);
+    expect(find.text('家里有两盒牛奶。'), findsOneWidget);
+  });
+
   testWidgets('洗衣液问题走真实服务入口，不再返回固定的两瓶库存', (tester) async {
     final service = _ControlledAssistant();
     await _pumpAssistant(tester, service);
@@ -230,11 +246,16 @@ class _ControlledAssistant implements AiAssistantService {
     String question,
     List<ChatMessage> history, {
     String? requestToken,
+    void Function()? assertCurrent,
+    void Function(String)? onText,
   }) {
+    this.onText = onText;
     questions.add(question);
     histories.add(history);
     return reply.future;
   }
+
+  void Function(String)? onText;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

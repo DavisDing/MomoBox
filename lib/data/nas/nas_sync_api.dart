@@ -297,6 +297,91 @@ class NasSyncApi {
     return result;
   }
 
+  Future<Map<String, dynamic>> streamAiAnalysis(
+    Map<String, dynamic> body,
+    void Function(String) onDelta,
+  ) => _sendJson(
+    method: 'POST',
+    path: '/ai/analyze',
+    body: body,
+    requestGuard: assertProcessingSession,
+    onDelta: onDelta,
+  );
+
+  Future<http.Response> _sendAiStream(
+    Uri uri,
+    Map<String, String> headers,
+    String body,
+    int sessionRevision,
+    void Function(String) onDelta,
+  ) async {
+    final abort = Completer<void>();
+    const timeout = Duration(seconds: 100);
+    final deadline = Timer(timeout, abort.complete);
+    var started = false;
+    try {
+      final request = http.AbortableRequest('POST', uri, abortTrigger: abort.future)
+        ..followRedirects = false
+        ..headers.addAll(headers)
+        ..headers['Accept'] = 'text/event-stream'
+        ..body = body;
+      final response = await _client.send(request).timeout(timeout);
+      final contentType = response.headers['content-type']?.split(';').first.trim();
+      var receivedBytes = 0;
+      final bytes = response.stream.map((chunk) {
+        receivedBytes += chunk.length;
+        if (receivedBytes > 16 * 1024 * 1024) {
+          throw const FormatException('AI response exceeds limit');
+        }
+        return chunk;
+      });
+      if (response.statusCode != 200 || contentType != 'text/event-stream') {
+        return await http.Response.fromStream(http.StreamedResponse(
+          bytes, response.statusCode, headers: response.headers,
+        ));
+      }
+      started = true;
+      _requireCurrentSession(sessionRevision);
+      final event = StringBuffer();
+      await for (final line in bytes.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.startsWith('data:')) {
+          if (event.isNotEmpty) event.writeln();
+          event.write(line.substring(5).trimLeft());
+        }
+        if (line.isNotEmpty || event.isEmpty) continue;
+        final payload = jsonDecode(event.toString());
+        event.clear();
+        _requireCurrentSession(sessionRevision);
+        switch (payload) {
+          case {'delta': final String delta}:
+            onDelta(delta);
+          case {'result': final Map<String, dynamic> result}:
+            return http.Response(
+              jsonEncode(result), 200, headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          default:
+            throw const FormatException('invalid AI stream event');
+        }
+      }
+      throw const FormatException('AI stream ended before the result');
+    } on NasApiError {
+      rethrow;
+    } catch (_) {
+      if (started) {
+        throw NasApiError(
+          kind: NasApiErrorKind.invalidResponse,
+          code: 'AI_STREAM_INTERRUPTED',
+          message: 'AI 回复中断，未收到完整结果。',
+        );
+      }
+      if (abort.isCompleted) throw TimeoutException('AI request deadline');
+      rethrow;
+    } finally {
+      deadline.cancel();
+      if (!abort.isCompleted) abort.complete();
+    }
+  }
+
   Future<Map<String, dynamic>> _sendJson({
     required String method,
     required String path,
@@ -306,6 +391,7 @@ class NasSyncApi {
     Future<void> Function()? requestGuard,
     bool retryOnUnauthorized = true,
     String? tokenOverride,
+    void Function(String)? onDelta,
   }) async {
     final sessionRevision = _sessionRevision;
     if (requestGuard != null) {
@@ -339,9 +425,10 @@ class NasSyncApi {
           response = await _client.get(uri, headers: headers).timeout(timeout ?? _requestTimeout);
           break;
         case 'POST':
-          response = await _client
+          response = onDelta == null ? await _client
               .post(uri, headers: headers, body: encodedBody)
-              .timeout(timeout ?? _requestTimeout);
+              .timeout(timeout ?? _requestTimeout)
+              : await _sendAiStream(uri, headers, encodedBody!, sessionRevision, onDelta);
           break;
         default:
           throw ArgumentError('Unsupported NAS sync HTTP method: $method');
@@ -371,10 +458,15 @@ class NasSyncApi {
           requestGuard: requestGuard,
           retryOnUnauthorized: false,
           tokenOverride: refreshedToken,
+          onDelta: onDelta,
         );
       }
     }
 
+    if (onDelta != null) {
+      await requestGuard?.call();
+      _requireCurrentSession(sessionRevision);
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw NasApiError.fromResponse(response);
     }

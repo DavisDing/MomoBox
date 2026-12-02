@@ -78,11 +78,26 @@ class AiConversationStore extends ChangeNotifier {
   Future<void> _writes = Future.value();
   Object? _request;
   String? _requestSession;
+  String _preview = '';
+  void Function()? _assertWorkspace;
   bool _disposed = false;
   // Execution receipts are persisted with conversations so a proposal cannot
   // be clicked twice, including after reopening/restarting the app.
   final Map<String, String> actionReceipts = {};
   bool get isLoading => _request != null;
+  String get replyPreview {
+    if (_requestSession != currentId || !_workspaceIsCurrent()) return '';
+    return _preview;
+  }
+
+  bool _workspaceIsCurrent() {
+    try {
+      _assertWorkspace?.call();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   AiSession get current => sessions.firstWhere(
     (s) => s.id == currentId,
     orElse: () => sessions.first,
@@ -249,8 +264,7 @@ class AiConversationStore extends ChangeNotifier {
   void delete(String id) {
     if (!ready || !sessions.any((session) => session.id == id)) return;
     if (_requestSession == id) {
-      _request = null;
-      _requestSession = null;
+      _clearRequest();
     }
     if (sessions.length == 1) {
       sessions[0] = _newSession('新对话');
@@ -297,6 +311,7 @@ class AiConversationStore extends ChangeNotifier {
     final token = Object();
     _request = token;
     _requestSession = origin.id;
+    _assertWorkspace = assertWorkspace;
     if (origin.title == '新对话' || origin.title.startsWith('新会话')) {
       origin.title = text.length > 12 ? '${text.substring(0, 12)}...' : text;
     }
@@ -311,20 +326,28 @@ class AiConversationStore extends ChangeNotifier {
     );
     _changed();
     bool isCurrent() => identical(_request, token) && sessions.contains(origin);
+    void assertCurrent() {
+      if (!isCurrent()) throw StateError('原会话已删除。');
+      assertWorkspace?.call();
+    }
+    void appendPreview(String text) {
+      assertCurrent();
+      _preview += text;
+      if (currentId == origin.id) _changed();
+    }
     try {
       await save();
       if (!isCurrent()) return;
+      assertCurrent();
       final answer = image == null
-          ? localReply ?? await service.ask(text, history, requestToken: const Uuid().v4())
-          : await service.askImage(text, history, image: image, assertCurrent: () {
-              if (!isCurrent()) throw StateError('原图片会话已删除。');
-              assertWorkspace?.call();
-            });
-      if (isCurrent()) {
-        origin.messages.add(_reply(answer, isImageQuestion: image != null));
-      }
+          ? localReply ?? await service.ask(text, history,
+              assertCurrent: assertCurrent, onText: appendPreview)
+          : await service.askImage(text, history, image: image,
+              assertCurrent: assertCurrent, onText: appendPreview);
+      assertCurrent();
+      origin.messages.add(_reply(answer, isImageQuestion: image != null));
     } catch (error) {
-      if (isCurrent()) {
+      if (isCurrent() && _workspaceIsCurrent()) {
         origin.messages.add(
           _reply(
             image == null
@@ -336,18 +359,23 @@ class AiConversationStore extends ChangeNotifier {
       }
     } finally {
       if (isCurrent()) {
-        _request = null;
-        _requestSession = null;
+        _clearRequest();
         _saveAndNotify();
       }
     }
   }
 
+  void _clearRequest() {
+    _request = null;
+    _requestSession = null;
+    _preview = '';
+    _assertWorkspace = null;
+  }
+
   @override
   void dispose() {
     _disposed = true;
-    _request = null;
-    _requestSession = null;
+    _clearRequest();
     super.dispose();
   }
 }

@@ -172,6 +172,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
     if (text.isEmpty) return;
     _composerFocus.unfocus();
+    final assertWorkspace = _workspaceGuard();
     _checkingConsent = true;
     try {
       final settings = ref.read(settingsRepositoryProvider);
@@ -199,10 +200,16 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       _checkingConsent = false;
     }
     if (!mounted || _isLoading) return;
+    try {
+      assertWorkspace();
+    } on BackendProcessingSetupException catch (error) {
+      showAppSnackBar(context, SnackBar(content: Text(error.message)));
+      return;
+    }
     _textController.clear();
     final store = _store;
     final service = ref.read(aiAssistantServiceProvider);
-    final operation = store.send(text, service, localReply: null);
+    final operation = store.send(text, service, assertWorkspace: assertWorkspace);
     _scrollToBottom();
     await operation;
     if (mounted) _scrollToBottom();
@@ -238,17 +245,20 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
   }
 
-  Future<void> _sendImageQuestion(XFile image, String question) async {
-    _composerFocus.unfocus();
+  void Function() _workspaceGuard({bool requireConnected = false}) {
     final container = ProviderScope.containerOf(context, listen: false);
     final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
-    void assertWorkspace() {
+    return () {
       if (workspace != container.read(syncWorkspaceIdentityProvider)?.encode() ||
-          container.read(nasAppAccessProvider) != NasAppAccess.connected) {
+          (requireConnected && container.read(nasAppAccessProvider) != NasAppAccess.connected)) {
         throw const BackendProcessingSetupException('NAS 会话已变更或连接不可用，请检查连接后重试。');
       }
-    }
+    };
+  }
 
+  Future<void> _sendImageQuestion(XFile image, String question) async {
+    _composerFocus.unfocus();
+    final assertWorkspace = _workspaceGuard(requireConnected: true);
     setState(() => _checkingConsent = true);
     Future<void>? operation;
     try {
@@ -556,6 +566,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     final theme = Theme.of(context);
 
     final welcome = _messages.length == 1 && _messages.first.content.startsWith('你好呀！');
+    final preview = _store.replyPreview;
+    final hasPreview = preview.trim().isNotEmpty;
     final content = LayoutBuilder(
       builder: (context, constraints) => SafeArea(
           left: false, right: false,
@@ -637,10 +649,20 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                   keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                   reverse: !welcome,
                   padding: MomoMobileLayout.pageInsets(context).add(const EdgeInsets.only(bottom: 16)),
-                  itemCount: _messages.length,
+                  itemCount: _messages.length + (hasPreview ? 1 : 0),
                   itemBuilder: (context, index) {
                     if (welcome) return _buildWelcome(theme);
-                    final msg = _messages[_messages.length - 1 - index];
+                    if (hasPreview && index == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
+                        child: Text(preview, style: TextStyle(
+                          color: theme.colorScheme.onSurface,
+                          fontSize: MomoTextSize.title,
+                          height: 1.5,
+                        )),
+                      );
+                    }
+                    final msg = _messages[_messages.length - 1 - index + (hasPreview ? 1 : 0)];
                     final isUser = msg.role == 'user';
                     final readOnly = msg.isReceipt || msg.isImageQuestion;
                     final action = isUser || readOnly ? null : AiInventoryAction.parse(msg.content);
@@ -702,7 +724,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 ),
               ),
 
-              if (_receiptProgress != null || (_isLoading && _store.storageError == null))
+              if (_receiptProgress != null || (_isLoading && !hasPreview && _store.storageError == null))
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: Row(

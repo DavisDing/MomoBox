@@ -28,7 +28,7 @@ AI_PROTOCOL=auto
 MAX_REQUEST_BODY_BYTES=12582912
 ```
 
-协议支持 auto/chat/responses；目标仅来自NAS部署者配置，不接受客户端指定地址、密钥或工具。HTTP重定向不跟随；图片不发送给模型。每次外部尝试预算20秒、整体预算65秒（HTTP客户端上限60秒），只在明确不支持Chat接口时自动尝试Responses；服务失败可使用已配置的副/兜底服务。环境配置缺失时 `backend_ai=false`，App提示NAS配置缺失，不使用手机密钥代替。手机不再提供服务地址/Key编辑，助手与AI设置只选择NAS目录的模型别名。AI_MODELS非空时约束可选模型；为空时尝试主网关 /models，网关不支持目录时已配置固定模型仍可用。AI_MODEL可留空让目录首个模型成为默认；主网关完全未配置时能力关闭。只填主机的地址规范化为/v1，自定义前缀原样保留。目录地址兼容base URL及以/models、/chat/completions、/responses结尾的URL；仅GET目录返回404/405时，在同一前缀内尝试带/不带v1路径，总预算10秒，最多两次，不触发推理。其他错误不自动换地址或跟随重定向。粘贴Key两端的空白会去除。
+协议支持 auto/chat/responses；目标仅来自NAS部署者配置，不接受客户端指定地址、密钥或工具。HTTP重定向不跟随。OCR 流程可发送提取的文字。通用图片问答可提交图片。每次外部尝试对完整响应使用20秒、对流式响应使用60秒，整体预算65秒，只在明确不支持Chat接口时自动尝试Responses；服务失败可使用已配置的副/兜底服务。环境配置缺失时 `backend_ai=false`，App提示NAS配置缺失，不使用手机密钥代替。手机不再提供服务地址/Key编辑，助手与AI设置只选择NAS目录的模型别名。AI_MODELS非空时约束可选模型；为空时尝试主网关 /models，网关不支持目录时已配置固定模型仍可用。AI_MODEL可留空让目录首个模型成为默认；主网关完全未配置时能力关闭。只填主机的地址规范化为/v1，自定义前缀原样保留。目录地址兼容base URL及以/models、/chat/completions、/responses结尾的URL；仅GET目录返回404/405时，在同一前缀内尝试带/不带v1路径，总预算10秒，最多两次，不触发推理。其他错误不自动换地址或跟随重定向。粘贴Key两端的空白会去除。
 
 单张原图最大8 MiB，JPEG/PNG，最大2400万像素、单边12000像素。NAS负责解码、应用JPEG EXIF方向、重新编码、去除EXIF/GPS；手机只暂存/上传/缓存展示。HEIC等不支持格式明确失败，需要选择JPEG/PNG；没有假装处理成功。JSON base64有体积开销，反向代理需允许至少12 MiB请求，超时需覆盖OCR/AI处理时间。图片解码/正规化单路并发，EXIF方向通过坐标视图读取，不复制完整像素缓冲；OCR/AI仍为两路有界处理并发。后端容器上限768MiB，Go软内存目标512MiB；满载返回 PROCESSING_BUSY，真实容器峰值与OOM行为待验收。
 
@@ -73,3 +73,9 @@ AI_CONTEXT已将当前源码边界更新为NAS必选；该更新不代表设备�
 2026-11-03审计续修：库存同步成功后，历史/媒体失败独立记为持久警告，下一轮重试不撤销已提交库存游标。零数量discard可进入历史；相同operation_id+batch_id关联更新为服务端稳定ID。媒体单项失败保留状态并继续其他项；会话失效时保留本机暂存/删除待办。家庭商品媒体支持entity_id为空的单流元数据分页，旧NAS返回400/404时保留逐商品兼容入口。本机媒体状态批量读取，避免逐图查询。
 
 AI只有本次INSERT真正创建回执的调用者可启动推理。旧processing/running/failed请求不会自动重跑，未知结果返回HTTP409 AI_RESULT_UNKNOWN；需用户核对后显式新请求。网络/5xx/读取或成功响应解析异常均不自动切另一供应商。client_occurred_at仅随新流水INSERT保存，不批量修改历史。图片product关联在事务内核对家庭归属，草稿重关联也校验目标家庭商品。
+
+### 助手流式回复
+
+文字和图片问答共享认证后的 `POST /api/v1/ai/analyze`。App 在 `ai_streaming=true` 时发送 `Accept: text/event-stream`。NAS 从 Chat Completions 或 Responses 提取文字增量，并在完整结果持久化后发送最终事件。流开始前的错误使用 JSON 错误响应，流开始后缺少最终事件即表示中断。已完成的幂等请求或网关返回完整 JSON 时，NAS 直接返回完整结果。
+
+如果通过反向代理访问，`/api/v1/ai/analyze` 需允许流式转发并禁用响应缓冲。NAS 为 SSE 设置 `X-Accel-Buffering: no`，代理需保留该行为，读取超时需覆盖 NAS 处理时间。

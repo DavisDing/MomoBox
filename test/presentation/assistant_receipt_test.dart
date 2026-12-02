@@ -342,6 +342,7 @@ class _ImageAssistant implements AiAssistantService {
     List<ChatMessage> history, {
     required Uint8List image,
     required void Function() assertCurrent,
+    void Function(String)? onText,
   }) async {
     assertCurrent();
     questions.add(question);
