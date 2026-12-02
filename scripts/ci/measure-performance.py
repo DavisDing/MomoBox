@@ -20,6 +20,7 @@ from uuid import uuid4
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE = "com.example.momo_box"
+MAIN_ACTIVITY = f"{PACKAGE}/.MainActivity"
 PULL = "/api/v1/sync/pull?cursor=0&limit=100"
 HTTP_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
@@ -50,13 +51,16 @@ def distribution(samples, percentiles):
 
 def launch_android():
     output = run(
-        "adb", "shell", "am", "start", "-S", "-W", "-n", f"{PACKAGE}/.MainActivity",
+        "adb", "shell", "am", "start", "-S", "-W", "-n", MAIN_ACTIVITY,
         "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
     )
     timing = re.search(r"^TotalTime:\s*(\d+)\s*$", output, re.MULTILINE)
+    activity = re.search(r"^Activity: (\S+)$", output, re.MULTILINE)
     if (
         not re.search(r"^Status: ok$", output, re.MULTILINE)
         or not re.search(r"^LaunchState: COLD$", output, re.MULTILINE)
+        or not activity
+        or activity[1] not in (MAIN_ACTIVITY, f"{PACKAGE}/{PACKAGE}.MainActivity")
         or not timing
         or int(timing[1]) == 0
     ):
@@ -73,7 +77,7 @@ def measure_android(apk, report):
     report.update(
         apk_source=os.environ.get("APK_SOURCE", "local"),
         apk_bytes=apk.stat().st_size,
-        scenario="Fresh install and subsequent process-cold starts without NAS setup",
+        scenario="Fresh install and subsequent process-cold starts with notifications granted and no NAS setup",
         device=run("adb", "shell", "getprop", "ro.build.fingerprint"),
         cold_launches=[],
     )
@@ -81,6 +85,8 @@ def measure_android(apk, report):
     if f"package:{PACKAGE}" in installed.splitlines():
         raise RuntimeError("The cold-install measurement needs a fresh emulator")
     run("adb", "install", str(apk), timeout=120)
+    # Keep Android's permission activity out of the startup samples.
+    run("adb", "shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
     report["first_launch"] = launch_android()
     samples = report["cold_launches"]
     for _ in range(10):
