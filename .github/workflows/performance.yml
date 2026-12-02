@@ -58,12 +58,26 @@ jobs:
           sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           system_image='system-images;android-36;google_apis;x86_64'
           "$sdk_tools/sdkmanager" --install emulator "$system_image"
-          "$sdk_tools/avdmanager" create avd --name momobox-perf --package "$system_image" --device pixel_6 <<< no
+          # The command-line tools and emulator must resolve the same AVD registry.
+          android_user_home="$(mktemp -d "${RUNNER_TEMP}/momobox-android.XXXXXX")"
+          export ANDROID_USER_HOME="$android_user_home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_name=momobox-perf
+          "$sdk_tools/avdmanager" create avd --name "$avd_name" --package "$system_image" \
+            --device pixel_6 --path "$ANDROID_AVD_HOME/$avd_name.avd" <<< no
           emulator="$ANDROID_HOME/emulator/emulator"
+          avds="$("$emulator" -list-avds 2>performance-android/emulator.log)"
+          if ! grep -Fxq "$avd_name" <<< "$avds"; then
+            echo "::error::AVD $avd_name is missing from $ANDROID_AVD_HOME"
+            ls -la "$ANDROID_AVD_HOME"
+            exit 1
+          fi
           "$emulator" -accel-check
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb start-server
-          "$emulator" -avd momobox-perf -port 5554 -accel on \
+          "$emulator" -avd "$avd_name" -port 5554 -accel on \
             -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -partition-size 2048 \
             > performance-android/emulator.log 2>&1 &
           emulator_pid=$!
