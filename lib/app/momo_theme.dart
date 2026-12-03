@@ -15,7 +15,6 @@ class MomoPalette {
     required this.text,
     required this.mascot,
     required this.mascotName,
-    required this.appLogoIcon,
     required this.shoppingIcon,
   });
 
@@ -28,7 +27,6 @@ class MomoPalette {
   final Color text;
   final String mascot;
   final String mascotName;
-  final IconData appLogoIcon;
   final IconData shoppingIcon;
 
   static const defaultPalette = MomoPalette(
@@ -41,7 +39,6 @@ class MomoPalette {
     text: Color(0xFF252D28),
     mascot: '📦',
     mascotName: '箱宝',
-    appLogoIcon: Icons.all_inbox_rounded,
     shoppingIcon: Icons.shopping_bag_outlined,
   );
 
@@ -55,7 +52,6 @@ class MomoPalette {
     text: Color(0xFF3C3C3C),
     mascot: '👵',
     mascotName: '嬷嬷',
-    appLogoIcon: Icons.inventory_rounded,
     shoppingIcon: Icons.assignment_outlined,
   );
 
@@ -69,7 +65,6 @@ class MomoPalette {
     text: Color(0xFF2A3B4C),
     mascot: '☁️',
     mascotName: '小云',
-    appLogoIcon: Icons.card_giftcard_rounded,
     shoppingIcon: Icons.receipt_long_outlined,
   );
 
@@ -83,7 +78,6 @@ class MomoPalette {
     text: Color(0xFF1B5E20),
     mascot: '🌲',
     mascotName: '森灵',
-    appLogoIcon: Icons.eco_rounded,
     shoppingIcon: Icons.shopping_basket_outlined,
   );
 
@@ -97,7 +91,6 @@ class MomoPalette {
     text: Color(0xFF4A1525),
     mascot: '🌸',
     mascotName: '花芽',
-    appLogoIcon: Icons.local_florist_rounded,
     shoppingIcon: Icons.card_giftcard_outlined,
   );
 

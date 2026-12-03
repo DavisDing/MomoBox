@@ -36,7 +36,7 @@ IOS_DEPLOYMENT_TARGET = os.environ['MOMO_IOS_DEPLOYMENT_TARGET']
 APP_DISPLAY_NAME = 'MoMo_Box'
 mobile_icons = Path(os.environ['MOMO_MOBILE_ICONS'])
 
-# These PNGs use the default palette's all_inbox_rounded mark, rotated clockwise.
+# These PNGs are exported from mockups/brand/momobox-logo.svg.
 shutil.copytree(mobile_icons / 'android-res', 'android/app/src/main/res', dirs_exist_ok=True)
 shutil.copytree(
     mobile_icons / 'ios-appiconset',

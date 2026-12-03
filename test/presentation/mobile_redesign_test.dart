@@ -147,13 +147,13 @@ void main() {
                 expect(find.byType(AboutSettingsScreen), findsOneWidget);
                 expect(find.text('关于 MoMo_Box'), findsOneWidget);
                 expect(find.text('MoMo_Box'), findsOneWidget);
-                final logoRotation = tester.widget<RotatedBox>(
+                final logo = tester.widget<Image>(
                   find.descendant(
                     of: find.byType(AboutSettingsScreen),
-                    matching: find.byType(RotatedBox),
+                    matching: find.byType(Image),
                   ),
                 );
-                expect(logoRotation.quarterTurns, 1);
+                expect(logo.image, const AssetImage('assets/branding/momobox-logo.png'));
               }
             }
             expect(tester.takeException(), isNull);

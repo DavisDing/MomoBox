@@ -1425,14 +1425,14 @@ class PrivacySettingsScreen extends StatelessWidget {
       '发送前会说明获授权的文字上下文，模型建议不自动执行。HA 令牌由 NAS 加密保存。')));
 }
 
-class AboutSettingsScreen extends ConsumerStatefulWidget {
+class AboutSettingsScreen extends StatefulWidget {
   const AboutSettingsScreen({super.key});
 
   @override
-  ConsumerState<AboutSettingsScreen> createState() => _AboutSettingsScreenState();
+  State<AboutSettingsScreen> createState() => _AboutSettingsScreenState();
 }
 
-class _AboutSettingsScreenState extends ConsumerState<AboutSettingsScreen> {
+class _AboutSettingsScreenState extends State<AboutSettingsScreen> {
   late final UpdateService _updateService;
   bool _checking = false;
   bool _downloading = false;
@@ -1549,7 +1549,6 @@ class _AboutSettingsScreenState extends ConsumerState<AboutSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = MomoPalette.fromStoredValue(ref.watch(themeNameProvider).valueOrNull);
     final release = _checkResult?.release;
     return Scaffold(
       appBar: MomoAppBar.adaptive(
@@ -1559,19 +1558,15 @@ class _AboutSettingsScreenState extends ConsumerState<AboutSettingsScreen> {
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MomoDockInsets.bottomOf(context)),
         children: [
-          Card(
+          const Card(
             child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.15),
-                child: RotatedBox(
-                  quarterTurns: 1,
-                  child: Icon(
-                    palette.appLogoIcon,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                ),
+              leading: Image(
+                image: AssetImage('assets/branding/momobox-logo.png'),
+                width: 40,
+                height: 40,
+                excludeFromSemantics: true,
               ),
-              title: const Text(MomoAppInfo.displayName),
+              title: Text(MomoAppInfo.displayName),
             ),
           ),
           Card(

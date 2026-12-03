@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">MomoBox · 嬷嬷的小箱子</title>
+  <desc id="description">墨绿底上的暖白收纳盒，两片打开的盒盖组成 M 的轮廓。</desc>
+  <defs>
+    <linearGradient id="tile-color" x1="0" y1="0" x2="0.9" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#41634F"/>
+      <stop offset="1" stop-color="#203D31"/>
+    </linearGradient>
+  </defs>
+  <rect id="tile" width="256" height="256" rx="56" fill="url(#tile-color)"/>
+  <g id="box">
+    <path id="lid" fill="#C6D5AB" d="M49 100 75 66a11 11 0 0 1 15-2l29 22a6 6 0 0 1 0 10l-17 12a10 10 0 0 1-6 2H54a6 6 0 0 1-5-10Zm158 0-26-34a11 11 0 0 0-15-2l-29 22a6 6 0 0 0 0 10l17 12a10 10 0 0 0 6 2h42a6 6 0 0 0 5-10Z"/>
+    <path id="tray" fill="#FFF3D9" fill-rule="evenodd" d="M63 119h130a6 6 0 0 1 6 7l-6 45a27 27 0 0 1-27 24H90a27 27 0 0 1-27-24l-6-45a6 6 0 0 1 6-7Zm51 21a8 8 0 0 0 0 16h28a8 8 0 0 0 0-16Z"/>
+  </g>
+</svg>
