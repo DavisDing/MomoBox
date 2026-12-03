@@ -122,6 +122,48 @@ void main() {
     expect(AiInventoryAction.parse(readOnly), isNull);
   });
 
+  test('同名采购使用真实货品资料区分，勾选后只关联对应商品', () async {
+    final fridge = await inventory.intake(const IntakeDraft(
+      name: '牛奶', category: '食品生鲜', location: '冰箱', quantity: 1,
+    ));
+    final pantry = await inventory.intake(const IntakeDraft(
+      name: '牛奶', category: '食品生鲜', location: '储物柜', quantity: 1,
+    ));
+    final action = AiInventoryAction(kind: 'restock_shop', arguments: {
+      'meal': {
+        'dish': '补牛奶',
+        'ingredients': [
+          for (final id in [fridge, pantry])
+            {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
+        ],
+      },
+    });
+    final review = await actions.describePurchasePlan(action);
+    expect(review.items, [contains('冰箱'), contains('储物柜')]);
+    await actions.executeWithResult(action,
+      confirmedDescription: review.description, purchaseSelection: {1});
+    final saved = (await shopping.readEntries()).single;
+    expect(saved.productId, pantry);
+    expect(saved.targetQuantity, 1);
+  });
+
+  test('同名物品的可见资料完全相同才显示不同的物品 ID', () async {
+    const draft = IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 1);
+    final first = await inventory.intake(draft);
+    final second = await inventory.intake(draft);
+    final action = AiInventoryAction(kind: 'meal_shop', arguments: {
+      'meal': {
+        'dish': '做早餐',
+        'ingredients': [
+          for (final id in [first, second])
+            {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
+        ],
+      },
+    });
+    final review = await actions.describePurchasePlan(action);
+    expect(review.items, [contains('物品 ID $first'), contains('物品 ID $second')]);
+  });
+
   test('补货建议使用消耗历史并扣掉已在采购清单的数量', () async {
     final capsules = await inventory.intake(
       const IntakeDraft(name: '咖啡胶囊', category: '粮油调味', quantity: 12),

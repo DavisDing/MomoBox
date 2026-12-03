@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:momo_box/application/shopping_service.dart';
 import 'package:momo_box/application/sync_business_adapter.dart';
 import 'package:momo_box/application/sync_change_control.dart';
 import 'package:momo_box/core/database/app_database.dart';
@@ -7,6 +8,7 @@ import 'package:momo_box/data/repositories/inventory_repository.dart';
 import 'package:momo_box/data/repositories/shopping_repository.dart';
 import 'package:momo_box/data/repositories/sync_outbox_repository.dart';
 import 'package:momo_box/domain/inventory/reminder_rules.dart';
+import 'package:momo_box/domain/models/inventory_models.dart';
 import 'package:momo_box/domain/models/nas_sync_models.dart';
 import 'package:momo_box/domain/models/sync_models.dart';
 
@@ -91,8 +93,8 @@ void main() {
 
   setUp(() {
     database = AppDatabase.forTesting(NativeDatabase.memory());
-    inventory = InventoryRepository(database, syncScopeId: scope);
     outbox = SyncOutboxRepository(database);
+    inventory = InventoryRepository(database, syncScopeId: scope, outbox: outbox);
     adapter = SyncBusinessAdapter(
       inventoryRepository: inventory, shoppingRepository: ShoppingRepository(database),
       outboxRepository: outbox, scopeId: scope,
@@ -547,9 +549,10 @@ void main() {
 
   test('真实单批次 restock：游标写失败回滚 receipt 与补充，重试回放不重复增加初始库存', () async {
     await seedCommandBatches();
-    final command = inventoryCommand(command: 'restock', allocations: [
-      {'batch_id': 'batch-a', 'quantity': 3, 'final_quantity': 13, 'after_version': 7},
-    ]);
+    final command = inventoryCommand(command: 'restock', resultFields: {'initial_quantity': 13},
+      allocations: [
+        {'batch_id': 'batch-a', 'quantity': 3, 'final_quantity': 13, 'after_version': 7},
+      ]);
     await database.customStatement('''
       CREATE TRIGGER fail_command_cursor BEFORE UPDATE ON sync_states
       WHEN NEW.pull_cursor > OLD.pull_cursor
@@ -568,6 +571,65 @@ void main() {
     expect([b.remainingQuantity, b.initialQuantity, b.serverVersion], [8, 8, 1]);
     expect(await outbox.listAppliedChanges(scopeId: scope), hasLength(1));
     expect((await outbox.getState(scope))!.pullCursor, 21);
+  });
+
+  for (final fromPurchase in [false, true]) {
+    test('本机${fromPurchase ? '采购入库' : '补货'}拉回 NAS 回执只记一次初始量', () async {
+      await seedCommandBatches();
+      var batchId = 'batch-a';
+      const amount = 2;
+      final total = fromPurchase ? amount : 12;
+      if (fromPurchase) {
+        final shopping = ShoppingService(ShoppingRepository(database), inventory: inventory);
+        await shopping.addOrMerge(itemName: '牛奶', targetQuantity: amount,
+          reason: '测试', productId: 'product');
+        await shopping.intakePurchasedEntry(
+          (await shopping.readEntries()).single,
+          const IntakeDraft(name: '牛奶', category: '食品', quantity: amount),
+          mergeProductId: 'product',
+        );
+        expect(await shopping.readEntries(), isEmpty);
+        batchId = (await inventory.loadInventory()).single.batches
+            .singleWhere((batch) => batch.id != 'batch-a' && batch.id != 'batch-b').id;
+      } else {
+        await inventory.replenishBatch(batchId, amount);
+      }
+      final pending = await outbox.listOutbox(scopeId: scope);
+      final entry = pending.singleWhere((row) => row.operation == SyncOperation.inventoryCommand);
+      for (final row in pending) {
+        await outbox.markAccepted(changeId: row.changeId, serverCursor: 21, serverVersion: 2);
+      }
+      final beforePull = (await inventory.getBatchRecord(batchId))!;
+      expect([beforePull.remainingQuantity, beforePull.initialQuantity], [total, total]);
+      final echo = NasSyncPullChange(
+        changeId: entry.changeId, cursor: 21, operation: 'inventory_command',
+        entity: 'product_batches', entityId: batchId, command: 'restock', version: 2,
+        payload: {
+          'operation_id': entry.operationId, 'initial_quantity': total,
+          'allocations': [
+            {'batch_id': batchId, 'quantity': amount, 'final_quantity': total, 'after_version': 2},
+          ],
+        },
+      );
+      await adapter.applyRemoteChange(echo);
+      await adapter.applyRemoteChange(echo);
+      final batch = (await inventory.getBatchRecord(batchId))!;
+      expect([batch.remainingQuantity, batch.initialQuantity, batch.serverVersion], [total, total, 2]);
+      expect((await database.select(database.stockMovements).get()).single.quantity, amount);
+      expect((await outbox.getState(scope))!.pullCursor, 21);
+    });
+  }
+
+  test('restock 缺少权威初始量或总量无效时保留安全游标和库存', () async {
+    await seedCommandBatches();
+    for (final fields in <Map<String, dynamic>>[{}, {'initial_quantity': 12}]) {
+      await expectLater(adapter.applyRemoteChange(inventoryCommand(
+        command: 'restock', resultFields: fields, allocations: [
+          {'batch_id': 'batch-a', 'quantity': 3, 'final_quantity': 13, 'after_version': 7},
+        ],
+      )), throwsFormatException);
+      await expectCommandUnchanged('command');
+    }
   });
 
   test('依赖 blocked 的库存命令仍需保护，不可绕过冲突检查', () async {

@@ -1,8 +1,9 @@
-import '../../app/momo_typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'app_feedback.dart';
 
+import '../../app/momo_typography.dart';
+import '../../domain/inventory/calendar_date.dart';
+import '../../domain/models/chore_models.dart';
 import '../../services/calendar_sync_service.dart';
 import '../controllers/providers.dart';
 
@@ -27,17 +28,24 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
   bool _includeLowStock = true;
   bool _includeChores = true;
   bool _isExporting = false;
+  String? _status;
+  final _shareAnchor = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final android = theme.platform == TargetPlatform.android;
 
     return AlertDialog(
       title: Row(
         children: [
-          Icon(Icons.calendar_month_rounded, color: theme.colorScheme.primary, size: 24),
+          Icon(
+            Icons.calendar_month_rounded,
+            color: theme.colorScheme.primary,
+            size: 24,
+          ),
           const SizedBox(width: 8),
-          const Expanded(child: Text('同步提醒到日历')),
+          const Expanded(child: Text('提醒日历')),
         ],
       ),
       content: SingleChildScrollView(
@@ -46,13 +54,21 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '生成标准日历日程 (.ics)，一键导入系统自带日历。支持在桌面与锁屏日程中实时掌握家中物品与家务状态。',
-              style: TextStyle(fontSize: MomoTextSize.body, color: theme.colorScheme.onSurfaceVariant),
+              android
+                  ? '可在系统日历中逐条保存；批量导入请导出 ICS 文件。'
+                  : '导出 ICS 文件，再用支持导入的日历应用打开。',
+              style: TextStyle(
+                fontSize: MomoTextSize.body,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: 16),
             const Text(
               '选择时间范围：',
-              style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                fontSize: MomoTextSize.body,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -66,8 +82,11 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
             ),
             const SizedBox(height: 16),
             const Text(
-              '选择同步内容：',
-              style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold),
+              '选择日程类型：',
+              style: TextStyle(
+                fontSize: MomoTextSize.body,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 4),
             CheckboxListTile(
@@ -75,7 +94,8 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
               contentPadding: EdgeInsets.zero,
               title: const Text('临期物品预警 (到期前及当天提醒)'),
               value: _includeExpiring,
-              onChanged: (val) => setState(() => _includeExpiring = val ?? true),
+              onChanged:
+                  (val) => setState(() => _includeExpiring = val ?? true),
             ),
             CheckboxListTile(
               dense: true,
@@ -89,7 +109,8 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
               contentPadding: EdgeInsets.zero,
               title: const Text('低库存需补充物品'),
               value: _includeLowStock,
-              onChanged: (val) => setState(() => _includeLowStock = val ?? true),
+              onChanged:
+                  (val) => setState(() => _includeLowStock = val ?? true),
             ),
             CheckboxListTile(
               dense: true,
@@ -98,6 +119,11 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
               value: _includeChores,
               onChanged: (val) => setState(() => _includeChores = val ?? true),
             ),
+            if (_status case final status?)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Semantics(liveRegion: true, child: Text(status)),
+              ),
           ],
         ),
       ),
@@ -106,17 +132,22 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
           onPressed: _isExporting ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),
-        FilledButton.icon(
-          onPressed: _isExporting ? null : _handleSync,
-          icon: _isExporting
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.sync_alt_rounded, size: 18),
-          label: Text(_isExporting ? '生成中...' : '导出并加入日历'),
+        TextButton(
+          key: _shareAnchor,
+          onPressed: _isExporting ? null : () => _withEvents(_share),
+          child: const Text('分享 ICS'),
         ),
+        if (android || theme.platform == TargetPlatform.iOS)
+          TextButton(
+            onPressed: _isExporting ? null : () => _withEvents(_save),
+            child: const Text('保存 ICS'),
+          ),
+        if (android)
+          FilledButton.icon(
+            onPressed: _isExporting ? null : () => _withEvents(_openCalendar),
+            icon: const Icon(Icons.event_available_outlined, size: 18),
+            label: const Text('添加到日历'),
+          ),
       ],
     );
   }
@@ -124,7 +155,10 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
   Widget _buildRangeChip(CalendarSyncRange range) {
     final isSelected = _range == range;
     return ChoiceChip(
-      label: Text(range.label, style: const TextStyle(fontSize: MomoTextSize.caption)),
+      label: Text(
+        range.label,
+        style: const TextStyle(fontSize: MomoTextSize.caption),
+      ),
       selected: isSelected,
       onSelected: (selected) {
         if (selected) {
@@ -134,12 +168,13 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
     );
   }
 
-  Future<void> _handleSync() async {
+  Future<void> _withEvents(
+    Future<void> Function(List<CalendarSyncEvent>) action,
+  ) async {
+    if (_isExporting) return;
     setState(() => _isExporting = true);
+    _showMessage('正在准备日程…');
     try {
-      final items = ref.read(inventoryProvider).valueOrNull ?? [];
-      final chores = ref.read(choresProvider).valueOrNull ?? [];
-
       final options = CalendarSyncOptions(
         range: _range,
         includeExpiring: _includeExpiring,
@@ -147,27 +182,83 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
         includeLowStock: _includeLowStock,
         includeChores: _includeChores,
       );
-
-      await CalendarSyncService.exportAndShareCalendar(
+      final items = await ref.read(inventoryProvider.future);
+      if (!mounted) return;
+      final chores =
+          options.includeChores
+              ? await ref.read(choresProvider.future)
+              : const <ChoreItem>[];
+      if (!mounted) return;
+      final events = CalendarSyncService.buildEvents(
         items: items,
         options: options,
         chores: chores,
+        now: ref.read(calendarClockProvider)(),
       );
-
-      if (mounted) {
-        Navigator.pop(context);
-        showAppSnackBar(context,
-          const SnackBar(content: Text('已生成日历文件，请在弹出的系统菜单中选择“添加到日历”')),
-        );
+      if (events.isEmpty) {
+        _showMessage('当前筛选没有可导出的日程。');
+        return;
       }
-    } catch (e) {
-      if (mounted) {
-        showAppSnackBar(context,
-          SnackBar(content: Text('日历同步失败：$e')),
-        );
-      }
+      _showMessage(null);
+      await action(events);
+    } catch (_) {
+      if (mounted) _showMessage('无法处理日历日程，请重试。');
     } finally {
       if (mounted) setState(() => _isExporting = false);
     }
   }
+
+  Future<void> _share(List<CalendarSyncEvent> events) async {
+    final box = _shareAnchor.currentContext?.findRenderObject() as RenderBox?;
+    await CalendarSyncService.shareCalendar(
+      events,
+      sharePositionOrigin:
+          box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+    );
+  }
+
+  Future<void> _save(List<CalendarSyncEvent> events) async {
+    final saved = await CalendarSyncService.saveCalendar(events);
+    if (mounted && saved != null) _showMessage('已保存日历文件。');
+  }
+
+  Future<void> _openCalendar(List<CalendarSyncEvent> events) async {
+    final event = await showDialog<CalendarSyncEvent>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            title: const Text('选择日程'),
+            content: SizedBox(
+              width: 360,
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: events.length,
+                itemBuilder: (context, index) {
+                  final event = events[index];
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(event.title),
+                    subtitle: Text(
+                      '${CalendarDate.encode(event.date)}\n${event.description}',
+                    ),
+                    onTap: () => Navigator.pop(context, event),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
+            ],
+          ),
+    );
+    if (!mounted || event == null) return;
+    if (!await CalendarSyncService.openAndroidCalendar(event) && mounted) {
+      _showMessage('找不到可添加日程的日历应用。可保存或分享 ICS 文件。');
+    }
+  }
+
+  void _showMessage(String? message) => setState(() => _status = message);
 }

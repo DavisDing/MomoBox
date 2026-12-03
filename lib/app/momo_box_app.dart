@@ -173,7 +173,7 @@ class _MomoBoxAppState extends ConsumerState<MomoBoxApp> {
     final fontScale = ref.watch(fontScaleProvider).valueOrNull ?? 1.0;
     final palette = MomoPalette.fromStoredValue(storedTheme);
     return MaterialApp.router(
-      title: '嬷嬷的小箱子',
+      title: MomoAppInfo.displayName,
       debugShowCheckedModeBanner: false,
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [

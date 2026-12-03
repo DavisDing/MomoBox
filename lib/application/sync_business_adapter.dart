@@ -625,6 +625,11 @@ class SyncBusinessAdapter {
     if (allocations.isEmpty) {
       throw const FormatException('inventory_command result requires allocations');
     }
+    if (validatedCommand == 'restock' &&
+        (allocations.length != 1 || allocations.single.batchId != change.entityId ||
+            !resultPayload.containsKey('initial_quantity'))) {
+      throw const FormatException('restock result requires the primary batch and initial_quantity');
+    }
 
     // Validate every allocation before any write, and persist a deferred
     // conflict outside the write transaction so rollback cannot erase it.
@@ -656,9 +661,11 @@ class SyncBusinessAdapter {
             payload: {
               'product_id': productIds[allocation.batchId]!,
               'quantity': allocation.afterQuantity!,
+              // The result's batch fields describe the primary allocation.
+              if (allocation.batchId == change.entityId &&
+                  resultPayload.containsKey('initial_quantity'))
+                'initial_quantity': resultPayload['initial_quantity'],
               'command': command,
-              'operation_id': _string(resultPayload, 'operation_id'),
-              'allocations': [allocation.toJson()],
             },
             // The envelope version belongs to the primary batch only.
             version: allocation.afterVersion!,

@@ -199,12 +199,13 @@ class AiInventoryActionService {
   ) async {
     final description = await describe(action);
     final assessment = await assessMeal(MealPlan.parse(action.arguments['meal']));
-    if (_previews[action] != assessment.fingerprint) {
+    if (_previews[action] != assessment.fingerprint ||
+        description != assessment.purchaseReview) {
       throw StateError('库存或采购清单已变化，请重新确认。');
     }
     return (
       description: description,
-      items: [for (final line in assessment.purchases) '${line.name} × ${line.toBuy} 件'],
+      items: assessment.purchaseLabels,
     );
   }
 

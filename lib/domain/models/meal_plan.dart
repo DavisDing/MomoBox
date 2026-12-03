@@ -174,7 +174,7 @@ class MealPlan {
         ),
       );
     }
-    return MealAssessment(dish, lines);
+    return MealAssessment(dish, lines, inventory: inventory);
   }
 
   MealAssessment _assessMenu(
@@ -307,6 +307,7 @@ class MealPlan {
           '${CalendarDate.encode(meal.day)} · ${meal.plan.dish}',
       ],
       allocations: allocations,
+      inventory: inventory,
     );
   }
 
@@ -390,12 +391,14 @@ class MealAssessment {
     this.lines, {
     this.menu = const [],
     this.allocations = const [],
-  });
+    List<InventoryItem> inventory = const [],
+  }) : _inventory = inventory;
 
   final String dish;
   final List<MealStockLine> lines;
   final List<String> menu;
   final List<Object?> allocations;
+  final List<InventoryItem> _inventory;
   Iterable<MealStockLine> get purchases =>
       lines.where((line) => line.toBuy > 0);
 
@@ -413,10 +416,57 @@ class MealAssessment {
       ],
   ]);
 
-  String get purchaseReview => [
-    '为「$dish」加入采购清单',
-    for (final line in purchases) '${line.name} × ${line.toBuy} 件',
-  ].join('\n');
+  List<String> get purchaseLabels {
+    final productsByName = <String, List<InventoryItem>>{};
+    for (final product in _inventory) {
+      productsByName
+          .putIfAbsent(MealPlan._key(product.name), () => [])
+          .add(product);
+    }
+    final labels = <String>[];
+    for (final line in purchases) {
+      final title = '${line.name} × ${line.toBuy} 件';
+      final product = line.product;
+      final sameName = productsByName[MealPlan._key(line.name)];
+      if (product == null || sameName == null || sameName.length < 2) {
+        labels.add(title);
+        continue;
+      }
+      final details = _purchaseProductDetails(product);
+      final duplicateDetails = sameName.any(
+        (other) =>
+            other.id != product.id && _purchaseProductDetails(other) == details,
+      );
+      labels.add(
+        '$title\n$details'
+        '${duplicateDetails ? ' · 物品 ID ${product.id}' : ''}',
+      );
+    }
+    return labels;
+  }
+
+  String get purchaseReview => ['为「$dish」加入采购清单', ...purchaseLabels].join('\n');
+
+  String _purchaseProductDetails(InventoryItem product) {
+    final batch = product.nearestDatedBatch;
+    return [
+      ...[
+            product.brand,
+            product.specification,
+            product.location,
+            product.category,
+          ].nonNulls
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty),
+      if (product.barcode case final barcode? when barcode.isNotEmpty)
+        '条码 $barcode',
+      '库存 ${product.totalStock} ${product.unit}',
+      if (batch?.batchNo case final number? when number.isNotEmpty)
+        '批次 $number',
+      if (batch?.expiryDate case final expiry?)
+        '最近到期 ${CalendarDate.encode(expiry)}',
+    ].join(' · ');
+  }
 
   String get restockMarkdown => [
     '### ${_escape(dish)}',

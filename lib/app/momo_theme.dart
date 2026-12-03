@@ -382,6 +382,8 @@ ThemeData buildMomoTheme(MomoPalette palette, Brightness brightness) {
 }
 
 class MomoAppInfo {
+  static const String displayName = 'MoMo_Box';
+
   // Release builds inject the same values used by --build-name/--build-number.
   static const String appVersion = String.fromEnvironment(
     'MOMO_APP_VERSION',

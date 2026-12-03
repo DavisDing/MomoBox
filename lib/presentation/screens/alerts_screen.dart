@@ -41,7 +41,7 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
         title: const Text('效期与库存提醒'),
         actions: [
           IconButton(
-            tooltip: '同步到日历',
+            tooltip: '提醒日历',
             icon: const Icon(Icons.calendar_month_outlined),
             onPressed: () => CalendarSyncDialog.show(context),
           ),

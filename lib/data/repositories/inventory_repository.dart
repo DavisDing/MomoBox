@@ -943,6 +943,12 @@ class InventoryRepository {
       final isDiscarded = statusDiscarded ?? explicitDiscarded ?? existing?.isDiscarded ?? false;
       final quantity = _intValue(payload, const ['quantity', 'current_quantity', 'remaining_quantity']);
       final initialQuantity = _intValue(payload, const ['initial_quantity', 'initialQuantity']);
+      if (applyQuantity && initialQuantity != null &&
+          (initialQuantity < 0 || quantity == null || quantity > initialQuantity)) {
+        throw const FormatException(
+          'product_batches quantity must not exceed initial_quantity',
+        );
+      }
       if (authoritativeSnapshot) {
         if (quantity == null || quantity < 0) {
           throw const FormatException(
@@ -951,12 +957,6 @@ class InventoryRepository {
         }
         if ((rawStatus == 'used_up' || rawStatus == 'discarded') && quantity != 0) {
           throw const FormatException('product_batches terminal snapshot status requires zero quantity');
-        }
-        if (initialQuantity != null &&
-            (initialQuantity < 0 || quantity > initialQuantity)) {
-          throw const FormatException(
-            'product_batches snapshot quantity must not exceed initial_quantity',
-          );
         }
       }
 
@@ -989,15 +989,12 @@ class InventoryRepository {
       } else {
         final commandQuantity = applyQuantity ? quantity : null;
         final command = _stringValue(payload, 'command');
-        final restockAmount = !authoritativeSnapshot && command == 'restock'
-            ? _allocationTotal(payload)
-            : 0;
-        final snapshotInitial = authoritativeSnapshot
-            ? initialQuantity ??
-                (existing.initialQuantity > quantity!
-                    ? existing.initialQuantity
-                    : quantity)
-            : null;
+        // Local intake and replenishment already updated the batch. Install
+        // the NAS total instead of counting the acknowledged delta again.
+        final nextInitial = initialQuantity ??
+            (authoritativeSnapshot && quantity! > existing.initialQuantity
+                ? quantity
+                : null);
         await (_database.update(_database.productBatches)
               ..where((batch) => batch.id.equals(batchId)))
             .write(
@@ -1011,13 +1008,7 @@ class InventoryRepository {
             dateSource: _firstRequiredValue(payload, const ['date_source', 'dateSource']),
             datePrecision: _firstRequiredValue(payload, const ['date_precision', 'datePrecision']),
             remainingQuantity: commandQuantity == null ? const Value.absent() : Value(commandQuantity),
-            initialQuantity: snapshotInitial != null
-                ? Value(snapshotInitial)
-                : restockAmount > 0
-                    ? Value(existing.initialQuantity + restockAmount)
-                    : initialQuantity == null
-                        ? const Value.absent()
-                        : Value(initialQuantity),
+            initialQuantity: nextInitial == null ? const Value.absent() : Value(nextInitial),
             isOpened: _boolCompanion(payload, const ['is_opened', 'opened']),
             isDiscarded: statusDiscarded != null
                 ? Value(statusDiscarded)
@@ -1066,16 +1057,6 @@ class InventoryRepository {
         ),
       );
       return SyncRemoteApplyStatus.applied;
-    });
-  }
-
-  int _allocationTotal(Map<String, dynamic> payload) {
-    final raw = payload['allocations'];
-    if (raw is! List) return 0;
-    return raw.fold<int>(0, (sum, item) {
-      if (item is! Map) return sum;
-      final value = item['quantity'];
-      return sum + (value is num ? value.toInt() : 0);
     });
   }
 

@@ -1,10 +1,13 @@
-import 'dart:io';
-import 'package:path_provider/path_provider.dart';
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../domain/inventory/calendar_date.dart';
+import '../domain/inventory/expiry_rules.dart';
 import '../domain/models/chore_models.dart';
 import '../domain/models/inventory_models.dart';
-import '../domain/inventory/expiry_rules.dart';
 
 /// 日历同步选项
 enum CalendarSyncRange {
@@ -34,8 +37,130 @@ class CalendarSyncOptions {
   final bool includeChores;
 }
 
+class CalendarSyncEvent {
+  const CalendarSyncEvent({
+    required this.uid,
+    required this.date,
+    required this.title,
+    required this.description,
+    required this.alarmTitle,
+    this.advanceAlarmTitle,
+    this.recurrence,
+  });
+
+  final String uid;
+  final DateTime date;
+  final String title;
+  final String description;
+  final String alarmTitle;
+  final String? advanceAlarmTitle;
+  final String? recurrence;
+
+  DateTime get endDate => ExpiryRules.addCalendarDays(date, 1);
+}
+
 class CalendarSyncService {
-  /// 生成 iCalendar (.ics) 内容
+  static const _fileName = 'momobox_reminders.ics';
+  static const _calendarChannel = MethodChannel(
+    'com.example.momo_box/calendar',
+  );
+
+  static List<CalendarSyncEvent> buildEvents({
+    required List<InventoryItem> items,
+    required CalendarSyncOptions options,
+    List<ChoreItem> chores = const [],
+    DateTime? now,
+  }) {
+    final today = CalendarDate.today(
+      timeZone: items.firstOrNull?.familyTimeZone,
+      instant: now,
+    );
+    final limitDate = ExpiryRules.addCalendarDays(today, options.range.days);
+    final events = <CalendarSyncEvent>[];
+
+    for (final item in items) {
+      if (options.includeLowStock && item.isLowStock) {
+        final title = '[补货提醒] ${item.name} 库存偏低';
+        events.add(
+          CalendarSyncEvent(
+            uid: 'momobox-lowstock-${item.id}@momobox.local',
+            date: ExpiryRules.addCalendarDays(today, 1),
+            title: title,
+            description: [
+              '物品：${item.name}',
+              '当前库存：${item.totalStock} ${item.unit}',
+              '预警阈值：${item.lowStockThreshold} ${item.unit}',
+              '存放位置：${item.location ?? '未标注'}',
+              '请及时补充库存。',
+            ].join('\n'),
+            alarmTitle: title,
+          ),
+        );
+      }
+
+      for (final batch in item.activeBatches) {
+        final expiry = batch.expiryDate;
+        if (expiry == null) continue;
+        final expiryDay = DateTime(expiry.year, expiry.month, expiry.day);
+        if (expiryDay.isAfter(limitDate)) continue;
+
+        final expired = expiryDay.isBefore(today);
+        if (expired ? !options.includeExpired : !options.includeExpiring) {
+          continue;
+        }
+        events.add(
+          CalendarSyncEvent(
+            uid: 'momobox-expiring-${batch.id}@momobox.local',
+            date: expired ? today : expiryDay,
+            title:
+                expired
+                    ? '[已过期] ${item.name} (批次:${batch.batchNo ?? '默认'})'
+                    : '[到期提醒] ${item.name} 批次到期',
+            description: [
+              '物品：${item.name}',
+              if (!expired) '批次：${batch.batchNo ?? '默认'}',
+              '到期日：${CalendarDate.encode(expiryDay)}',
+              '剩余数量：${batch.remainingQuantity} ${item.unit}',
+              '位置：${item.location ?? '未标注'}',
+              expired ? '物品已过期，请及时清理或更换。' : '请尽快使用完毕。',
+            ].join('\n'),
+            alarmTitle: expired ? '[已过期] ${item.name}' : '[今日到期] ${item.name}',
+            advanceAlarmTitle: expired ? null : '[即将到期] ${item.name}',
+          ),
+        );
+      }
+    }
+
+    if (options.includeChores) {
+      for (final chore in chores.where((chore) => chore.isEnabled)) {
+        events.add(
+          CalendarSyncEvent(
+            uid: 'momobox-chore-${chore.id}@momobox.local',
+            date: chore.nextDueDate,
+            title: '[周期家务] ${chore.title}',
+            description: [
+              '周期家务：${chore.title}',
+              '类别：${chore.category}',
+              '循环频率：${chore.repeatDescription}',
+              if (chore.notes case final notes? when notes.isNotEmpty)
+                '备注：$notes',
+            ].join('\n'),
+            alarmTitle: '[家务提醒] ${chore.title}',
+            recurrence: switch (chore.repeatInterval) {
+              ChoreRepeatInterval.daily => 'FREQ=DAILY;INTERVAL=1',
+              ChoreRepeatInterval.weekly => 'FREQ=WEEKLY;INTERVAL=1',
+              ChoreRepeatInterval.biweekly => 'FREQ=WEEKLY;INTERVAL=2',
+              ChoreRepeatInterval.monthly => 'FREQ=MONTHLY;INTERVAL=1',
+              ChoreRepeatInterval.quarterly => 'FREQ=MONTHLY;INTERVAL=3',
+            },
+          ),
+        );
+      }
+    }
+
+    return events;
+  }
+
   static String buildIcsContent({
     required List<InventoryItem> items,
     required CalendarSyncOptions options,
@@ -43,222 +168,93 @@ class CalendarSyncService {
     DateTime? now,
   }) {
     final reference = now ?? DateTime.now();
-    final today = DateTime(reference.year, reference.month, reference.day);
-    final limitDate = ExpiryRules.addCalendarDays(today, options.range.days);
+    return _encodeIcs(
+      buildEvents(
+        items: items,
+        options: options,
+        chores: chores,
+        now: reference,
+      ),
+      reference,
+    );
+  }
 
-    final buffer = StringBuffer();
-    buffer.writeln('BEGIN:VCALENDAR');
-    buffer.writeln('VERSION:2.0');
-    buffer.writeln('PRODID:-//MomoBox//Household Inventory Calendar//CN');
-    buffer.writeln('CALSCALE:GREGORIAN');
-    buffer.writeln('METHOD:PUBLISH');
-    buffer.writeln('X-WR-CALNAME:嬷嬷的小箱子备忘');
-    buffer.writeln('X-WR-TIMEZONE:Asia/Shanghai');
+  static String _encodeIcs(List<CalendarSyncEvent> events, DateTime now) {
+    final dtStamp = _formatUtc(now.toUtc());
+    final buffer =
+        StringBuffer()
+          ..writeln('BEGIN:VCALENDAR')
+          ..writeln('VERSION:2.0')
+          ..writeln('PRODID:-//MomoBox//Household Inventory Calendar//CN')
+          ..writeln('CALSCALE:GREGORIAN')
+          ..writeln('METHOD:PUBLISH')
+          ..writeln('X-WR-CALNAME:嬷嬷的小箱子备忘')
+          ..writeln('X-WR-TIMEZONE:Asia/Shanghai');
 
-    final dtStamp = _formatUtc(reference.toUtc());
-
-    // 1. 处理库存商品的临期、过期与低库存
-    for (final item in items) {
-      // (1) 低库存补充提醒
-      if (options.includeLowStock && item.isLowStock) {
-        final uid = 'momobox-lowstock-${item.id}@momobox.local';
-        final tomorrow = ExpiryRules.addCalendarDays(today, 1);
-        final dateStr = _formatDateOnly(tomorrow);
-        final nextDateStr = _formatDateOnly(ExpiryRules.addCalendarDays(tomorrow, 1));
-
-        buffer.writeln('BEGIN:VEVENT');
-        _writeTextProperty(buffer, 'UID', uid);
-        buffer.writeln('DTSTAMP:$dtStamp');
-        buffer.writeln('DTSTART;VALUE=DATE:$dateStr');
-        buffer.writeln('DTEND;VALUE=DATE:$nextDateStr');
-        _writeTextProperty(buffer, 'SUMMARY', '[补货提醒] ${item.name} 库存偏低');
-        _writeTextProperty(
-          buffer,
-          'DESCRIPTION',
-          [
-            '物品：${item.name}',
-            '当前库存：${item.totalStock} ${item.unit}',
-            '预警阈值：${item.lowStockThreshold} ${item.unit}',
-            '存放位置：${item.location ?? '未标注'}',
-            '请及时补充库存。',
-          ].join('\n'),
-        );
-        buffer.writeln('BEGIN:VALARM');
-        buffer.writeln('ACTION:DISPLAY');
-        _writeTextProperty(buffer, 'DESCRIPTION', '[补货提醒] ${item.name} 库存偏低');
-        buffer.writeln('TRIGGER:PT9H'); // 当天早晨9点
-        buffer.writeln('END:VALARM');
-        buffer.writeln('END:VEVENT');
+    for (final event in events) {
+      buffer.writeln('BEGIN:VEVENT');
+      _writeTextProperty(buffer, 'UID', event.uid);
+      buffer.writeln('DTSTAMP:$dtStamp');
+      buffer.writeln('DTSTART;VALUE=DATE:${_formatDateOnly(event.date)}');
+      buffer.writeln('DTEND;VALUE=DATE:${_formatDateOnly(event.endDate)}');
+      _writeTextProperty(buffer, 'SUMMARY', event.title);
+      _writeTextProperty(buffer, 'DESCRIPTION', event.description);
+      if (event.recurrence != null) buffer.writeln('RRULE:${event.recurrence}');
+      if (event.advanceAlarmTitle case final title?) {
+        _writeAlarm(buffer, title, '-P3D');
       }
-
-      // (2) 批次到期与临期处理
-      for (final batch in item.batches) {
-        if (batch.isDiscarded || batch.remainingQuantity <= 0 || batch.expiryDate == null) {
-          continue;
-        }
-
-        final expiryDay = DateTime(
-          batch.expiryDate!.year,
-          batch.expiryDate!.month,
-          batch.expiryDate!.day,
-        );
-
-        // 如果超出了用户选择的时间范围，且不在过期范围内，则跳过
-        if (expiryDay.isAfter(limitDate)) continue;
-
-        final isExpired = expiryDay.isBefore(today);
-
-        // 已过期事项
-        if (isExpired) {
-          if (!options.includeExpired) continue;
-          final uid = 'momobox-expiring-${batch.id}@momobox.local';
-          final dateStr = _formatDateOnly(today);
-          final nextDateStr = _formatDateOnly(ExpiryRules.addCalendarDays(today, 1));
-
-          buffer.writeln('BEGIN:VEVENT');
-          _writeTextProperty(buffer, 'UID', uid);
-          buffer.writeln('DTSTAMP:$dtStamp');
-          buffer.writeln('DTSTART;VALUE=DATE:$dateStr');
-          buffer.writeln('DTEND;VALUE=DATE:$nextDateStr');
-          _writeTextProperty(
-            buffer,
-            'SUMMARY',
-            '[已过期] ${item.name} (批次:${batch.batchNo ?? '默认'})',
-          );
-          _writeTextProperty(
-            buffer,
-            'DESCRIPTION',
-            [
-              '物品：${item.name}',
-              '到期日：${_formatDisplayDate(expiryDay)}',
-              '剩余数量：${batch.remainingQuantity} ${item.unit}',
-              '位置：${item.location ?? '未标注'}',
-              '物品已过期，请及时清理或更换。',
-            ].join('\n'),
-          );
-          buffer.writeln('BEGIN:VALARM');
-          buffer.writeln('ACTION:DISPLAY');
-          _writeTextProperty(buffer, 'DESCRIPTION', '[已过期] ${item.name}');
-          buffer.writeln('TRIGGER:PT9H');
-          buffer.writeln('END:VALARM');
-          buffer.writeln('END:VEVENT');
-        } else {
-          // 临期/未到期事项
-          if (!options.includeExpiring) continue;
-          final uid = 'momobox-expiring-${batch.id}@momobox.local';
-          final dateStr = _formatDateOnly(expiryDay);
-          final nextDateStr = _formatDateOnly(ExpiryRules.addCalendarDays(expiryDay, 1));
-
-          buffer.writeln('BEGIN:VEVENT');
-          _writeTextProperty(buffer, 'UID', uid);
-          buffer.writeln('DTSTAMP:$dtStamp');
-          buffer.writeln('DTSTART;VALUE=DATE:$dateStr');
-          buffer.writeln('DTEND;VALUE=DATE:$nextDateStr');
-          _writeTextProperty(buffer, 'SUMMARY', '[到期提醒] ${item.name} 批次到期');
-          _writeTextProperty(
-            buffer,
-            'DESCRIPTION',
-            [
-              '物品：${item.name}',
-              '批次：${batch.batchNo ?? '默认'}',
-              '到期日：${_formatDisplayDate(expiryDay)}',
-              '剩余数量：${batch.remainingQuantity} ${item.unit}',
-              '位置：${item.location ?? '未标注'}',
-              '请尽快使用完毕。',
-            ].join('\n'),
-          );
-          // 提前3天和当天均提醒
-          buffer.writeln('BEGIN:VALARM');
-          buffer.writeln('ACTION:DISPLAY');
-          _writeTextProperty(buffer, 'DESCRIPTION', '[即将到期] ${item.name}');
-          buffer.writeln('TRIGGER:-P3D'); // 提前3天
-          buffer.writeln('END:VALARM');
-          buffer.writeln('BEGIN:VALARM');
-          buffer.writeln('ACTION:DISPLAY');
-          _writeTextProperty(buffer, 'DESCRIPTION', '[今日到期] ${item.name}');
-          buffer.writeln('TRIGGER:PT9H'); // 当天上午9点
-          buffer.writeln('END:VALARM');
-          buffer.writeln('END:VEVENT');
-        }
-      }
-    }
-
-    // 2. 处理周期家务提醒 (换床单、洗浴巾、换滤芯等)
-    if (options.includeChores) {
-      for (final chore in chores) {
-        if (!chore.isEnabled) continue;
-
-        final uid = 'momobox-chore-${chore.id}@momobox.local';
-        final dueDate = DateTime(
-          chore.nextDueDate.year,
-          chore.nextDueDate.month,
-          chore.nextDueDate.day,
-        );
-        final dateStr = _formatDateOnly(dueDate);
-        final nextDateStr = _formatDateOnly(ExpiryRules.addCalendarDays(dueDate, 1));
-
-        buffer.writeln('BEGIN:VEVENT');
-        _writeTextProperty(buffer, 'UID', uid);
-        buffer.writeln('DTSTAMP:$dtStamp');
-        buffer.writeln('DTSTART;VALUE=DATE:$dateStr');
-        buffer.writeln('DTEND;VALUE=DATE:$nextDateStr');
-        _writeTextProperty(buffer, 'SUMMARY', '[周期家务] ${chore.title}');
-        _writeTextProperty(
-          buffer,
-          'DESCRIPTION',
-          [
-            '周期家务：${chore.title}',
-            '类别：${chore.category}',
-            '循环频率：${chore.repeatDescription}',
-            '备注：${chore.notes ?? '定期维护维护良好卫生习惯'}',
-          ].join('\n'),
-        );
-
-        // 添加标准 RRULE 循环规则
-        final rrule = switch (chore.repeatInterval) {
-          ChoreRepeatInterval.daily => 'RRULE:FREQ=DAILY;INTERVAL=1',
-          ChoreRepeatInterval.weekly => 'RRULE:FREQ=WEEKLY;INTERVAL=1',
-          ChoreRepeatInterval.biweekly => 'RRULE:FREQ=WEEKLY;INTERVAL=2',
-          ChoreRepeatInterval.monthly => 'RRULE:FREQ=MONTHLY;INTERVAL=1',
-          ChoreRepeatInterval.quarterly => 'RRULE:FREQ=MONTHLY;INTERVAL=3',
-        };
-        buffer.writeln(rrule);
-
-        buffer.writeln('BEGIN:VALARM');
-        buffer.writeln('ACTION:DISPLAY');
-        _writeTextProperty(buffer, 'DESCRIPTION', '[家务提醒] ${chore.title}');
-        buffer.writeln('TRIGGER:PT9H');
-        buffer.writeln('END:VALARM');
-        buffer.writeln('END:VEVENT');
-      }
+      _writeAlarm(buffer, event.alarmTitle, 'PT9H');
+      buffer.writeln('END:VEVENT');
     }
 
     buffer.writeln('END:VCALENDAR');
     return buffer.toString().replaceAll('\n', '\r\n');
   }
 
-  /// 导出并调起系统共享/日历应用
-  static Future<ShareResult> exportAndShareCalendar({
-    required List<InventoryItem> items,
-    required CalendarSyncOptions options,
-    List<ChoreItem> chores = const [],
+  static void _writeAlarm(StringBuffer buffer, String title, String trigger) {
+    buffer.writeln('BEGIN:VALARM');
+    buffer.writeln('ACTION:DISPLAY');
+    _writeTextProperty(buffer, 'DESCRIPTION', title);
+    buffer.writeln('TRIGGER:$trigger');
+    buffer.writeln('END:VALARM');
+  }
+
+  static Future<String?> saveCalendar(List<CalendarSyncEvent> events) =>
+      FilePicker.platform.saveFile(
+        fileName: _fileName,
+        bytes: utf8.encode(_encodeIcs(events, DateTime.now())),
+      );
+
+  static Future<void> shareCalendar(
+    List<CalendarSyncEvent> events, {
+    Rect? sharePositionOrigin,
   }) async {
-    final icsString = buildIcsContent(
-      items: items,
-      options: options,
-      chores: chores,
-    );
-
-    final tempDir = await getTemporaryDirectory();
-    final file = File('${tempDir.path}/momobox_reminders.ics');
-    await file.writeAsString(icsString);
-
-    return Share.shareXFiles(
-      [XFile(file.path, mimeType: 'text/calendar', name: 'momobox_reminders.ics')],
+    await Share.shareXFiles(
+      [
+        XFile.fromData(
+          utf8.encode(_encodeIcs(events, DateTime.now())),
+          mimeType: 'text/calendar',
+        ),
+      ],
+      fileNameOverrides: [_fileName],
       subject: '嬷嬷的小箱子-日历日程',
-      text: '已生成日历日程，轻点直接添加到您的系统日历中。',
+      sharePositionOrigin: sharePositionOrigin,
     );
   }
+
+  /// Returns whether Android opened an editor. The calendar app owns saving.
+  static Future<bool> openAndroidCalendar(CalendarSyncEvent event) async =>
+      await _calendarChannel.invokeMethod<bool>('addEvent', {
+        'title': event.title,
+        'description': event.description,
+        'beginTime': _allDayMillis(event.date),
+        'endTime': _allDayMillis(event.endDate),
+        if (event.recurrence != null) 'recurrence': event.recurrence,
+      }) ??
+      false;
+
+  static int _allDayMillis(DateTime date) =>
+      DateTime.utc(date.year, date.month, date.day).millisecondsSinceEpoch;
 
   static void _writeTextProperty(
     StringBuffer buffer,
@@ -293,9 +289,5 @@ class CalendarSyncService {
     final min = date.minute.toString().padLeft(2, '0');
     final s = date.second.toString().padLeft(2, '0');
     return '$y$m${d}T$h$min${s}Z';
-  }
-
-  static String _formatDisplayDate(DateTime date) {
-    return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
   }
 }

@@ -1552,7 +1552,10 @@ class _AboutSettingsScreenState extends ConsumerState<AboutSettingsScreen> {
     final palette = MomoPalette.fromStoredValue(ref.watch(themeNameProvider).valueOrNull);
     final release = _checkResult?.release;
     return Scaffold(
-      appBar: MomoAppBar.adaptive(context, title: const Text('关于嬷嬷的小箱子')),
+      appBar: MomoAppBar.adaptive(
+        context,
+        title: const Text('关于 ${MomoAppInfo.displayName}'),
+      ),
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MomoDockInsets.bottomOf(context)),
         children: [
@@ -1560,9 +1563,15 @@ class _AboutSettingsScreenState extends ConsumerState<AboutSettingsScreen> {
             child: ListTile(
               leading: CircleAvatar(
                 backgroundColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.15),
-                child: Icon(palette.appLogoIcon, color: Theme.of(context).colorScheme.primary),
+                child: RotatedBox(
+                  quarterTurns: 1,
+                  child: Icon(
+                    palette.appLogoIcon,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
               ),
-              title: const Text('嬷嬷的小箱子'),
+              title: const Text(MomoAppInfo.displayName),
             ),
           ),
           Card(

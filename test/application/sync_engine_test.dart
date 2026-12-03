@@ -318,6 +318,7 @@ void main() {
     version: version,
     payload: {
       'command': command, 'operation_id': 'operation-$id',
+      if (command == 'restock') 'initial_quantity': 13,
       'allocations': [
         {'batch_id': 'batch-a', 'quantity': 3,
           'final_quantity': command == 'restock' ? 13 : 7, 'after_version': version},

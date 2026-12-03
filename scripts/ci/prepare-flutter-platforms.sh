@@ -18,21 +18,43 @@ export MOMO_ANDROID_MIN_SDK=36
 export MOMO_ANDROID_COMPILE_SDK=37
 export MOMO_ANDROID_TARGET_SDK=37
 export MOMO_IOS_DEPLOYMENT_TARGET=27.0
-export MOMO_ANDROID_NOTIFICATION_RULES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/android-notification-rules.pro"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export MOMO_ANDROID_NOTIFICATION_RULES="$script_dir/android-notification-rules.pro"
+export MOMO_MOBILE_ICONS="$script_dir/mobile-icons"
 
 python3 - <<'PY'
 from pathlib import Path
 import os
+import plistlib
 import re
+import shutil
 
 ANDROID_MIN_SDK = os.environ['MOMO_ANDROID_MIN_SDK']
 ANDROID_COMPILE_SDK = os.environ['MOMO_ANDROID_COMPILE_SDK']
 ANDROID_TARGET_SDK = os.environ['MOMO_ANDROID_TARGET_SDK']
 IOS_DEPLOYMENT_TARGET = os.environ['MOMO_IOS_DEPLOYMENT_TARGET']
+APP_DISPLAY_NAME = 'MoMo_Box'
+mobile_icons = Path(os.environ['MOMO_MOBILE_ICONS'])
+
+# These PNGs use the default palette's all_inbox_rounded mark, rotated clockwise.
+shutil.copytree(mobile_icons / 'android-res', 'android/app/src/main/res', dirs_exist_ok=True)
+shutil.copytree(
+    mobile_icons / 'ios-appiconset',
+    'ios/Runner/Assets.xcassets/AppIcon.appiconset',
+    dirs_exist_ok=True,
+)
 
 manifest = Path('android/app/src/main/AndroidManifest.xml')
 if manifest.exists():
     text = manifest.read_text()
+    text, replacements = re.subn(
+        r'(<application\b[^>]*?\bandroid:label=)"[^"]*"',
+        rf'\1"{APP_DISPLAY_NAME}"',
+        text,
+        count=1,
+    )
+    if replacements != 1:
+        raise SystemExit('Unable to locate Android application label in generated manifest.')
     if 'android:usesCleartextTraffic="true"' not in text:
         text, replacements = re.subn(
             r'(?m)^([ \t]*<application\b)',
@@ -298,24 +320,14 @@ if framework_plist.exists():
 app_delegate = Path('ios/Runner/AppDelegate.swift')
 info_plist = Path('ios/Runner/Info.plist')
 if info_plist.exists():
-    text = info_plist.read_text()
-    camera_key = '<key>NSCameraUsageDescription</key>\n\t<string>用于扫描商品条码和拍摄商品/说明书图片。</string>'
-    photo_key = '<key>NSPhotoLibraryUsageDescription</key>\n\t<string>用于选择商品和说明书图片。</string>'
-    local_network_key = '<key>NSLocalNetworkUsageDescription</key>\n\t<string>用于连接你配置的局域网 NAS 服务。</string>'
-    ats_key = '<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsLocalNetworking</key>\n\t\t<true/>\n\t</dict>'
-    missing_usage_descriptions = ''.join(
-        f'\t{key}\n' for key, marker in (
-            (camera_key, 'NSCameraUsageDescription'),
-            (photo_key, 'NSPhotoLibraryUsageDescription'),
-            (local_network_key, 'NSLocalNetworkUsageDescription'),
-            (ats_key, 'NSAppTransportSecurity'),
-        ) if marker not in text
-    )
-    if missing_usage_descriptions:
-        last_dict_idx = text.rfind('</dict>')
-        if last_dict_idx != -1:
-            text = text[:last_dict_idx] + missing_usage_descriptions + text[last_dict_idx:]
-    info_plist.write_text(text)
+    info = plistlib.loads(info_plist.read_bytes())
+    info['CFBundleDisplayName'] = APP_DISPLAY_NAME
+    info['CFBundleName'] = APP_DISPLAY_NAME
+    info.setdefault('NSCameraUsageDescription', '用于扫描商品条码和拍摄商品/说明书图片。')
+    info.setdefault('NSPhotoLibraryUsageDescription', '用于选择商品和说明书图片。')
+    info.setdefault('NSLocalNetworkUsageDescription', '用于连接你配置的局域网 NAS 服务。')
+    info.setdefault('NSAppTransportSecurity', {'NSAllowsLocalNetworking': True})
+    info_plist.write_bytes(plistlib.dumps(info, sort_keys=False))
 
 if app_delegate.exists():
     text = app_delegate.read_text()
@@ -397,10 +409,12 @@ main_activity = Path('android/app/src/main/kotlin/com/example/momo_box/MainActiv
 if main_activity.exists():
     main_activity.write_text('''package com.example.momo_box
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -444,6 +458,35 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.momo_box/calendar").setMethodCallHandler { call, result ->
+            if (call.method != "addEvent") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val title = call.argument<String>("title")
+            val start = call.argument<Number>("beginTime")?.toLong()
+            val end = call.argument<Number>("endTime")?.toLong()
+            if (title.isNullOrBlank() || start == null || end == null || start >= end) {
+                result.error("INVALID_EVENT", "日程标题或日期无效。", null)
+                return@setMethodCallHandler
+            }
+            val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+                putExtra(CalendarContract.Events.TITLE, title)
+                putExtra(CalendarContract.Events.DESCRIPTION, call.argument<String>("description"))
+                putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
+                call.argument<String>("recurrence")?.let { putExtra(CalendarContract.Events.RRULE, it) }
+            }
+            try {
+                startActivity(intent)
+                result.success(true)
+            } catch (_: ActivityNotFoundException) {
+                result.success(false)
+            } catch (_: SecurityException) {
+                result.success(false)
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.momo_box/local_network").setMethodCallHandler { call, result ->
             when (call.method) {
                 "status" -> result.success(localNetworkStatus())

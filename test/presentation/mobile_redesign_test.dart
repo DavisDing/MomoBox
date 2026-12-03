@@ -145,6 +145,15 @@ void main() {
                 await tester.tap(about);
                 await _frames(tester);
                 expect(find.byType(AboutSettingsScreen), findsOneWidget);
+                expect(find.text('关于 MoMo_Box'), findsOneWidget);
+                expect(find.text('MoMo_Box'), findsOneWidget);
+                final logoRotation = tester.widget<RotatedBox>(
+                  find.descendant(
+                    of: find.byType(AboutSettingsScreen),
+                    matching: find.byType(RotatedBox),
+                  ),
+                );
+                expect(logoRotation.quarterTurns, 1);
               }
             }
             expect(tester.takeException(), isNull);

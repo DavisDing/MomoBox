@@ -61,7 +61,8 @@ KOTLIN
 cat > android/app/src/main/AndroidManifest.xml <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="momo_box">
+        android:label="momo_box"
+        android:icon="@mipmap/ic_launcher">
     </application>
 </manifest>
 XML
@@ -126,7 +127,13 @@ android {
 KTS
 cat > ios/Runner/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict></dict></plist>
+<plist version="1.0">
+  <dict>
+    <key>CFBundleDisplayName</key><string>Momo Box</string>
+    <key>CFBundleName</key><string>momo_box</string>
+    <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  </dict>
+</plist>
 PLIST
 cat > ios/Runner/AppDelegate.swift <<'SWIFT'
 import UIKit
@@ -158,6 +165,7 @@ chmod +x "$temporary_root/bin/flutter"
 
 cp "$script_dir/prepare-flutter-platforms.sh" "$temporary_root/project/prepare.sh"
 cp "$script_dir/android-notification-rules.pro" "$temporary_root/project/android-notification-rules.pro"
+cp -R "$script_dir/mobile-icons" "$temporary_root/project/mobile-icons"
 (
   cd "$temporary_root/project"
   PATH="$temporary_root/bin:$PATH" bash ./prepare.sh
@@ -165,6 +173,30 @@ cp "$script_dir/android-notification-rules.pro" "$temporary_root/project/android
   PATH="$temporary_root/bin:$PATH" bash ./prepare.sh
 
   test ! -e test/widget_test.dart
+  python3 - <<'PY'
+from pathlib import Path
+import plistlib
+import xml.etree.ElementTree as ET
+
+application = ET.parse('android/app/src/main/AndroidManifest.xml').find('application')
+android = '{http://schemas.android.com/apk/res/android}'
+assert application.get(android + 'label') == 'MoMo_Box'
+assert application.get(android + 'icon') == '@mipmap/ic_launcher'
+info = plistlib.loads(Path('ios/Runner/Info.plist').read_bytes())
+assert info['CFBundleDisplayName'] == info['CFBundleName'] == 'MoMo_Box'
+assert info['CFBundleIdentifier'] == '$(PRODUCT_BUNDLE_IDENTIFIER)'
+
+for source, generated in (
+    ('android-res', 'android/app/src/main/res'),
+    ('ios-appiconset', 'ios/Runner/Assets.xcassets/AppIcon.appiconset'),
+):
+    source = Path('mobile-icons', source)
+    icons = list(source.rglob('*.png'))
+    assert icons, f'No launcher icons in {source}'
+    for icon in icons:
+        installed = Path(generated, icon.relative_to(source))
+        assert installed.read_bytes() == icon.read_bytes(), installed
+PY
   for permission in INTERNET ACCESS_LOCAL_NETWORK; do
     test "$(grep -c "android.permission.$permission\"" android/app/src/main/AndroidManifest.xml)" -eq 1
   done
@@ -208,6 +240,11 @@ assert any(p.tag == 'cache-path' and p.attrib.get('path') in ('.', 'updates/')
 assert not any(p.tag == 'root-path' for p in paths), 'Do not expose the filesystem root'
 PY
   grep -q 'openUrl' android/app/src/main/kotlin/com/example/momo_box/MainActivity.kt
+  grep -q 'com.example.momo_box/calendar' "$activity"
+  grep -q 'Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI' "$activity"
+  grep -q 'CalendarContract.EXTRA_EVENT_ALL_DAY, true' "$activity"
+  grep -q 'CalendarContract.Events.RRULE' "$activity"
+  ! grep -Eq 'android.permission.(READ|WRITE)_CALENDAR' android/app/src/main/AndroidManifest.xml
   grep -q 'compileSdk = 37' android/app/build.gradle
   grep -q 'minSdk = 36' android/app/build.gradle
   grep -q 'targetSdk = 37' android/app/build.gradle
