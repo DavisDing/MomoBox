@@ -153,6 +153,18 @@ func decodeSyncCommandParameters(payload map[string]any) (CommandParameters, err
 				return CommandParameters{}, invalidSyncPayload("parameters.hvac_mode must be a string")
 			}
 			result.HVACMode = value
+		case "fan_mode":
+			value, ok := raw.(string)
+			if !ok {
+				return CommandParameters{}, invalidSyncPayload("parameters.fan_mode must be a string")
+			}
+			result.FanMode = &value
+		case "is_volume_muted":
+			value, ok := raw.(bool)
+			if !ok {
+				return CommandParameters{}, invalidSyncPayload("parameters.is_volume_muted must be a boolean")
+			}
+			result.Muted = &value
 		default:
 			return CommandParameters{}, invalidSyncPayload(fmt.Sprintf("unknown parameters field %q", key))
 		}

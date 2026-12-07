@@ -45,6 +45,7 @@ func NormalizeHAEvent(event HAEvent) (HAEvent, error) {
 	event.EntityID = strings.TrimSpace(event.EntityID)
 	event.ApplianceRunID = strings.TrimSpace(event.ApplianceRunID)
 	event.Domain = strings.ToLower(strings.TrimSpace(event.Domain))
+	event.Program = programValue(event.Program, nil, "")
 	if event.ApplianceRunID == "" && event.Attributes != nil {
 		if value, ok := event.Attributes["appliance_run_id"].(string); ok {
 			event.ApplianceRunID = strings.TrimSpace(value)

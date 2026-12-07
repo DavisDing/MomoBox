@@ -84,6 +84,9 @@ CREATE TABLE IF NOT EXISTS ha_linkage_rules (
     start_state TEXT NOT NULL,
     complete_state TEXT NOT NULL,
     recipe_id UUID NOT NULL,
+    program_entity_id UUID,
+    program_attribute TEXT NOT NULL DEFAULT '',
+    program_recipes JSONB NOT NULL DEFAULT '{}',
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     requires_confirmation BOOLEAN NOT NULL DEFAULT TRUE,
     created_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -96,6 +99,8 @@ CREATE TABLE IF NOT EXISTS ha_linkage_rules (
         FOREIGN KEY (integration_id, family_id) REFERENCES ha_integrations(id, family_id) ON DELETE RESTRICT,
     CONSTRAINT ha_linkage_rules_entity_fk
         FOREIGN KEY (entity_id, family_id) REFERENCES ha_entities(id, family_id) ON DELETE RESTRICT,
+    CONSTRAINT ha_linkage_rules_program_entity_fk
+        FOREIGN KEY (program_entity_id, family_id) REFERENCES ha_entities(id, family_id) ON DELETE RESTRICT,
     CONSTRAINT ha_linkage_rules_recipe_fk
         FOREIGN KEY (recipe_id, family_id) REFERENCES ha_consumable_recipes(id, family_id) ON DELETE RESTRICT,
     CONSTRAINT ha_linkage_rules_id_family_key UNIQUE (id, family_id)
@@ -112,6 +117,7 @@ CREATE TABLE IF NOT EXISTS ha_appliance_runs (
     entity_id UUID NOT NULL,
     domain TEXT NOT NULL,
     status TEXT NOT NULL,
+    program TEXT NOT NULL DEFAULT '',
     started_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -112,6 +112,7 @@ func (c *Client) Discover(ctx context.Context, baseURL, accessToken string) (hom
 			AreaName:       firstNonEmpty(attributeString(state.Attributes, "area_name"), attributeString(state.Attributes, "area_id")),
 			Capabilities:   deriveCapabilities(domain, state.Attributes),
 			HVACModes:      attributeStrings(state.Attributes, "hvac_modes"),
+			FanModes:       attributeStrings(state.Attributes, "fan_modes"),
 			TemperatureMin: attributeFloat(state.Attributes, "min_temp"),
 			TemperatureMax: attributeFloat(state.Attributes, "max_temp"),
 			CurrentState:   state.State,
@@ -177,6 +178,8 @@ type serviceCallPayload struct {
 	BrightnessPct *int     `json:"brightness_pct,omitempty"`
 	Temperature   *float64 `json:"temperature,omitempty"`
 	HVACMode      string   `json:"hvac_mode,omitempty"`
+	FanMode       *string  `json:"fan_mode,omitempty"`
+	Muted         *bool    `json:"is_volume_muted,omitempty"`
 }
 
 func typedServiceCall(invocation homeassistant.CommandInvocation) (string, string, serviceCallPayload, error) {
@@ -187,61 +190,77 @@ func typedServiceCall(invocation homeassistant.CommandInvocation) (string, strin
 	}
 	payload := serviceCallPayload{EntityID: invocation.EntityID}
 	parameters := invocation.Parameters
-
-	noParameters := func() bool {
-		return parameters.Brightness == nil && parameters.Temperature == nil && parameters.HVACMode == ""
+	if err := homeassistant.ValidateCommandParameters(invocation.Command, parameters); err != nil {
+		return "", "", serviceCallPayload{}, err
 	}
 	switch invocation.Command {
 	case homeassistant.CommandTurnOn:
-		if !allowedDomain(domain, "light", "switch", "fan", "climate", "media_player", "input_boolean") || !noParameters() {
+		if !allowedDomain(domain, "light", "switch", "fan", "climate", "media_player", "input_boolean") {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed turn_on invocation")
 		}
 		return domain, "turn_on", payload, nil
 	case homeassistant.CommandTurnOff:
-		if !allowedDomain(domain, "light", "switch", "fan", "climate", "media_player", "input_boolean") || !noParameters() {
+		if !allowedDomain(domain, "light", "switch", "fan", "climate", "media_player", "input_boolean") {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed turn_off invocation")
 		}
 		return domain, "turn_off", payload, nil
 	case homeassistant.CommandToggle:
-		if !allowedDomain(domain, "light", "switch", "fan", "input_boolean") || !noParameters() {
+		if !allowedDomain(domain, "light", "switch", "fan", "input_boolean") {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed toggle invocation")
 		}
 		return domain, "toggle", payload, nil
 	case homeassistant.CommandSetBrightness:
-		if domain != "light" || parameters.Brightness == nil || parameters.Temperature != nil || parameters.HVACMode != "" || *parameters.Brightness < 0 || *parameters.Brightness > 100 {
+		if domain != "light" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed set_brightness invocation")
 		}
 		payload.BrightnessPct = parameters.Brightness
 		return "light", "turn_on", payload, nil
 	case homeassistant.CommandSetTemperature:
-		if domain != "climate" || parameters.Temperature == nil || parameters.Brightness != nil || parameters.HVACMode != "" || *parameters.Temperature < -100 || *parameters.Temperature > 200 {
+		if domain != "climate" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed set_temperature invocation")
 		}
 		payload.Temperature = parameters.Temperature
 		return "climate", "set_temperature", payload, nil
 	case homeassistant.CommandSetHVACMode:
-		if domain != "climate" || parameters.HVACMode == "" || len(parameters.HVACMode) > 64 || strings.ContainsAny(parameters.HVACMode, "\r\n") || parameters.Brightness != nil || parameters.Temperature != nil {
+		if domain != "climate" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed set_hvac_mode invocation")
 		}
 		payload.HVACMode = parameters.HVACMode
 		return "climate", "set_hvac_mode", payload, nil
+	case homeassistant.CommandSetFanMode:
+		if domain != "climate" {
+			return "", "", serviceCallPayload{}, errors.New("invalid typed set_fan_mode invocation")
+		}
+		payload.FanMode = parameters.FanMode
+		return "climate", "set_fan_mode", payload, nil
+	case homeassistant.CommandVolumeUp, homeassistant.CommandVolumeDown:
+		if domain != "media_player" {
+			return "", "", serviceCallPayload{}, errors.New("invalid typed volume step invocation")
+		}
+		return "media_player", string(invocation.Command), payload, nil
+	case homeassistant.CommandVolumeMute:
+		if domain != "media_player" {
+			return "", "", serviceCallPayload{}, errors.New("invalid typed volume_mute invocation")
+		}
+		payload.Muted = parameters.Muted
+		return "media_player", "volume_mute", payload, nil
 	case homeassistant.CommandPlay:
-		if domain != "media_player" || !noParameters() {
+		if domain != "media_player" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed play invocation")
 		}
 		return "media_player", "media_play", payload, nil
 	case homeassistant.CommandPause:
-		if domain != "media_player" || !noParameters() {
+		if domain != "media_player" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed pause invocation")
 		}
 		return "media_player", "media_pause", payload, nil
 	case homeassistant.CommandActivateScene:
-		if domain != "scene" || !noParameters() {
+		if domain != "scene" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed activate_scene invocation")
 		}
 		return "scene", "turn_on", payload, nil
 	case homeassistant.CommandRunScript:
-		if domain != "script" || !noParameters() {
+		if domain != "script" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed run_script invocation")
 		}
 		return "script", "turn_on", payload, nil

@@ -2,6 +2,7 @@
 """Exercise real operation scripts with a fake daemon; never a DB acceptance test."""
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -28,7 +29,18 @@ class VariantOperationsTests(unittest.TestCase):
         self.deploy = self.root / 'chosen deployment'
         self.deploy.mkdir()
         (self.deploy / 'docker-compose.yaml').write_text('services: {}\n')
-        (self.deploy / '.env').write_text('DATABASE_URL=postgres://user:private@db/momo\nPG_CLIENT_IMAGE=' + DIGEST + '\n')
+        if mode == 'ugreen':
+            self.model = {
+                'services': {'momo-backend': {
+                    'environment': {'DATABASE_URL': f'postgres://momo_user:p%24ss@db/{database}?sslmode=disable'},
+                    'networks': {'database_network': None},
+                }},
+                'networks': {'database_network': {'external': True, 'name': 'shared_db_net'}},
+            }
+            self.model_file = self.root / 'compose-model.json'
+            self.model_file.write_text(json.dumps(self.model))
+        else:
+            (self.deploy / '.env').write_text('DATABASE_URL=postgres://user:private@db/momo\nPG_CLIENT_IMAGE=' + DIGEST + '\n')
         self.options = ('--deployment-dir', str(self.deploy), '--project-name', 'chosen-momo',
                         '--database-mode', mode, '--expected-database', database,
                         '--expected-role', 'momo_user', '--pg-client-image', DIGEST)
@@ -97,6 +109,82 @@ class VariantOperationsTests(unittest.TestCase):
                 '--expected-role', 'momo_user'))
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.called('momo-pg-client dump'))
+
+    def test_ugreen_backup_uses_yaml_and_ignores_other_env(self):
+        self.prepare('ugreen')
+        self.assertFalse((self.deploy / '.env').exists())
+        self.env['DATABASE_URL'] = 'postgres://elsewhere:private@wrong/other'
+        for with_unrelated_env in (False, True):
+            if with_unrelated_env:
+                (self.deploy / '.env').write_text('DATABASE_URL=postgres://wrong/other\n')
+            result = self.run_script('backup')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(Path(result.stdout.strip() + '.meta').is_file())
+            self.assertFalse(self.up_calls('postgres'))
+            self.assertNotIn('p%24ss', result.stdout + result.stderr + str(self.calls))
+            compose_calls = [args for args in self.calls if '--project-name' in args]
+            self.assertTrue(compose_calls)
+            for args in compose_calls:
+                self.assertEqual(args[args.index('--env-file') + 1], '/dev/null')
+
+    def test_ugreen_requires_explicit_client_and_rejects_invalid_models(self):
+        self.prepare('ugreen')
+        result = safety.ScriptSafetyTests.run_script(self, 'backup', extra=self.options[:-2])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires --pg-client-image', result.stderr)
+        result = self.run_script('backup', 'invalid-compose')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('fixture:private', result.stderr)
+        self.assertFalse(self.called('momo-pg-client probe'))
+        environment = self.model['services']['momo-backend']['environment']
+        for value in ('${DATABASE_URL}', None, 'postgres://user:private@db/momo\n'):
+            environment['DATABASE_URL'] = value
+            self.model_file.write_text(json.dumps(self.model))
+            result = self.run_script('backup')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.called('momo-pg-client probe'))
+        environment['DATABASE_URL'] = 'postgres://momo_user:private@db/momo'
+        self.model['networks']['database_network']['external'] = False
+        self.model_file.write_text(json.dumps(self.model))
+        result = self.run_script('backup')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.called('momo-pg-client probe'))
+
+    def test_ugreen_update_backs_up_twice_and_only_restarts_backend(self):
+        self.prepare('ugreen')
+        result = self.run_script('update', state='restarting', extra=self.proof())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stop = next(i for i, c in enumerate(self.text_calls) if ' stop ' in c)
+        dumps = [i for i, c in enumerate(self.text_calls) if c.endswith('momo-pg-client dump')]
+        migrate = next(i for i, c in enumerate(self.text_calls) if c.endswith('momo-backend migrate'))
+        self.assertEqual(len(dumps), 2)
+        self.assertLess(dumps[0], stop)
+        self.assertLess(stop, dumps[1])
+        self.assertLess(dumps[1], migrate)
+        self.assertFalse(self.up_calls('postgres'))
+        self.assertFalse(self.called('stop postgres'))
+        self.assertEqual(len(self.up_calls('momo-backend')), 1)
+
+    def test_ugreen_restore_verifies_candidate_and_keeps_it_stopped(self):
+        self.prepare('ugreen', database='momo_candidate')
+        self.source_meta()
+        output = self.root / 'candidate proof'
+        result = self.run_script('restore', extra=('--proof-output', str(output)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called('momo-pg-client restore-candidate'))
+        self.assertTrue(self.called('momo-backend schema-check'))
+        self.assertTrue((self.deploy / '.momobox-restored').exists())
+        self.assertIn('candidate_database=momo_candidate', output.read_text())
+        self.assert_stopped()
+        self.assertFalse(self.up_calls('postgres'))
+        self.assertFalse(self.up_calls('momo-backend'))
+
+    def test_ugreen_compose_drift_invalidates_operation(self):
+        self.prepare('ugreen')
+        result = self.run_script('backup', 'configuration-drift')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.called('momo-pg-client dump-list'))
+        self.assertTrue((self.deploy / '.momobox-deployment.lock').is_dir())
 
     def test_external_update_orders_final_backup_and_keeps_other_db_running(self):
         self.prepare()

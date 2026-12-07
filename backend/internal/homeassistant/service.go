@@ -299,7 +299,7 @@ func (s *Service) Discover(ctx context.Context, actor Actor, integrationID strin
 		// HA scenes and scripts commonly have no device_id. They remain valid
 		// entities and must be discoverable so owner/admin can explicitly
 		// whitelist activate_scene/run_script for them.
-		entities = append(entities, HAEntity{ID: newID(), FamilyID: actor.FamilyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
+		entities = append(entities, HAEntity{ID: newID(), FamilyID: actor.FamilyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), FanModes: append([]string(nil), item.FanModes...), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
 	}
 	if err := s.Devices.ReplaceForIntegration(ctx, actor.FamilyID, integration.ID, devices); err != nil {
 		return DiscoveryDTO{}, err
@@ -681,7 +681,7 @@ func discoveredControllable(item DiscoveredEntity) bool {
 	}
 	for _, capability := range item.Capabilities {
 		switch strings.ToLower(strings.TrimSpace(capability)) {
-		case "turn_on", "turn_off", "toggle", "on_off", "power", "switch", "brightness", "temperature", "temperature_control", "hvac_mode", "hvac_modes", "play", "pause", "media_playback", "play_pause":
+		case "turn_on", "turn_off", "toggle", "on_off", "power", "switch", "brightness", "temperature", "temperature_control", "hvac_mode", "hvac_modes", "play", "pause", "media_playback", "play_pause", "set_fan_mode", "volume_up", "volume_down", "volume_mute":
 			return true
 		}
 	}

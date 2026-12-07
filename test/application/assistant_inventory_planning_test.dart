@@ -41,6 +41,23 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test('洗涤用品建议包含可用库存，只返回文字，不生成库存操作', () async {
+    final detergent = await inventory.intake(
+      const IntakeDraft(name: '无香洗衣液', category: '家居清洁', quantity: 2),
+    );
+    model.output = {
+      'reply': '从现有库存选无香洗衣液，用量看包装。',
+      'laundryAdvice': true,
+      'action': {'kind': 'consume', 'productId': detergent, 'quantity': 1},
+    };
+    final response = await assistant.ask('半桶深色棉衣怎么搭配洗涤用品？', []);
+    expect(model.prompt, contains('"laundryAdvice":true'));
+    expect(model.prompt, contains('商品名: 无香洗衣液'));
+    expect(AiInventoryAction.displayText(response), contains('选无香洗衣液'));
+    expect(AiInventoryAction.parse(response), isNull);
+    expect((await inventory.loadInventory()).single.totalStock, 2);
+  });
+
   test('做饭按可用批次和待购量列缺料，仅写入勾选食材', () async {
     final eggs = await inventory.intake(
       const IntakeDraft(name: '鸡蛋', category: '食品生鲜', quantity: 1),
@@ -123,25 +140,41 @@ void main() {
   });
 
   test('同名采购使用真实货品资料区分，勾选后只关联对应商品', () async {
-    final fridge = await inventory.intake(const IntakeDraft(
-      name: '牛奶', category: '食品生鲜', location: '冰箱', quantity: 1,
-    ));
-    final pantry = await inventory.intake(const IntakeDraft(
-      name: '牛奶', category: '食品生鲜', location: '储物柜', quantity: 1,
-    ));
-    final action = AiInventoryAction(kind: 'restock_shop', arguments: {
-      'meal': {
-        'dish': '补牛奶',
-        'ingredients': [
-          for (final id in [fridge, pantry])
-            {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
-        ],
+    final fridge = await inventory.intake(
+      const IntakeDraft(
+        name: '牛奶',
+        category: '食品生鲜',
+        location: '冰箱',
+        quantity: 1,
+      ),
+    );
+    final pantry = await inventory.intake(
+      const IntakeDraft(
+        name: '牛奶',
+        category: '食品生鲜',
+        location: '储物柜',
+        quantity: 1,
+      ),
+    );
+    final action = AiInventoryAction(
+      kind: 'restock_shop',
+      arguments: {
+        'meal': {
+          'dish': '补牛奶',
+          'ingredients': [
+            for (final id in [fridge, pantry])
+              {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
+          ],
+        },
       },
-    });
+    );
     final review = await actions.describePurchasePlan(action);
     expect(review.items, [contains('冰箱'), contains('储物柜')]);
-    await actions.executeWithResult(action,
-      confirmedDescription: review.description, purchaseSelection: {1});
+    await actions.executeWithResult(
+      action,
+      confirmedDescription: review.description,
+      purchaseSelection: {1},
+    );
     final saved = (await shopping.readEntries()).single;
     expect(saved.productId, pantry);
     expect(saved.targetQuantity, 1);
@@ -151,15 +184,18 @@ void main() {
     const draft = IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 1);
     final first = await inventory.intake(draft);
     final second = await inventory.intake(draft);
-    final action = AiInventoryAction(kind: 'meal_shop', arguments: {
-      'meal': {
-        'dish': '做早餐',
-        'ingredients': [
-          for (final id in [first, second])
-            {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
-        ],
+    final action = AiInventoryAction(
+      kind: 'meal_shop',
+      arguments: {
+        'meal': {
+          'dish': '做早餐',
+          'ingredients': [
+            for (final id in [first, second])
+              {'name': '牛奶', 'amount': '2 件', 'quantity': 2, 'productId': id},
+          ],
+        },
       },
-    });
+    );
     final review = await actions.describePurchasePlan(action);
     expect(review.items, [contains('物品 ID $first'), contains('物品 ID $second')]);
   });
@@ -305,6 +341,7 @@ void main() {
 class _PlanningModel extends AiFallbackExecutor {
   _PlanningModel() : super(backendResolver: () async => null);
   Map<String, Object?> output = {};
+  String prompt = '';
 
   @override
   Future<AiFallbackResponse> execute({
@@ -314,12 +351,15 @@ class _PlanningModel extends AiFallbackExecutor {
     double temperature = 0.2,
     void Function(String)? onDelta,
     void Function()? assertCurrent,
-  }) async => AiFallbackResponse(
-    content: jsonEncode(output),
-    rawDecoded: const {},
-    usedLevel: AiApiLevel.primary,
-    model: 'test',
-    actualProtocol: 'chat',
-    traceLogs: const [],
-  );
+  }) async {
+    prompt = systemPrompt;
+    return AiFallbackResponse(
+      content: jsonEncode(output),
+      rawDecoded: const {},
+      usedLevel: AiApiLevel.primary,
+      model: 'test',
+      actualProtocol: 'chat',
+      traceLogs: const [],
+    );
+  }
 }

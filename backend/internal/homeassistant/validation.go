@@ -1,11 +1,13 @@
 package homeassistant
 
 import (
+	"math"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func validateActor(a Actor) error {
@@ -128,28 +130,47 @@ func validateCommandRequest(req CommandRequest) error {
 	if !validateUUIDLike(req.RequestID) {
 		return businessError(CodeInvalidArgument, "request_id must be a UUID", nil)
 	}
-	p := req.Parameters
-	switch req.Command {
+	return ValidateCommandParameters(req.Command, req.Parameters)
+}
+
+// ValidateCommandParameters checks the typed payload independently of a request ID.
+func ValidateCommandParameters(command Command, p CommandParameters) error {
+	count := 0
+	for _, present := range []bool{p.Brightness != nil, p.Temperature != nil, p.HVACMode != "", p.FanMode != nil, p.Muted != nil} {
+		if present {
+			count++
+		}
+	}
+	switch command {
 	case CommandSetBrightness:
-		if p.Brightness == nil || p.Temperature != nil || p.HVACMode != "" {
+		if p.Brightness == nil || count != 1 {
 			return businessError(CodeInvalidParameters, "set_brightness requires only brightness", nil)
 		}
 		if *p.Brightness < 0 || *p.Brightness > 100 {
 			return businessError(CodeInvalidParameters, "brightness must be between 0 and 100", nil)
 		}
 	case CommandSetTemperature:
-		if p.Temperature == nil || p.Brightness != nil || p.HVACMode != "" {
+		if p.Temperature == nil || count != 1 {
 			return businessError(CodeInvalidParameters, "set_temperature requires only temperature", nil)
 		}
-		if *p.Temperature < -100 || *p.Temperature > 200 {
+		if math.IsNaN(*p.Temperature) || *p.Temperature < -100 || *p.Temperature > 200 {
 			return businessError(CodeInvalidParameters, "temperature is outside the supported safety range", nil)
 		}
 	case CommandSetHVACMode:
-		if p.HVACMode == "" || p.Brightness != nil || p.Temperature != nil || len(p.HVACMode) > 64 || strings.ContainsAny(p.HVACMode, "\r\n") {
+		if p.HVACMode == "" || count != 1 || len(p.HVACMode) > 64 || strings.ContainsAny(p.HVACMode, "\r\n") {
 			return businessError(CodeInvalidParameters, "set_hvac_mode requires only hvac_mode", nil)
 		}
+	case CommandSetFanMode:
+		if p.FanMode == nil || count != 1 || strings.TrimSpace(*p.FanMode) == "" ||
+			utf8.RuneCountInString(*p.FanMode) > 64 || strings.ContainsFunc(*p.FanMode, unicode.IsControl) {
+			return businessError(CodeInvalidParameters, "set_fan_mode requires only fan_mode", nil)
+		}
+	case CommandVolumeMute:
+		if p.Muted == nil || count != 1 {
+			return businessError(CodeInvalidParameters, "volume_mute requires only is_volume_muted", nil)
+		}
 	default:
-		if p.Brightness != nil || p.Temperature != nil || p.HVACMode != "" {
+		if count != 0 {
 			return businessError(CodeInvalidParameters, "command does not accept parameters", nil)
 		}
 	}
@@ -206,6 +227,20 @@ func commandAllowedForEntity(entity HAEntity, command Command, p CommandParamete
 			}
 		}
 		return false
+	case CommandSetFanMode:
+		if entity.Domain != "climate" || !has("set_fan_mode") || p.FanMode == nil {
+			return false
+		}
+		for _, mode := range entity.FanModes {
+			if mode == *p.FanMode {
+				return true
+			}
+		}
+		return false
+	case CommandVolumeUp, CommandVolumeDown:
+		return entity.Domain == "media_player" && has(string(command))
+	case CommandVolumeMute:
+		return entity.Domain == "media_player" && has(string(command)) && p.Muted != nil
 	case CommandPlay:
 		return entity.Domain == "media_player" && has("play", "media_playback", "play_pause")
 	case CommandPause:
@@ -233,6 +268,12 @@ func safeParameters(p CommandParameters) map[string]any {
 	}
 	if p.HVACMode != "" {
 		result["hvac_mode"] = p.HVACMode
+	}
+	if p.FanMode != nil {
+		result["fan_mode"] = *p.FanMode
+	}
+	if p.Muted != nil {
+		result["is_volume_muted"] = *p.Muted
 	}
 	return result
 }

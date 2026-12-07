@@ -22,6 +22,7 @@ var _ homeassistant.EntityRepository = (*EntityRepository)(nil)
 
 type persistedEntityAttributes struct {
 	HVACModes      []string `json:"hvac_modes,omitempty"`
+	FanModes       []string `json:"fan_modes,omitempty"`
 	TemperatureMin *float64 `json:"temperature_min,omitempty"`
 	TemperatureMax *float64 `json:"temperature_max,omitempty"`
 }
@@ -115,6 +116,7 @@ SELECT EXISTS (
 	}
 	attributes, err := marshalJSON(persistedEntityAttributes{
 		HVACModes:      entity.HVACModes,
+		FanModes:       entity.FanModes,
 		TemperatureMin: entity.TemperatureMin,
 		TemperatureMax: entity.TemperatureMax,
 	})
@@ -264,6 +266,7 @@ func scanEntity(row scanner) (homeassistant.HAEntity, error) {
 		}
 	}
 	entity.HVACModes = attributes.HVACModes
+	entity.FanModes = attributes.FanModes
 	entity.TemperatureMin = attributes.TemperatureMin
 	entity.TemperatureMax = attributes.TemperatureMax
 	return entity, nil

@@ -77,6 +77,9 @@ type LinkageRule struct {
 	StartState         string
 	CompleteState      string
 	RecipeID           string
+	ProgramEntityID    string
+	ProgramAttribute   string
+	ProgramRecipes     map[string]string
 	Enabled            bool
 	RequiresConfirmation bool
 	CreatedByUserID      string
@@ -95,6 +98,7 @@ type HAEvent struct {
 	Attributes     map[string]any
 	ObservedRuleID string
 	ObservedStartAt time.Time
+	Program         string
 }
 
 type ApplianceRun struct {
@@ -108,6 +112,7 @@ type ApplianceRun struct {
 	Status         string
 	StartedAt      *time.Time
 	CompletedAt    *time.Time
+	Program        string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -134,6 +139,7 @@ type LinkageSuggestion struct {
 	RuleID         string
 	RecipeID       string
 	ApplianceRunID string
+	Program        string
 	Status         LinkageSuggestionStatus
 	RequiresConfirmation bool
 	PurchaseSuggestions []PurchaseSuggestion
@@ -315,8 +321,7 @@ func validateRecipe(familyID string, recipe ConsumableRecipe) error {
 func validateRule(familyID string, rule LinkageRule) error {
 	if rule.FamilyID != "" && rule.FamilyID != familyID { return businessError(CodeForbidden, "rule is outside the current family", nil) }
 	for key, value := range map[string]string{"name": rule.Name, "integration_id": rule.IntegrationID, "entity_id": rule.EntityID, "appliance_domain": rule.ApplianceDomain, "start_state": rule.StartState, "complete_state": rule.CompleteState, "recipe_id": rule.RecipeID} { if strings.TrimSpace(value) == "" { return businessError(CodeInvalidArgument, fmt.Sprintf("%s is required", key), nil) } }
-	if state, err := NormalizeHAState(rule.StartState); err != nil || state != "running" { return businessError(CodeInvalidArgument, "start_state must be running/active/on", err) }
-	if state, err := NormalizeHAState(rule.CompleteState); err != nil || state != "completed" { return businessError(CodeInvalidArgument, "complete_state must be completed/complete/finished/off", err) }
+	if err := ValidateLinkageProgram(rule); err != nil { return businessError(CodeInvalidArgument, err.Error(), err) }
 	if !rule.RequiresConfirmation { return businessError(CodeInvalidArgument, "requires_confirmation must remain true in the first release", nil) }
 	return nil
 }

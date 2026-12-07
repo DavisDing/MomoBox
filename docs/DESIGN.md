@@ -2018,6 +2018,8 @@ AssistantActionEntry复用次级MomoCapsuleButton，保留原生按钮的焦点/
 
 自带数据库的 Compose 和共享运维脚本通过 TCP 检测正式实例就绪。运维启动 PostgreSQL 时复用已有容器和挂载，默认入口核对服务器为 PG19；应用更新完成后单独启动后端服务。
 
+2026-12-07 补充：绿联单 YAML 部署通过显式 `ugreen` 模式复用外部库运维流程。Compose 禁用隐式 `.env`，将基础文件解析为 JSON，脚本用 `jq` 提取 `momo-backend` 的字面数据库连接串，经进程环境传给现有 PG client overlay。脚本分别断言项目、专属库、角色和固定 PG client，并在操作期间校验 YAML 指纹。候选恢复采用独立库、项目和数据挂载，沿用恢复隔离及只读 schema 门禁。`data/secrets.json` 随数据库备份另行保管，具体命令见 [NAS 运维入口](../deploy/nas/OPERATIONS.md)。
+
 ## 63. 设置导航压平
 
 对应 REQUIREMENT 第45节。「数据与隐私」直接打开 AiUsageScreen、StorageManagementScreen 和 AboutSettingsScreen。复用各页面原有操作，移除 AI 用量中转分类以及关于页的存储跳转。

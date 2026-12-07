@@ -82,6 +82,7 @@ type HAEntity struct {
 	AreaName       string
 	Capabilities   []string
 	HVACModes      []string
+	FanModes       []string
 	TemperatureMin *float64
 	TemperatureMax *float64
 	CurrentState   string
@@ -111,6 +112,10 @@ const (
 	CommandSetBrightness  Command = "set_brightness"
 	CommandSetTemperature Command = "set_temperature"
 	CommandSetHVACMode    Command = "set_hvac_mode"
+	CommandSetFanMode     Command = "set_fan_mode"
+	CommandVolumeUp       Command = "volume_up"
+	CommandVolumeDown     Command = "volume_down"
+	CommandVolumeMute     Command = "volume_mute"
 	CommandPlay           Command = "play"
 	CommandPause          Command = "pause"
 	CommandActivateScene  Command = "activate_scene"
@@ -120,7 +125,9 @@ const (
 var allowedCommands = map[Command]struct{}{
 	CommandTurnOn: {}, CommandTurnOff: {}, CommandToggle: {},
 	CommandSetBrightness: {}, CommandSetTemperature: {},
-	CommandSetHVACMode: {}, CommandPlay: {}, CommandPause: {},
+	CommandSetHVACMode: {}, CommandSetFanMode: {},
+	CommandVolumeUp: {}, CommandVolumeDown: {}, CommandVolumeMute: {},
+	CommandPlay: {}, CommandPause: {},
 	CommandActivateScene: {}, CommandRunScript: {},
 }
 
@@ -136,6 +143,8 @@ type CommandParameters struct {
 	Brightness  *int
 	Temperature *float64
 	HVACMode    string
+	FanMode     *string `json:",omitempty"`
+	Muted       *bool   `json:",omitempty"`
 }
 
 type CommandRequest struct {
@@ -156,6 +165,8 @@ type HAState struct {
 	State      string
 	Attributes map[string]any
 	FetchedAt  time.Time
+	LastChanged time.Time
+	LastUpdated time.Time
 }
 
 type ConnectionResult struct {
@@ -185,6 +196,7 @@ type DiscoveredEntity struct {
 	AreaName       string
 	Capabilities   []string
 	HVACModes      []string
+	FanModes       []string
 	TemperatureMin *float64
 	TemperatureMax *float64
 	CurrentState   string
@@ -204,7 +216,7 @@ const (
 )
 
 type CommandAuditLog struct {
-	DeviceID string
+	DeviceID              string
 	FamilyID              string
 	IntegrationID         string
 	EntityID              string

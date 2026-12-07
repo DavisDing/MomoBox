@@ -16,8 +16,8 @@ usage() {
     cat <<USAGE
 Usage: $PROGRAM [--output-dir DIR] [--retain-count N]
 
-Create a PostgreSQL custom-format backup using the postgres service in:
-  $COMPOSE_FILE
+Create a PostgreSQL custom-format backup for the selected deployment.
+Default Compose: $COMPOSE_FILE
 
 Options:
   -o, --output-dir DIR  Destination directory (default: $DEFAULT_OUTPUT_DIR)
@@ -133,8 +133,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Start only PostgreSQL if needed. Compose reads deploy/nas/.env via
-# --project-directory; credentials remain inside the container environment.
+# Start the bundled database if this deployment owns it.
 momo_database_ready
 
 if ! momo_dump >"$TEMP_PATH"; then

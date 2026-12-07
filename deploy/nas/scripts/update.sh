@@ -18,9 +18,8 @@ usage() {
     cat <<USAGE
 Usage: $PROGRAM [--skip-backup]
 
-Safely update momo-backend from the pinned image configured by
-MOMO_BACKEND_IMAGE in:
-  $NAS_DIR/.env
+Safely update momo-backend from the pinned image in the selected deployment.
+Set MOMO_BACKEND_IMAGE in .env or edit services.momo-backend.image in UGREEN YAML.
 
 The default flow is:
   1. Acquire the deployment lock and create/validate a PostgreSQL backup.
@@ -153,7 +152,7 @@ else
 fi
 
 # Pull before stopping a healthy service so registry failures do not create
-# downtime. The image is pinned by MOMO_BACKEND_IMAGE in the NAS .env file.
+# downtime. Use the image configured in the selected deployment.
 compose pull momo-backend || fail "failed to pull momo-backend; current service was left unchanged"
 
 ISOLATION_REQUIRED=1

@@ -26,6 +26,8 @@ type commandParametersJSON struct {
 	Brightness  *int     `json:"brightness"`
 	Temperature *float64 `json:"temperature"`
 	HVACMode    string   `json:"hvac_mode"`
+	FanMode     *string  `json:"fan_mode"`
+	Muted       *bool    `json:"is_volume_muted"`
 }
 
 type commandJSON struct {
@@ -77,6 +79,7 @@ type entityJSON struct {
 	AreaName       string     `json:"area_name,omitempty"`
 	Capabilities   []string   `json:"capabilities,omitempty"`
 	HVACModes      []string   `json:"hvac_modes,omitempty"`
+	FanModes       []string   `json:"fan_modes,omitempty"`
 	TemperatureMin *float64   `json:"temperature_min,omitempty"`
 	TemperatureMax *float64   `json:"temperature_max,omitempty"`
 	CurrentState   *string    `json:"current_state,omitempty"`
@@ -121,7 +124,7 @@ func stateResponse(value *homeassistant.StateDTO) *stateJSON {
 }
 
 func entityResponse(value homeassistant.EntityDTO) entityJSON {
-	return entityJSON{ID: value.ID, IntegrationID: value.IntegrationID, DeviceID: value.DeviceID, EntityID: value.EntityID, Domain: value.Domain, Name: value.Name, AreaName: value.AreaName, Capabilities: value.Capabilities, HVACModes: value.HVACModes, TemperatureMin: value.TemperatureMin, TemperatureMax: value.TemperatureMax, CurrentState: value.CurrentState, IsVisible: value.IsVisible, IsControllable: value.IsControllable, LastStateAt: value.LastStateAt}
+	return entityJSON{ID: value.ID, IntegrationID: value.IntegrationID, DeviceID: value.DeviceID, EntityID: value.EntityID, Domain: value.Domain, Name: value.Name, AreaName: value.AreaName, Capabilities: value.Capabilities, HVACModes: value.HVACModes, FanModes: value.FanModes, TemperatureMin: value.TemperatureMin, TemperatureMax: value.TemperatureMax, CurrentState: value.CurrentState, IsVisible: value.IsVisible, IsControllable: value.IsControllable, LastStateAt: value.LastStateAt}
 }
 
 func permissionResponse(value homeassistant.PermissionDTO) permissionResponseJSON {
@@ -372,7 +375,7 @@ func (h *Handler) executeCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request_id is required", nil)
 		return
 	}
-	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{Command: input.Command, Parameters: homeassistant.CommandParameters{Brightness: input.Parameters.Brightness, Temperature: input.Parameters.Temperature, HVACMode: input.Parameters.HVACMode}, RequestID: input.RequestID})
+	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{Command: input.Command, Parameters: homeassistant.CommandParameters{Brightness: input.Parameters.Brightness, Temperature: input.Parameters.Temperature, HVACMode: input.Parameters.HVACMode, FanMode: input.Parameters.FanMode, Muted: input.Parameters.Muted}, RequestID: input.RequestID})
 	if err != nil {
 		h.serviceError(w, r, err)
 		return
@@ -500,6 +503,9 @@ type linkageRuleJSON struct {
 	StartState           string `json:"start_state"`
 	CompleteState        string `json:"complete_state"`
 	RecipeID             string `json:"recipe_id"`
+	ProgramEntityID      string `json:"program_entity_id,omitempty"`
+	ProgramAttribute     string `json:"program_attribute,omitempty"`
+	ProgramRecipes       map[string]string `json:"program_recipes,omitempty"`
 	Enabled              bool   `json:"enabled"`
 	RequiresConfirmation bool   `json:"requires_confirmation"`
 	CreatedAt            time.Time `json:"created_at,omitempty"`
@@ -519,6 +525,7 @@ type linkageSuggestionJSON struct {
 	RuleID               string                    `json:"rule_id"`
 	RecipeID             string                    `json:"recipe_id"`
 	ApplianceRunID       string                    `json:"appliance_run_id"`
+	Program              string                    `json:"program,omitempty"`
 	Status               homeassistant.LinkageSuggestionStatus `json:"status"`
 	RequiresConfirmation bool                      `json:"requires_confirmation"`
 	PurchaseSuggestions  []purchaseSuggestionJSON `json:"purchase_suggestions"`
@@ -564,11 +571,11 @@ func consumableRecipeRequest(value consumableRecipeJSON, id string) homeassistan
 }
 
 func linkageRuleResponse(value homeassistant.LinkageRule) linkageRuleJSON {
-	return linkageRuleJSON{ID: value.ID, FamilyID: value.FamilyID, Name: value.Name, IntegrationID: value.IntegrationID, EntityID: value.EntityID, ApplianceDomain: value.ApplianceDomain, StartState: value.StartState, CompleteState: value.CompleteState, RecipeID: value.RecipeID, Enabled: value.Enabled, RequiresConfirmation: value.RequiresConfirmation, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
+	return linkageRuleJSON{ID: value.ID, FamilyID: value.FamilyID, Name: value.Name, IntegrationID: value.IntegrationID, EntityID: value.EntityID, ApplianceDomain: value.ApplianceDomain, StartState: value.StartState, CompleteState: value.CompleteState, RecipeID: value.RecipeID, ProgramEntityID: value.ProgramEntityID, ProgramAttribute: value.ProgramAttribute, ProgramRecipes: value.ProgramRecipes, Enabled: value.Enabled, RequiresConfirmation: value.RequiresConfirmation, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
 }
 
 func linkageRuleRequest(value linkageRuleJSON, id string) homeassistant.LinkageRule {
-	return homeassistant.LinkageRule{ID: id, FamilyID: value.FamilyID, Name: value.Name, IntegrationID: value.IntegrationID, EntityID: value.EntityID, ApplianceDomain: value.ApplianceDomain, StartState: value.StartState, CompleteState: value.CompleteState, RecipeID: value.RecipeID, Enabled: value.Enabled, RequiresConfirmation: value.RequiresConfirmation, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
+	return homeassistant.LinkageRule{ID: id, FamilyID: value.FamilyID, Name: value.Name, IntegrationID: value.IntegrationID, EntityID: value.EntityID, ApplianceDomain: value.ApplianceDomain, StartState: value.StartState, CompleteState: value.CompleteState, RecipeID: value.RecipeID, ProgramEntityID: value.ProgramEntityID, ProgramAttribute: value.ProgramAttribute, ProgramRecipes: value.ProgramRecipes, Enabled: value.Enabled, RequiresConfirmation: value.RequiresConfirmation, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
 }
 
 func linkageSuggestionResponse(value homeassistant.LinkageSuggestion) linkageSuggestionJSON {
@@ -576,7 +583,7 @@ func linkageSuggestionResponse(value homeassistant.LinkageSuggestion) linkageSug
 	for _, item := range value.PurchaseSuggestions {
 		purchase = append(purchase, purchaseSuggestionJSON{ProductID: item.ProductID, ProductName: item.ProductName, Quantity: item.Quantity, Unit: item.Unit})
 	}
-	return linkageSuggestionJSON{ID: value.ID, FamilyID: value.FamilyID, RuleID: value.RuleID, RecipeID: value.RecipeID, ApplianceRunID: value.ApplianceRunID, Status: value.Status, RequiresConfirmation: value.RequiresConfirmation, PurchaseSuggestions: purchase, CreatedAt: value.CreatedAt, ResolvedAt: value.ResolvedAt, ResolvedBy: value.ResolvedBy}
+	return linkageSuggestionJSON{ID: value.ID, FamilyID: value.FamilyID, RuleID: value.RuleID, RecipeID: value.RecipeID, ApplianceRunID: value.ApplianceRunID, Program: value.Program, Status: value.Status, RequiresConfirmation: value.RequiresConfirmation, PurchaseSuggestions: purchase, CreatedAt: value.CreatedAt, ResolvedAt: value.ResolvedAt, ResolvedBy: value.ResolvedBy}
 }
 
 func (h *Handler) listConsumableGroups(w http.ResponseWriter, r *http.Request) {

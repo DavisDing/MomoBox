@@ -1,10 +1,10 @@
-# NAS 运维入口（2026-10-22）
+# NAS 运维入口
 
-同一套脚本的当前基线为 PostgreSQL 19，适用于默认双服务部署，以及同主机 Docker 网络中的显式 managed/external 部署。真实 Docker、PG19、外部角色和 UGOS 验收仍为 **NOT_EXECUTED**。不要用这些脚本原地升级 PostgreSQL 大版本。
+同一套脚本的当前基线为 PostgreSQL 19，适用于默认双服务、显式 managed/external，以及绿联单 YAML 部署。真实 Docker、PG19、外部角色和 UGOS 验收仍为 **NOT_EXECUTED**。不要用这些脚本原地升级 PostgreSQL 大版本。
 
 ## 取得同版本工具
 
-发行资产 `MomoBox-v版本-nas-operations.tar.gz` 包含 `scripts/`、`operations/` 和本文。对照同版本 `SHA256SUMS.txt` 核对后解压到固定工具目录。它不包含真实 `.env`、数据库、备份、证明或锁。Compose 与版本化 `.env.example` 仍是独立资产，下载选中模式后分别重命名为 `docker-compose.yaml`、`.env`，放进固定部署目录。工具包的发布流程已接入源码；实际远端发布尚未验证。
+发行资产 `MomoBox-v版本-nas-operations.tar.gz` 包含 `scripts/`、`operations/` 和本文。对照同版本 `SHA256SUMS.txt` 核对后解压到固定工具目录。它不包含真实 `.env`、数据库、备份、证明或锁。选择绿联单文件模式时，将 `MomoBox-v版本-ugreen-docker-compose.yaml` 保存为部署目录的 `docker-compose.yaml`。其他模式同时使用对应的 Compose 与 `.env.example`，分别重命名为 `docker-compose.yaml`、`.env`。
 
 宿主需有 POSIX sh、Docker CLI 与 Compose、`mktemp`、`date`、`sed`、`wc`、`tr`、`cut` 和 `sha256sum` 或 `shasum`。宿主不需安装 PostgreSQL 工具或 Python；Python 仅用于开发/CI 离线测试。新模式用固定官方 PostgreSQL client 容器，内含 awk、psql、pg_dump 和 pg_restore。
 
@@ -18,7 +18,7 @@
 TOOLS=/volume1/docker/momobox-tools
 DEPLOY_DIR=/volume1/docker/momobox
 PROJECT=momobox
-MODE=managed                    # 自带数据库；外部数据库填 external
+MODE=managed                    # 自带数据库；外部库填 external，绿联单 YAML 填 ugreen
 DB=momo                         # external 示例为 momobox
 ROLE=momo                       # external 示例为 momobox_user
 # 替换为经审核、目标 NAS 架构可用的官方镜像完整 digest；以下不是可用镜像。
@@ -34,15 +34,17 @@ momo_op() {
 }
 ```
 
-使用导入 UGOS 时登记的真实 project 名；不要为了通过检查换成新名字。库名、角色名首版只支持字母、数字、下划线。脚本固定使用选中目录的 `docker-compose.yaml`、`.env`，不 source `.env`，也不打印展开后的含密钥配置。调用期间这两份文件改变会拒绝继续。
+使用导入 UGOS 时登记的真实 project 名。库名、角色名只支持字母、数字、下划线。managed/external 从选中目录读取 `docker-compose.yaml`、`.env`。脚本不会执行 `.env` 中的内容。运维期间更改所用配置文件会阻止后续操作。
+
+`MODE=ugreen` 只读取单个 `docker-compose.yaml`，忽略目录里的 `.env` 和调用 shell 的 `DATABASE_URL`。请在 YAML 直接填写 `momo-backend.environment.DATABASE_URL`，密码特殊字符用 URL 编码，`database_network` 使用实际外部网络名。该模式另需宿主有 `jq` 1.6 或以上，以及支持 `config --format json --no-interpolate --no-env-resolution` 的 Compose CLI。脚本从 Compose 的内部输出获取 DSN，命令参数和结果中均不输出连接串。该模式必须显式传入 `--pg-client-image`。
 
 `PG_CLIENT` 必须是 `docker.io/library/postgres@sha256:<64位小写hex>`。操作者负责审核 digest、补丁版本及架构；脚本检查固定格式、`pg_dump` 主版本为 19 且与服务器主版本一致。镜像不可用时操作失败，不改用宿主工具。默认模式直接使用自带 PG19 容器内的工具，不从旧卷迁移。
 
-managed 比较后端 DSN 实际集群与选中 `postgres` 的 `system_identifier`，不只相信 `POSTGRES_DB`。external 不创建、启动、停止、迁移或清理共享 PostgreSQL 服务，client 只加入模板声明的 `database_network`，没有 Docker socket、host 网络或新数据卷。
+managed 比较后端 DSN 实际集群与选中 `postgres` 的 `system_identifier`。external 和 ugreen 的客户端只加入模板声明的 `database_network`，仅连接指定的专属库。共享 PostgreSQL 服务由其原项目管理。
 
 操作自带数据库时，脚本使用 `up -d --no-recreate postgres`，复用现有容器和挂载，首次运行可创建容器。Compose 和脚本都通过 TCP 等待正式数据库实例。更新结束使用 `up -d --no-deps momo-backend`，只应用后端服务的变更。
 
-external 必须由管理员预创建 MomoBox 专属库和角色，不能复用 LiteLLM 库/角色。角色须非 superuser、无 CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS，也不属于其他数据库角色。管理员另行核实对象所有权、migration 和 pgcrypto 权限，以及该角色没有其他业务库写权限；脚本不能从一个连接证明完整 ACL。未知或不满足条件时保持停止，不能通过提升到超级用户绕过。
+external 和 ugreen 必须由管理员预创建 MomoBox 专属库和角色。角色须非 superuser、无 CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS，也不属于其他数据库角色。管理员另行核实对象所有权、migration 和 pgcrypto 权限，以及该角色没有其他业务库写权限。未知或不满足条件时保持停止。
 
 支持的 URI 为 `postgres[ql]://role:URL编码密码@host[:port]/database`，可带 `sslmode` 和 1–30 秒 `connect_timeout`；IPv6 用方括号。其他参数、缺密码、重复参数或库/角色不符均拒绝。首版限同机受控 Docker 网络，不提供跨主机证书挂载方案。密码在容器内解析到 0600 的临时 passfile，原始连接错误留在私有 tmpfs；命令参数与正常输出不含 DSN/密码。与现有 backend 一样，容器环境仍可被有 Docker 管理权限的人查看。
 
@@ -60,11 +62,11 @@ momo_op backup --output-dir /volume1/backups/momobox
 
 备份默认在成功生成新归档后保留最近30份未固定的 `momobox-postgres-TIMESTAMP-PID.dump`，同步删除相应 `.meta` 和 `.owner`。新归档的0600 `.owner` 记录稳定部署归属，只有归属一致的文件才纳入清理；历史无归属标记、其他部署归档都保留，需管理员另行核对处理。使用 `backup --retain-count N` 调整（0禁用）；update 的两次嵌套备份沿用默认30份。需长期保存的演练来源或升级恢复点，在旁创建同名 `.dump.keep` 文件，固定文件不计入30份，不被清理；管理员须另外监控这些固定文件及异地副本容量。清理仅发生在已持有部署锁且备份验证/改名成功后，忽略手工命名、符号链接和临时文件；失败备份不清理。正常更新仍生成在线与停写后两份恢复点。
 
-在线备份允许本项目 backend 运行；同库其他写入者和完整跨对象业务一致性仍需运维控制。dump-list 仅证明归档可读，SHA256 仅证明文件一致，均不等于可恢复或完整灾备。角色权限、应用密钥、备份加密与异地副本另行保管。
+在线备份允许本项目 backend 运行。dump-list 检查归档可读性，SHA256 检查文件一致性。请另行保管角色权限、应用密钥、备份加密与异地副本。绿联单 YAML 部署还需将 `data/secrets.json` 与对应数据库备份配套保存，文件包含登录与 HA 凭据加密密钥。
 
 ## 独立空候选库恢复演练
 
-管理员先创建独立空候选库、专属候选角色及候选部署目录，使用同一 PG 主版本、同一 client digest、与来源备份 ledger 相符的后端镜像。**候选数据库名字必须与来源不同**，候选角色不应拥有生产库或 LiteLLM 库写权限。候选 Compose/.env 不指向来源库，project 不与生产相同，也不要通过 UGOS 自动开启候选服务。
+管理员先创建独立空候选库、专属候选角色及候选部署目录，使用同一 PG 主版本、同一 client digest、与来源备份 ledger 相符的后端镜像。**候选数据库名字必须与来源不同**，候选角色不应拥有生产库或 LiteLLM 库写权限。候选配置填写候选库的连接串，并使用独立的 project 名。使用非自动启动的候选项目。单 YAML 模式的候选目录应有独立的 `data` 挂载，并事先放入可供候选镜像读取的 `secrets.json` 副本，供只读 `schema-check` 使用。
 
 使用新终端或明确替换上节身份变量，使 `momo_op` 指向候选：
 
@@ -84,7 +86,7 @@ momo_op restore --proof-output /volume1/backups/momobox/rehearsal-proof.txt \
 
 ## 已有数据安全更新
 
-回到来源 production 的 `DEPLOY_DIR/PROJECT/DB/ROLE`。先将来源 `.env` 的后端镜像与 `APP_VERSION` 一起改为要更新的固定版本；启动操作后不能再改配置。
+回到来源 production 的 `DEPLOY_DIR/PROJECT/DB/ROLE`。绿联单 YAML 模式将 `services.momo-backend.image` 更新为目标固定镜像标签或 digest，其他模式在来源 `.env` 中同时更新后端镜像与 `APP_VERSION`。运维期间请保留配置原样。
 
 ```sh
 momo_op update --exclusive-writer \

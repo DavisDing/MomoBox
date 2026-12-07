@@ -2214,7 +2214,7 @@ components:
             operation:
               const: home_assistant_command
             command:
-              enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, play, pause, activate_scene, run_script]
+              enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, set_fan_mode, volume_up, volume_down, volume_mute, play, pause, activate_scene, run_script]
 
     InventoryAllocation:
       type: object
@@ -2232,7 +2232,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        HA typed command 参数白名单。只允许 brightness、temperature、hvac_mode；
+        HA typed command 参数白名单。只允许 brightness、temperature、hvac_mode、fan_mode、is_volume_muted；
         禁止 domain、service、service_data、transition 和任何未知字段。
       properties:
         brightness:
@@ -2247,6 +2247,12 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+        fan_mode:
+          type: string
+          minLength: 1
+          maxLength: 64
+        is_volume_muted:
+          type: boolean
 
     PushRequest:
       type: object
@@ -2491,6 +2497,10 @@ components:
           type: array
           items:
             type: string
+        fan_modes:
+          type: array
+          items:
+            type: string
         temperature_min:
           type: number
         temperature_max:
@@ -2526,10 +2536,9 @@ components:
       properties:
         command:
           type: string
-          enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, play, pause, activate_scene, run_script]
+          enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, set_fan_mode, volume_up, volume_down, volume_mute, play, pause, activate_scene, run_script]
         parameters:
-          type: object
-          additionalProperties: true
+          $ref: '#/components/schemas/HACommandParameters'
         request_id:
           type: string
           format: uuid
@@ -3048,6 +3057,18 @@ components:
         start_state: {type: string}
         complete_state: {type: string}
         recipe_id: {type: string, format: uuid}
+        program_entity_id:
+          type: string
+          description: Discovered program entity in the same integration.
+        program_attribute:
+          type: string
+          description: Read this attribute instead of the entity state. Required when the program source is the cycle entity.
+        program_recipes:
+          type: object
+          minProperties: 1
+          maxProperties: 40
+          additionalProperties: {type: string, format: uuid}
+          description: Exact HA program values mapped to family recipe IDs. Unmatched or unavailable programs use recipe_id.
         enabled: {type: boolean}
         requires_confirmation: {type: boolean}
 
@@ -3105,6 +3126,9 @@ components:
         rule_id: {type: string, format: uuid}
         recipe_id: {type: string, format: uuid}
         appliance_run_id: {type: string}
+        program:
+          type: string
+          description: Mapped program observed at the start of the cycle, when available.
         status: {type: string, enum: [pending, deducted, ignored, insufficient_stock]}
         requires_confirmation: {type: boolean}
         purchase_suggestions: {type: array, items: {$ref: '#/components/schemas/HAPurchaseSuggestion'}}

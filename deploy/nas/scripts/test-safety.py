@@ -32,8 +32,15 @@ if args[0] == 'ps':
     sys.exit(0)
 if args[:2] == ['compose', 'version']: sys.exit(0)
 args = args[1:]
+context = args[:]
 while args and args[0] in ['--project-directory', '--project-name', '--env-file', '-f']: args = args[2:]
 command = args[0]
+if command == 'config':
+    if scenario == 'invalid-compose':
+        print('invalid DATABASE_URL: postgres://fixture:private@db/momo', file=sys.stderr)
+        sys.exit(1)
+    print((root / 'compose-model.json').read_text())
+    sys.exit(0)
 if command == 'pull': sys.exit(1 if scenario == 'pull-failure' else 0)
 if command == 'stop':
     if scenario == 'stop-failure': sys.exit(1)
@@ -47,6 +54,10 @@ if command in ['up', 'start']:
     if args[-1] == 'momo-backend': state.write_text('running')
     sys.exit(0)
 if command == 'run' and 'momo-pg-client' in args:
+    if os.environ['MOMO_DATABASE_MODE'] == 'ugreen':
+        assert context[context.index('--env-file') + 1] == '/dev/null'
+        model = json.loads((root / 'compose-model.json').read_text())
+        assert os.environ['DATABASE_URL'] == model['services']['momo-backend']['environment']['DATABASE_URL']
     operation=args[-1]
     if operation=='probe':
         if scenario=='identity-failure': sys.exit(1)
@@ -96,7 +107,8 @@ if command == 'exec':
         if scenario == 'final-backup-failure' and n == 2: sys.exit(1)
         if scenario == 'backend-reactivated' and n == 2: state.write_text('running')
         if scenario == 'configuration-drift':
-            context = root / 'chosen deployment' / '.env'
+            name = 'docker-compose.yaml' if os.environ.get('MOMO_DATABASE_MODE') == 'ugreen' else '.env'
+            context = root / 'chosen deployment' / name
             context.write_text(context.read_text()+'# changed during operation\n')
         print('valid-mock-dump'); sys.exit(0)
     if '--list' in text:

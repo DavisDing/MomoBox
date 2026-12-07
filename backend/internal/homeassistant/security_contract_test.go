@@ -320,6 +320,58 @@ func TestTypedCommandValidationAndEntityCapabilityGuards(t *testing.T) {
 	if !commandAllowedForEntity(entity, CommandRunScript, CommandParameters{}) { t.Fatal("script execution rejected for script entity") }
 }
 
+func TestNewManualCommandsRequireAnExplicitGrantAndAnExactFanMode(t *testing.T) {
+	ctx := context.Background()
+	integration := contractIntegration("family-a", "integration-a")
+	entity := contractEntity("family-a", integration.ID, "climate.room")
+	entity.Domain = "climate"
+	entity.Capabilities = []string{"set_fan_mode"}
+	entity.FanModes = []string{"Low Noise"}
+	permission := contractPermission("family-a", integration.ID, entity.EntityID, RoleMember, CommandTurnOn)
+	service, _, _, permissions, audit, _, client := contractService(integration, entity, permission)
+	actor := Actor{UserID: "member", FamilyID: "family-a", Role: RoleMember}
+	mode := "Low Noise"
+	params := CommandParameters{FanMode: &mode}
+	request := CommandRequest{Command: CommandSetFanMode, Parameters: params, RequestID: contractRequestID}
+	if _, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request); businessCode(t, err) != CodeForbidden {
+		t.Fatalf("existing power grant opened fan control: %v", err)
+	}
+	permission.AllowedCommands = append(permission.AllowedCommands, CommandSetFanMode)
+	permissions.items[permissionKey(actor.FamilyID, integration.ID, entity.EntityID, actor.Role)] = permission
+	wrongMode := "low noise"
+	request.Parameters.FanMode = &wrongMode
+	if _, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request); businessCode(t, err) != CodeUnsupportedCommand {
+		t.Fatalf("unlisted fan mode was not rejected: %v", err)
+	}
+	if client.executeCalls != 0 {
+		t.Fatalf("rejected request reached HA %d times", client.executeCalls)
+	}
+	request.Parameters = params
+	if _, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request); err != nil {
+		t.Fatal(err)
+	}
+	if client.executeCalls != 1 || audit.logs[len(audit.logs)-1].SafeParametersSummary["fan_mode"] != mode {
+		t.Fatalf("missing HA call or audit: calls=%d, audit=%v", client.executeCalls, audit.logs)
+	}
+}
+
+func TestMuteRequiresExplicitBooleanAndPreservesFalseInSync(t *testing.T) {
+	parameters, err := decodeSyncCommandParameters(map[string]any{"is_volume_muted": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCommandParameters(CommandVolumeMute, parameters); err != nil || safeParameters(parameters)["is_volume_muted"] != false {
+		t.Fatalf("valid unmute parameter lost: %+v, %v", parameters, err)
+	}
+	for _, extra := range []CommandParameters{{}, {Muted: parameters.Muted, Brightness: intPtr(1)}} {
+		if err := ValidateCommandParameters(CommandVolumeMute, extra); businessCode(t, err) != CodeInvalidParameters {
+			t.Fatalf("invalid mute parameter accepted: %+v", extra)
+		}
+	}
+	if err := ValidateCommandParameters(CommandVolumeUp, parameters); businessCode(t, err) != CodeInvalidParameters {
+		t.Fatalf("volume step accepted an extra parameter: %v", err)
+	}
+}
 func intPtr(value int) *int { return &value }
 func floatPtr(value float64) *float64 { return &value }
 

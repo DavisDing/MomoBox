@@ -125,7 +125,7 @@ class ConsumableLinkageLog {
   final String deviceName;
   final String eventSummary;
   final String consumableName;
-  final int quantity;
+  final int? quantity;
   final String unit;
   final ConsumableActionStatus status;
   final DateTime timestamp;

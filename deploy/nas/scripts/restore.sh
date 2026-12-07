@@ -24,7 +24,7 @@ Without shared options, restore the default managed database configured in:
 
 Options:
   -y, --yes   Skip the interactive confirmation (for deliberate automation)
-  --proof-output FILE  New local proof file, required for managed/external mode
+  --proof-output FILE  New local proof file, required in explicit modes
   -h, --help  Show this help and exit
 
 Safety behavior:
@@ -34,7 +34,7 @@ Safety behavior:
   * The backend stays stopped on success, failure, or interruption. A restored
     database is NOT automatically safe for existing App sync cursors/sessions.
   * Original mode cleans represented objects and terminates target sessions.
-  * Managed/external mode requires an empty, precreated candidate database whose
+  * Explicit modes require an empty, precreated candidate database whose
     name differs from the source. It never cleans objects or terminates sessions.
   * Candidate proof records archive and ledger checks, not full DR approval.
 USAGE

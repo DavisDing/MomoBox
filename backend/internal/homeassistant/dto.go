@@ -62,6 +62,7 @@ type EntityDTO struct {
 	AreaName       string
 	Capabilities   []string
 	HVACModes      []string
+	FanModes       []string
 	TemperatureMin *float64
 	TemperatureMax *float64
 	CurrentState   *string
@@ -124,7 +125,7 @@ func entityDTO(e HAEntity) EntityDTO {
 	}
 	return EntityDTO{ID: e.ID, IntegrationID: e.IntegrationID, DeviceID: e.DeviceID,
 		EntityID: e.EntityID, Domain: e.Domain, Name: e.Name, AreaName: e.AreaName,
-		Capabilities: append([]string(nil), e.Capabilities...), HVACModes: append([]string(nil), e.HVACModes...), TemperatureMin: cloneFloat(e.TemperatureMin), TemperatureMax: cloneFloat(e.TemperatureMax), CurrentState: state,
+		Capabilities: append([]string(nil), e.Capabilities...), HVACModes: append([]string(nil), e.HVACModes...), FanModes: append([]string(nil), e.FanModes...), TemperatureMin: cloneFloat(e.TemperatureMin), TemperatureMax: cloneFloat(e.TemperatureMax), CurrentState: state,
 		IsVisible: e.IsVisible, IsControllable: e.IsControllable,
 		LastStateAt: cloneTime(e.LastStateAt)}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +50,27 @@ func TestHAEventPersistencePostgres(t *testing.T) {
 		DatabaseURL: "isolated-test-database", Directory: "../../../migrations",
 		Open: func(string) (platform.DB, error) { return platform.SQLDB{DB: stdlib.OpenDB(*scoped)}, nil },
 	}
-	if err := runner.Run(ctx); err != nil {
+	previousRunner := runner
+	previousRunner.Directory = t.TempDir()
+	migrations, err := os.ReadDir(runner.Directory)
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, entry := range migrations {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".sql") || name >= "0012_" {
+			continue
+		}
+		contents, err := os.ReadFile(filepath.Join(runner.Directory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(previousRunner.Directory, name), contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := previousRunner.Run(ctx); err != nil {
+		t.Fatalf("migrate to 0011: %v", err)
 	}
 	db := stdlib.OpenDB(*scoped)
 	defer db.Close()
@@ -73,8 +93,11 @@ INSERT INTO ha_integrations (id, family_id, name, base_url, access_token_ciphert
      'HA', 'http://ha.test:8123', 'fixture', '10000000-0000-4000-8000-000000000001');
 INSERT INTO ha_entities (family_id, integration_id, entity_id, domain, name) VALUES
     ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'sensor.washer', 'sensor', 'Washer'),
+    ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'select.washer_mode', 'select', 'Washer program'),
     ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'binary_sensor.door', 'binary_sensor', 'Door'),
-    ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'binary_sensor.other', 'binary_sensor', 'Other');
+    ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'binary_sensor.other', 'binary_sensor', 'Other'),
+    ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'climate.room', 'climate', 'AC'),
+    ('20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', 'media_player.tv', 'media_player', 'TV');
 INSERT INTO products (id, family_id, name) VALUES
     ('40000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'Laundry capsules');
 INSERT INTO product_batches (family_id, product_id, quantity, initial_quantity) VALUES
@@ -82,6 +105,55 @@ INSERT INTO product_batches (family_id, product_id, quantity, initial_quantity) 
 `); err != nil {
 		t.Fatal(err)
 	}
+	audit := NewAuditRepository(db)
+	const originalRequestID = "50000000-0000-4000-8000-000000000000"
+	if err := audit.Append(ctx, homeassistant.CommandAuditLog{
+		FamilyID: familyID, IntegrationID: integrationID, EntityID: "climate.room",
+		RequestedBy: userID, RequestID: originalRequestID, Command: homeassistant.CommandTurnOn,
+		SafeParametersSummary: map[string]any{}, Result: homeassistant.AuditSucceeded,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed audit row at 0011: %v", err)
+	}
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("upgrade from 0011: %v", err)
+	}
+	if err := platform.CheckMigrationSchema(ctx, runner.Directory, func(ctx context.Context) ([]platform.MigrationRecord, error) {
+		return platform.ReadMigrationSchema(ctx, db)
+	}); err != nil {
+		t.Fatalf("check upgraded migration ledger: %v", err)
+	}
+	var command, result string
+	if err := db.QueryRowContext(ctx, `SELECT command, result FROM ha_command_logs WHERE request_id = $1`, originalRequestID).Scan(&command, &result); err != nil || command != "turn_on" || result != "succeeded" {
+		t.Fatalf("audit row after upgrade: command=%s result=%s err=%v", command, result, err)
+	}
+	t.Run("manual climate and volume commands persist audit records", func(t *testing.T) {
+		for _, item := range []struct {
+			id, entity string
+			command    homeassistant.Command
+			parameters map[string]any
+		}{
+			{"50000000-0000-4000-8000-000000000001", "climate.room", homeassistant.CommandSetFanMode, map[string]any{"fan_mode": "Low Noise"}},
+			{"50000000-0000-4000-8000-000000000002", "media_player.tv", homeassistant.CommandVolumeUp, map[string]any{}},
+			{"50000000-0000-4000-8000-000000000003", "media_player.tv", homeassistant.CommandVolumeDown, map[string]any{}},
+			{"50000000-0000-4000-8000-000000000004", "media_player.tv", homeassistant.CommandVolumeMute, map[string]any{"is_volume_muted": false}},
+		} {
+			if err := audit.Append(ctx, homeassistant.CommandAuditLog{
+				FamilyID: familyID, IntegrationID: integrationID, EntityID: item.entity,
+				RequestedBy: userID, RequestID: item.id, Command: item.command,
+				SafeParametersSummary: item.parameters, Result: homeassistant.AuditSucceeded,
+				CreatedAt: time.Now().UTC(),
+			}); err != nil {
+				t.Fatalf("audit %s: %v", item.command, err)
+			}
+		}
+		var muted bool
+		if err := db.QueryRowContext(ctx, `
+SELECT (safe_parameters_summary->>'is_volume_muted')::bool
+FROM ha_command_logs WHERE command = 'volume_mute'`).Scan(&muted); err != nil || muted {
+			t.Fatalf("unmute receipt = %v, %v", muted, err)
+		}
+	})
 	automation := NewAutomationRepository(db)
 	group, err := automation.SaveConsumableGroup(ctx, homeassistant.ConsumableGroup{
 		FamilyID: familyID, CreatedByUserID: userID, Name: "Capsules", CreatedAt: time.Now(),
@@ -223,5 +295,74 @@ WHERE family_id=$1`, familyID); err != nil {
 	}
 	if err := db.QueryRowContext(ctx, "SELECT quantity FROM product_batches").Scan(&quantity); err != nil || quantity != 3 {
 		t.Fatalf("automatic inventory modification: quantity=%d %v", quantity, err)
+	}
+
+	quick, err := automation.SaveConsumableRecipe(ctx, homeassistant.ConsumableRecipe{
+		FamilyID: familyID, CreatedByUserID: userID, Name: "Quick wash",
+		Groups: []homeassistant.ConsumableRecipeGroup{{GroupID: group.ID, Quantity: 2, Unit: homeassistant.UnitCycle}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule.StartState, rule.CompleteState = "工作中", "洗涤完成"
+	rule.ProgramEntityID = "select.missing"
+	rule.ProgramRecipes = map[string]string{"快速洗": quick.ID}
+	if _, err := automation.SaveLinkageRule(ctx, rule); err == nil {
+		t.Fatal("missing program entity accepted")
+	}
+	rule.ProgramEntityID = "select.washer_mode"
+	rule, err = automation.SaveLinkageRule(ctx, rule)
+	if err != nil || rule.ProgramRecipes["快速洗"] != quick.ID {
+		t.Fatalf("save program mapping: %#v %v", rule, err)
+	}
+	targets, err = events.ListEventTargets(ctx, nil)
+	if err != nil || len(targets) != 1 || targets[0].ProgramEntityID != rule.ProgramEntityID ||
+		targets[0].StartState != "工作中" || targets[0].CompleteState != "洗涤完成" {
+		t.Fatalf("wrong program event target: %#v %v", targets, err)
+	}
+	for _, c := range []struct {
+		id, program, wantProgram, wantRecipe string
+	}{
+		{"cycle-quick", "快速洗", "快速洗", quick.ID},
+		{"cycle-unmapped", "羊毛洗", "", recipe.ID},
+		{"cycle-no-program", "", "", recipe.ID},
+	} {
+		event.ApplianceRunID, event.Program, event.State = c.id, c.program, "running"
+		event.ObservedStartAt = time.Now().UTC().Add(time.Second)
+		event.OccurredAt = event.ObservedStartAt
+		if _, err := automation.ProcessEvent(ctx, familyID, event, event.OccurredAt); err != nil {
+			t.Fatal(err)
+		}
+		event.Program, event.State = "later-selected-program", "completed"
+		event.OccurredAt = event.OccurredAt.Add(time.Hour)
+		for i := 0; i < 2; i++ {
+			outcome, err := automation.ProcessEvent(ctx, familyID, event, event.OccurredAt)
+			if err != nil || outcome.Suggestion == nil || outcome.Suggestion.RecipeID != c.wantRecipe ||
+				outcome.Suggestion.Program != c.wantProgram || outcome.Duplicate != (i > 0) {
+				t.Fatalf("cycle %s: %#v %v", c.id, outcome, err)
+			}
+		}
+	}
+	list, err := automation.ListLinkageSuggestions(ctx, familyID, homeassistant.SuggestionPending)
+	if err != nil || len(list) != 4 {
+		t.Fatalf("list pending suggestions: %#v %v", list, err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT quantity FROM product_batches").Scan(&quantity); err != nil || quantity != 3 {
+		t.Fatalf("inventory changed before program confirmation: quantity=%d %v", quantity, err)
+	}
+	for _, suggestion := range list {
+		if suggestion.ApplianceRunID != "cycle-quick" {
+			continue
+		}
+		for i := 0; i < 2; i++ {
+			value, err := automation.ResolveLinkageSuggestion(ctx, familyID, suggestion.ID,
+				homeassistant.DecisionConfirm, userID, time.Now().UTC())
+			if err != nil || value.Status != homeassistant.SuggestionDeducted || value.Program != "快速洗" {
+				t.Fatalf("confirm selected recipe: %#v %v", value, err)
+			}
+		}
+	}
+	if err := db.QueryRowContext(ctx, "SELECT quantity FROM product_batches").Scan(&quantity); err != nil || quantity != 1 {
+		t.Fatalf("program recipe did not deduct two units exactly once: quantity=%d %v", quantity, err)
 	}
 }

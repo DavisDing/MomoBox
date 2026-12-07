@@ -394,6 +394,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         logs: _mapLinkageLogs(
           _linkageSuggestions,
           rules: rules,
+          recipes: recipes,
           entities: entities ?? state.entities,
         ),
         linkageError: null,
@@ -412,31 +413,31 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   List<ConsumableLinkageLog> _mapLinkageLogs(
     List<NasHaLinkageSuggestion> suggestions, {
     List<NasHaLinkageRule>? rules,
+    List<NasHaConsumableRecipe>? recipes,
     List<NasHaEntity>? entities,
   }) {
     final resolvedRules = rules ?? state.linkageRules;
+    final recipesById = {
+      for (final recipe in recipes ?? state.consumableRecipes) recipe.id: recipe.name,
+    };
     final resolvedEntities = entities ?? state.entities;
     return List<ConsumableLinkageLog>.unmodifiable(suggestions.map((suggestion) {
       final rule = resolvedRules.where((item) => item.id == suggestion.ruleId).firstOrNull;
       final entity = resolvedEntities.where((item) =>
           item.integrationId == (rule?.integrationId ?? '') &&
           item.entityId == (rule?.entityId ?? '')).firstOrNull;
-      final firstPurchase = suggestion.purchaseSuggestions.firstOrNull;
       final name = suggestion.consumableName ??
-          (suggestion.purchaseSuggestions.isEmpty
-              ? (suggestion.recipeId.isEmpty ? '未命名耗材' : suggestion.recipeId)
-              : suggestion.purchaseSuggestions.map((item) => item.productName).join('、'));
-      final quantity = suggestion.quantity ?? firstPurchase?.quantity ?? 1;
-      final unit = suggestion.unit == null
-          ? (firstPurchase?.unit.name ?? '件')
-          : suggestion.unit!.name;
+          recipesById[suggestion.recipeId] ??
+          '耗材配方';
+      final program = suggestion.program;
       return ConsumableLinkageLog(
         id: suggestion.id,
         deviceName: suggestion.deviceName ?? entity?.name ?? 'Home Assistant 设备',
-        eventSummary: suggestion.eventSummary ?? '运行 ${suggestion.applianceRunId} 已完成',
+        eventSummary: suggestion.eventSummary ??
+            (program == null ? '运行 ${suggestion.applianceRunId} 已完成' : '$program 已完成'),
         consumableName: name,
-        quantity: quantity,
-        unit: _unitLabel(unit),
+        quantity: suggestion.quantity,
+        unit: suggestion.unit == null ? '' : _unitLabel(suggestion.unit!.name),
         status: _mapSuggestionStatus(suggestion.status),
         timestamp: suggestion.createdAt,
         purchaseSuggestions: suggestion.purchaseSuggestions
@@ -702,6 +703,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         state.staleEntityIds.contains(id) || _isStale(remoteState.fetchedAt)) {
       return '设备状态已过期，请进入家居页刷新后再试。';
     }
+    if (command == NasHaCommand.volumeMute &&
+        remoteState.attributes['is_volume_muted'] is! bool) {
+      return '设备尚未报告静音状态。';
+    }
     if ((remoteState.state == 'unknown' && !_isRoutine(command)) ||
         remoteState.state == 'unavailable') {
       return '设备当前离线或状态未知，未发送控制请求。';
@@ -730,6 +735,15 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       case NasHaCommand.setHvacMode:
         return entity.domain == 'climate' && has(['hvac_mode', 'hvac_modes']) &&
             entity.hvacModes.isNotEmpty;
+      case NasHaCommand.setFanMode:
+        return entity.domain == 'climate' &&
+            caps.contains('set_fan_mode') &&
+            entity.fanModes.isNotEmpty;
+      case NasHaCommand.volumeUp:
+      case NasHaCommand.volumeDown:
+      case NasHaCommand.volumeMute:
+        return entity.domain == 'media_player' &&
+            caps.contains(nasHaCommandValue(command));
       case NasHaCommand.play:
       case NasHaCommand.pause:
         return entity.domain == 'media_player' &&
@@ -994,10 +1008,38 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     );
   }
 
+  List<String> climateFanModes(String id) =>
+      _entityFor(id)?.fanModes.toSet().toList(growable: false) ?? const [];
+
   Future<void> setClimateWindSpeed(String id, String speed) async {
-    // The NAS typed-command contract intentionally has no fan-speed command.
-    // Do not mutate the UI optimistically or send raw service_data.
-    _commandFailure('当前 NAS 安全命令协议未开放风速控制，未发送请求。');
+    if (!climateFanModes(id).contains(speed)) {
+      _commandFailure('该空调不支持所选风速。');
+      return;
+    }
+    await _sendCommandForDevice(
+      id,
+      NasHaCommand.setFanMode,
+      parameters: NasHaFanModeParameters(speed),
+    );
+  }
+
+  Future<void> stepMediaVolume(String id, {required bool increase}) =>
+      _sendCommandForDevice(
+        id,
+        increase ? NasHaCommand.volumeUp : NasHaCommand.volumeDown,
+      );
+
+  Future<void> toggleMediaMute(String id) async {
+    final muted = state.entityStates[id]?.attributes['is_volume_muted'];
+    if (muted is! bool) {
+      _commandFailure('设备尚未报告静音状态。');
+      return;
+    }
+    await _sendCommandForDevice(
+      id,
+      NasHaCommand.volumeMute,
+      parameters: NasHaVolumeMuteParameters(!muted),
+    );
   }
 
   Future<void> updateClimateTemperature(String id, double delta) async {

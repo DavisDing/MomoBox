@@ -123,6 +123,7 @@ class NasHaEntity {
     this.areaName,
     this.capabilities = const <String>[],
     this.hvacModes = const <String>[],
+    this.fanModes = const <String>[],
     this.temperatureMin,
     this.temperatureMax,
     this.currentState,
@@ -137,6 +138,7 @@ class NasHaEntity {
   final String? areaName;
   final List<String> capabilities;
   final List<String> hvacModes;
+  final List<String> fanModes;
   final double? temperatureMin;
   final double? temperatureMax;
   final String? currentState;
@@ -155,6 +157,7 @@ class NasHaEntity {
       areaName: _nullableString(json['area_name']),
       capabilities: _stringList(json['capabilities']),
       hvacModes: _stringList(json['hvac_modes']),
+      fanModes: _stringList(json['fan_modes']),
       temperatureMin: _nullableNum(json['temperature_min']),
       temperatureMax: _nullableNum(json['temperature_max']),
       currentState: _nullableString(json['current_state']),
@@ -201,6 +204,10 @@ enum NasHaCommand {
   setBrightness,
   setTemperature,
   setHvacMode,
+  setFanMode,
+  volumeUp,
+  volumeDown,
+  volumeMute,
   play,
   pause,
   activateScene,
@@ -244,6 +251,24 @@ class NasHaHvacModeParameters extends NasHaCommandParameters {
   Map<String, dynamic> toJson() => {'hvac_mode': hvacMode};
 }
 
+class NasHaFanModeParameters extends NasHaCommandParameters {
+  const NasHaFanModeParameters(this.fanMode);
+
+  final String fanMode;
+
+  @override
+  Map<String, dynamic> toJson() => {'fan_mode': fanMode};
+}
+
+class NasHaVolumeMuteParameters extends NasHaCommandParameters {
+  const NasHaVolumeMuteParameters(this.muted);
+
+  final bool muted;
+
+  @override
+  Map<String, dynamic> toJson() => {'is_volume_muted': muted};
+}
+
 int _checkedBrightness(int value) {
   if (value < 0 || value > 100) {
     throw ArgumentError.value(value, 'brightness', 'must be between 0 and 100');
@@ -280,6 +305,14 @@ String nasHaCommandValue(NasHaCommand command) {
       return 'set_temperature';
     case NasHaCommand.setHvacMode:
       return 'set_hvac_mode';
+    case NasHaCommand.setFanMode:
+      return 'set_fan_mode';
+    case NasHaCommand.volumeUp:
+      return 'volume_up';
+    case NasHaCommand.volumeDown:
+      return 'volume_down';
+    case NasHaCommand.volumeMute:
+      return 'volume_mute';
     case NasHaCommand.play:
       return 'play';
     case NasHaCommand.pause:
@@ -680,6 +713,9 @@ class NasHaLinkageRule {
     required this.recipeId,
     required this.enabled,
     required this.requiresConfirmation,
+    this.programEntityId,
+    this.programAttribute,
+    this.programRecipes = const {},
     this.createdAt,
     this.updatedAt,
   });
@@ -695,6 +731,9 @@ class NasHaLinkageRule {
   final String recipeId;
   final bool enabled;
   final bool requiresConfirmation;
+  final String? programEntityId;
+  final String? programAttribute;
+  final Map<String, String> programRecipes;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -712,6 +751,11 @@ class NasHaLinkageRule {
       recipeId: _requiredString(json, 'recipe_id'),
       enabled: _requiredBool(json, 'enabled'),
       requiresConfirmation: _requiredBool(json, 'requires_confirmation'),
+      programEntityId: _nullableString(json['program_entity_id']),
+      programAttribute: _nullableString(json['program_attribute']),
+      programRecipes: Map<String, String>.from(
+        _asObject(json['program_recipes'] ?? const {}, 'program recipes'),
+      ),
       createdAt: _optionalDateTime(json, 'created_at'),
       updatedAt: _optionalDateTime(json, 'updated_at'),
     );
@@ -726,6 +770,9 @@ class NasHaLinkageRule {
         'start_state': startState,
         'complete_state': completeState,
         'recipe_id': recipeId,
+        if (programEntityId != null) 'program_entity_id': programEntityId,
+        if (programAttribute != null) 'program_attribute': programAttribute,
+        if (programRecipes.isNotEmpty) 'program_recipes': programRecipes,
         'enabled': enabled,
         // The first release deliberately never permits automatic deduction.
         'requires_confirmation': true,
@@ -795,6 +842,7 @@ class NasHaLinkageSuggestion {
     this.ruleName,
     this.deviceName,
     this.eventSummary,
+    this.program,
     this.consumableName,
     this.quantity,
     this.unit,
@@ -814,6 +862,7 @@ class NasHaLinkageSuggestion {
   final String? ruleName;
   final String? deviceName;
   final String? eventSummary;
+  final String? program;
   final String? consumableName;
   final int? quantity;
   final NasHaConsumableUnit? unit;
@@ -844,6 +893,7 @@ class NasHaLinkageSuggestion {
       ruleName: _nullableString(json['rule_name']),
       deviceName: _nullableString(json['device_name']),
       eventSummary: _nullableString(json['event_summary']),
+      program: _nullableString(json['program']),
       consumableName: _nullableString(json['consumable_name']),
       quantity: quantity,
       unit: rawUnit == null ? null : _parseConsumableUnit(rawUnit),

@@ -15,6 +15,17 @@ import 'package:momo_box/presentation/screens/settings_screen.dart';
 import 'package:momo_box/presentation/screens/assistant_screen.dart';
 
 void main() {
+  testWidgets('关于页可打开第三方许可', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: AboutSettingsScreen()));
+    final entry = find.text('第三方许可');
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(find.text(MomoAppInfo.versionDisplay), findsOneWidget);
+  });
+
+
   testWidgets('数据与隐私直接打开存储管理并一级返回', (tester) async {
     final storage = _ControlledStorage();
     await tester.pumpWidget(

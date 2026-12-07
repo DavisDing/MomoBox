@@ -32,19 +32,24 @@ WITH doors AS (
          AS door(integration_id uuid, entity_id text)
 )
 SELECT i.family_id::text, i.id::text, e.entity_id, e.domain, e.name, f.time_zone,
-       COALESCE(linkage.rule_id, ''), d.entity_id IS NOT NULL, obs.entity_id IS NOT NULL
+       COALESCE(linkage.rule_id, ''), COALESCE(linkage.start_state, ''), COALESCE(linkage.complete_state, ''),
+       COALESCE(linkage.program_entity_id, ''), COALESCE(linkage.program_attribute, ''),
+       d.entity_id IS NOT NULL, obs.entity_id IS NOT NULL
 FROM ha_entities e
 JOIN ha_integrations i ON i.id = e.integration_id AND i.family_id = e.family_id
 JOIN families f ON f.id = i.family_id AND f.deleted_at IS NULL
 LEFT JOIN doors d ON d.integration_id = i.id AND d.entity_id = e.entity_id AND e.domain = 'binary_sensor'
 LEFT JOIN ha_observation_rules obs ON obs.family_id=e.family_id AND obs.entity_id=e.id
 LEFT JOIN LATERAL (
-    SELECT min(r.id::text) AS rule_id
+    SELECT min(r.id::text) AS rule_id, min(r.start_state) AS start_state,
+           min(r.complete_state) AS complete_state, min(program.entity_id) AS program_entity_id,
+           min(r.program_attribute) AS program_attribute
     FROM ha_linkage_rules r
     JOIN ha_consumable_recipes recipe ON recipe.id = r.recipe_id AND recipe.family_id = r.family_id
+    LEFT JOIN ha_entities program ON program.id = r.program_entity_id AND program.family_id = r.family_id
+         AND program.integration_id = r.integration_id AND program.deleted_at IS NULL
     WHERE r.family_id = e.family_id AND r.integration_id = e.integration_id AND r.entity_id = e.id
       AND r.appliance_domain = e.domain AND r.enabled AND r.deleted_at IS NULL AND recipe.deleted_at IS NULL
-      AND r.start_state = 'running' AND r.complete_state = 'completed'
     HAVING count(*) = 1
 ) linkage ON true
 WHERE i.enabled AND i.deleted_at IS NULL AND e.deleted_at IS NULL
@@ -58,7 +63,8 @@ ORDER BY i.id, e.entity_id`, string(config))
 	for rows.Next() {
 		var target homeassistant.EventTarget
 		if err := rows.Scan(&target.FamilyID, &target.IntegrationID, &target.EntityID, &target.Domain,
-			&target.Name, &target.TimeZone, &target.LinkageRuleID, &target.Door, &target.Observed); err != nil {
+			&target.Name, &target.TimeZone, &target.LinkageRuleID, &target.StartState, &target.CompleteState,
+			&target.ProgramEntityID, &target.ProgramAttribute, &target.Door, &target.Observed); err != nil {
 			return nil, fmt.Errorf("read HA event target: %w", err)
 		}
 		targets = append(targets, target)

@@ -25,13 +25,27 @@ func toHAState(state stateResponse, fetchedAt time.Time) homeassistant.HAState {
 		State:      state.State,
 		Attributes: attributes,
 		FetchedAt:  fetchedAt,
+		LastChanged: state.LastChanged,
+		LastUpdated: state.LastUpdated,
 	}
 }
+
+const (
+	climateFanMode  = 8
+	mediaVolumeSet  = 4
+	mediaVolumeMute = 8
+	mediaVolumeStep = 1024
+)
 
 func deriveCapabilities(domain string, attributes map[string]any) []string {
 	capabilities := make([]string, 0, 6)
 	appendCapability := func(values ...string) {
 		capabilities = append(capabilities, values...)
+	}
+	features := 0
+	if value := attributeFloat(attributes, "supported_features"); value != nil &&
+		*value >= 0 && *value <= 1<<31-1 && float64(int(*value)) == *value {
+		features = int(*value)
 	}
 	switch domain {
 	case "light":
@@ -49,8 +63,17 @@ func deriveCapabilities(domain string, attributes map[string]any) []string {
 		if len(attributeStrings(attributes, "hvac_modes")) > 0 {
 			appendCapability("hvac_mode")
 		}
+		if features&climateFanMode != 0 && len(attributeStrings(attributes, "fan_modes")) > 0 {
+			appendCapability("set_fan_mode")
+		}
 	case "media_player":
 		appendCapability("turn_on", "turn_off", "play", "pause")
+		if features&(mediaVolumeSet|mediaVolumeStep) != 0 {
+			appendCapability("volume_up", "volume_down")
+		}
+		if features&mediaVolumeMute != 0 {
+			appendCapability("volume_mute")
+		}
 	case "scene":
 		appendCapability("activate_scene")
 	case "script":

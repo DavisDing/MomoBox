@@ -10,6 +10,7 @@ import '../widgets/momo_components.dart';
 import '../widgets/momo_floating_dock.dart';
 import '../controllers/smart_home_controller.dart';
 import '../controllers/nas_account_controller.dart';
+import 'ha_linkage_settings_screen.dart';
 import 'nas_settings_screen.dart';
 
 class HomeAssistantSettingsScreen extends ConsumerStatefulWidget {
@@ -279,6 +280,17 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
             if (homeState.message != null || homeState.commandError != null) const SizedBox(height: 12),
             _buildConnectionForm(homeState),
             const SizedBox(height: 12),
+            if (_canManageIntegration && homeState.integrations.isNotEmpty)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.local_laundry_service_outlined),
+                  title: const Text('设备耗材联动'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const HaLinkageSettingsScreen(),
+                  )),
+                ),
+              ),
             _buildEntitiesCard(homeState),
             const SizedBox(height: 12),
             _buildSecurityCard(),
@@ -602,6 +614,15 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   Widget _buildEntityTile(SmartHomeState state, NasHaEntity entity) {
     final permission = _permissionFor(state, entity);
     final commands = ref.read(smartHomeControllerProvider.notifier).grantableCommands(entity);
+    const individualCommands = {
+      'set_fan_mode': '设置空调风速',
+      'volume_down': '降低音量',
+      'volume_up': '提高音量',
+      'volume_mute': '静音与取消静音',
+    };
+    final defaultCommands = commands
+        .where((command) => !individualCommands.containsKey(command))
+        .toList(growable: false);
     final remoteState = _stateFor(state, entity);
     final key = '${entity.integrationId}::${entity.entityId}';
     final stale = state.staleEntityIds.contains(key);
@@ -670,8 +691,8 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                 subtitle: Text(
                   permission.allowedCommands.isNotEmpty
                       ? '允许命令：${permission.allowedCommands.join('、')}'
-                      : commands.isEmpty ? '关闭此实体的控制授权'
-                      : '开启后允许：${commands.join('、')}',
+                      : defaultCommands.isEmpty ? '请勾选要授权的命令'
+                      : '开启后允许：${defaultCommands.join('、')}',
                   style: const TextStyle(fontSize: MomoTextSize.caption),
                 ),
                 value: permission.canControl,
@@ -680,8 +701,30 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                         (!permission.canControl && commands.isEmpty)
                     ? null
                     : (value) => _updatePermission(permission, canControl: value,
-                        allowedCommands: permission.allowedCommands.isNotEmpty ? permission.allowedCommands : commands),
+                        allowedCommands: permission.allowedCommands.isNotEmpty ? permission.allowedCommands : defaultCommands),
               ),
+            if (permission.canControl)
+              for (final command in individualCommands.entries)
+                if (commands.contains(command.key))
+                  CheckboxListTile(
+                    key: ValueKey('ha-command-${permission.role}-$key-${command.key}'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(command.value),
+                    value: permission.allowedCommands.contains(command.key),
+                    onChanged: state.isLoading || state.isCommandLoading ||
+                            !_canManageIntegration || !permission.canView
+                        ? null
+                        : (allowed) {
+                            final next = permission.allowedCommands.toSet();
+                            if (allowed == true) {
+                              next.add(command.key);
+                            } else {
+                              next.remove(command.key);
+                            }
+                            _updatePermission(permission, canControl: true,
+                                allowedCommands: next.toList());
+                          },
+                  ),
           ],
         ],
       ),

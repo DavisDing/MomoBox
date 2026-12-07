@@ -124,6 +124,62 @@ func TestExecuteSupportsOnlyFixedTypedCommandMappings(t *testing.T) {
 	}
 }
 
+func TestFanAndVolumeUseFixedTypedActions(t *testing.T) {
+	fanMode := "Low Noise"
+	unmuted := false
+	tests := []struct {
+		command    homeassistant.Command
+		entity     string
+		domain     string
+		parameters homeassistant.CommandParameters
+		payload    string
+	}{
+		{homeassistant.CommandSetFanMode, "climate.room", "climate",
+			homeassistant.CommandParameters{FanMode: &fanMode},
+			`{"entity_id":"climate.room","fan_mode":"Low Noise"}`},
+		{homeassistant.CommandVolumeUp, "media_player.tv", "media_player",
+			homeassistant.CommandParameters{}, `{"entity_id":"media_player.tv"}`},
+		{homeassistant.CommandVolumeDown, "media_player.tv", "media_player",
+			homeassistant.CommandParameters{}, `{"entity_id":"media_player.tv"}`},
+		{homeassistant.CommandVolumeMute, "media_player.tv", "media_player",
+			homeassistant.CommandParameters{Muted: &unmuted},
+			`{"entity_id":"media_player.tv","is_volume_muted":false}`},
+	}
+	for _, test := range tests {
+		t.Run(string(test.command), func(t *testing.T) {
+			invocation := homeassistant.CommandInvocation{
+				EntityID: test.entity, Domain: test.domain, Command: test.command,
+				Parameters: test.parameters,
+			}
+			domain, service, payload, err := typedServiceCall(invocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(payload)
+			if err != nil || domain != test.domain || service != string(test.command) || string(body) != test.payload {
+				t.Fatalf("wrong typed HA call: %s/%s %s (%v)", domain, service, body, err)
+			}
+			invocation.EntityID = "light.room"
+			invocation.Domain = "light"
+			if _, _, _, err := typedServiceCall(invocation); err == nil {
+				t.Fatal("typed action accepted for the wrong entity domain")
+			}
+		})
+	}
+}
+
+func TestDeriveMediaVolumeCapabilitiesFromFeatures(t *testing.T) {
+	for _, features := range []float64{0, 4, 8, 1024, 1032} {
+		caps := deriveCapabilities("media_player", map[string]any{"supported_features": features})
+		steps := int(features)&(4|1024) != 0
+		mute := int(features)&8 != 0
+		if contains(caps, "volume_up") != steps || contains(caps, "volume_down") != steps ||
+			contains(caps, "volume_mute") != mute {
+			t.Fatalf("features %v produced %v", features, caps)
+		}
+	}
+}
+
 func TestClientDoesNotFollowRedirectWithAuthorization(t *testing.T) {
 	t.Parallel()
 	var targetCalls atomic.Int32
@@ -158,7 +214,7 @@ func TestDiscoverBuildsSafeTypedEntities(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[
   {"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen","brightness":128,"device_id":"device-1","device_name":"Ceiling Light"}},
-  {"entity_id":"climate.room","state":"heat","attributes":{"friendly_name":"Room","min_temp":16,"max_temp":30,"hvac_modes":["off","heat"]}},
+  {"entity_id":"climate.room","state":"heat","attributes":{"friendly_name":"Room","min_temp":16,"max_temp":30,"hvac_modes":["off","heat"],"supported_features":8,"fan_modes":["auto","Low Noise"]}},
   {"entity_id":"bad entity","state":"unknown","attributes":{}}
 ]`))
 	}))
@@ -178,6 +234,10 @@ func TestDiscoverBuildsSafeTypedEntities(t *testing.T) {
 	}
 	if discovery.Entities[1].TemperatureMin == nil || *discovery.Entities[1].TemperatureMin != 16 {
 		t.Fatalf("climate minimum temperature not decoded")
+	}
+	climate := discovery.Entities[1]
+	if !contains(climate.Capabilities, "set_fan_mode") || len(climate.FanModes) != 2 || climate.FanModes[1] != "Low Noise" {
+		t.Fatalf("climate fan modes not preserved: %+v", climate)
 	}
 }
 

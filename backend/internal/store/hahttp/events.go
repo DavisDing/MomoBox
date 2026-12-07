@@ -14,9 +14,10 @@ import (
 )
 
 type triggerState struct {
-	EntityID    string    `json:"entity_id"`
-	State       string    `json:"state"`
-	LastChanged time.Time `json:"last_changed"`
+	EntityID    string         `json:"entity_id"`
+	State       string         `json:"state"`
+	LastChanged time.Time      `json:"last_changed"`
+	Attributes  map[string]any `json:"attributes"`
 }
 
 type eventMessage struct {
@@ -44,6 +45,7 @@ func (m eventMessage) transition() (homeassistant.StateTransition, bool) {
 	return homeassistant.StateTransition{
 		EntityID: trigger.EntityID, From: trigger.From.State, To: trigger.To.State,
 		ChangedFrom: trigger.From.LastChanged, ChangedAt: trigger.To.LastChanged,
+		ToAttributes: trigger.To.Attributes,
 	}, true
 }
 

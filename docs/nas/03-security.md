@@ -149,6 +149,10 @@ toggle
 set_brightness
 set_temperature
 set_hvac_mode
+set_fan_mode
+volume_up
+volume_down
+volume_mute
 play
 pause
 activate_scene
@@ -160,7 +164,12 @@ run_script
 - brightness：0-100；
 - temperature：根据实体能力和配置范围校验；
 - hvac_mode：只能使用发现到的支持值；
+- fan_mode：按原样匹配已发现的空调档位；
+- volume_up、volume_down：仅用于支持音量步进或音量设置的媒体播放器，无参数；
+- volume_mute：仅用于支持静音的媒体播放器，必须显式传入布尔值 is_volume_muted；
 - scene/script：只能使用家庭 owner/admin 显式加入白名单的资源。
+
+升级 NAS 后重新发现实体，在「Home Assistant 连接配置」展开实体并为对应角色单独勾选风速或音量命令。原有控制权限不会自动加入这些命令。
 
 每次控制写入 `ha_command_logs`：
 

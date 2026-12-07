@@ -18,7 +18,7 @@ momo_wait_for_postgres() {
 }
 
 momo_database_ready() {
-    if [ "$MOMO_DATABASE_MODE" != external ]; then
+    if [ "$MOMO_DATABASE_MODE" = legacy ] || [ "$MOMO_DATABASE_MODE" = managed ]; then
         # Allow first-time creation, but keep existing containers and mounts
         # when these scripts are run with an edited Compose file.
         compose up -d --no-recreate postgres >/dev/null || fail "cannot start the bundled postgres service"

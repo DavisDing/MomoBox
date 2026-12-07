@@ -183,18 +183,25 @@ func (r *AutomationRepository) ListLinkageRules(ctx context.Context, familyID st
 const ruleSelect = `
 SELECT r.id::text, r.family_id::text, r.name, i.id::text, e.entity_id, r.appliance_domain,
        r.start_state, r.complete_state, r.recipe_id::text, r.enabled, r.requires_confirmation,
-       r.created_by_user_id::text, r.created_at, r.updated_at
+       r.created_by_user_id::text, r.created_at, r.updated_at, COALESCE(program.entity_id, ''),
+       r.program_attribute, r.program_recipes
 FROM ha_linkage_rules r
 JOIN ha_integrations i ON i.id = r.integration_id AND i.family_id = r.family_id
 JOIN ha_entities e ON e.id = r.entity_id AND e.family_id = r.family_id
+LEFT JOIN ha_entities program ON program.id = r.program_entity_id AND program.family_id = r.family_id
+     AND program.integration_id = r.integration_id
 `
 
 func scanRule(row scanner) (homeassistant.LinkageRule, error) {
     var value homeassistant.LinkageRule
-    var start, complete string
-    err := row.Scan(&value.ID, &value.FamilyID, &value.Name, &value.IntegrationID, &value.EntityID, &value.ApplianceDomain, &start, &complete, &value.RecipeID, &value.Enabled, &value.RequiresConfirmation, &value.CreatedByUserID, &value.CreatedAt, &value.UpdatedAt)
-    value.StartState, value.CompleteState = start, complete
-    return value, err
+    var recipes []byte
+    if err := row.Scan(&value.ID, &value.FamilyID, &value.Name, &value.IntegrationID,
+        &value.EntityID, &value.ApplianceDomain, &value.StartState, &value.CompleteState,
+        &value.RecipeID, &value.Enabled, &value.RequiresConfirmation, &value.CreatedByUserID,
+        &value.CreatedAt, &value.UpdatedAt, &value.ProgramEntityID, &value.ProgramAttribute, &recipes); err != nil {
+        return value, err
+    }
+    return value, json.Unmarshal(recipes, &value.ProgramRecipes)
 }
 
 func (r *AutomationRepository) SaveLinkageRule(ctx context.Context, rule homeassistant.LinkageRule) (homeassistant.LinkageRule, error) {
@@ -204,16 +211,8 @@ func (r *AutomationRepository) SaveLinkageRule(ctx context.Context, rule homeass
 	if strings.TrimSpace(rule.FamilyID) == "" {
 		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, "family_id is required", nil)
 	}
-	start, err := homeassistant.NormalizeHAState(rule.StartState)
-	if err != nil {
-		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, "start_state is invalid", err)
-	}
-	complete, err := homeassistant.NormalizeHAState(rule.CompleteState)
-	if err != nil {
-		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, "complete_state is invalid", err)
-	}
-	if start != "running" || complete != "completed" {
-		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, "start_state must be running and complete_state must be completed", nil)
+	if err := homeassistant.ValidateLinkageProgram(rule); err != nil {
+		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, err.Error(), err)
 	}
 	if strings.TrimSpace(rule.Name) == "" || strings.TrimSpace(rule.IntegrationID) == "" || strings.TrimSpace(rule.EntityID) == "" || strings.TrimSpace(rule.ApplianceDomain) == "" || strings.TrimSpace(rule.RecipeID) == "" {
 		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeInvalidArgument, "linkage rule references are required", nil)
@@ -284,6 +283,42 @@ WHERE id = $1::uuid AND family_id = $2::uuid AND deleted_at IS NULL`, rule.Recip
 		return homeassistant.LinkageRule{}, automationError(homeassistant.CodeForbidden, "recipe is outside the current family", nil)
 	}
 
+	var programEntityRowID string
+	if rule.ProgramEntityID != "" {
+		err := tx.QueryRowContext(ctx, `
+SELECT id::text FROM ha_entities
+WHERE family_id = $1::uuid AND integration_id = $2::uuid AND entity_id = $3 AND deleted_at IS NULL
+FOR SHARE`, rule.FamilyID, rule.IntegrationID, rule.ProgramEntityID).Scan(&programEntityRowID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return homeassistant.LinkageRule{}, notFound("HA program entity in the rule integration", err)
+		}
+		if err != nil {
+			return homeassistant.LinkageRule{}, fmt.Errorf("resolve HA program entity: %w", err)
+		}
+	}
+	programRecipes := rule.ProgramRecipes
+	if programRecipes == nil {
+		programRecipes = map[string]string{}
+	}
+	recipesJSON, err := json.Marshal(programRecipes)
+	if err != nil {
+		return homeassistant.LinkageRule{}, fmt.Errorf("encode HA program recipes: %w", err)
+	}
+	var validPrograms bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT NOT EXISTS (
+    SELECT 1 FROM jsonb_each_text($1::jsonb) AS mapping(program, recipe_id)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ha_consumable_recipes
+        WHERE id = mapping.recipe_id::uuid AND family_id = $2::uuid AND deleted_at IS NULL
+    )
+)`, string(recipesJSON), rule.FamilyID).Scan(&validPrograms); err != nil {
+		return homeassistant.LinkageRule{}, fmt.Errorf("validate HA program recipes: %w", err)
+	}
+	if !validPrograms {
+		return homeassistant.LinkageRule{}, notFound("HA consumable recipe for a program", sql.ErrNoRows)
+	}
+
 	var savedID string
 	if rule.ID != "" {
 		var existingFamily string
@@ -309,10 +344,12 @@ WHERE id = $1::uuid AND family_id = $2::uuid AND deleted_at IS NULL`, rule.Recip
 INSERT INTO ha_linkage_rules (
     id, family_id, name, integration_id, entity_id, appliance_domain,
     start_state, complete_state, recipe_id, enabled, requires_confirmation,
-    created_by_user_id, created_at, updated_at, deleted_at
+    created_by_user_id, created_at, updated_at, deleted_at,
+    program_entity_id, program_attribute, program_recipes
 ) VALUES (
     $1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7, $8, $9::uuid,
-    $10, TRUE, $11::uuid, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL
+    $10, TRUE, $11::uuid, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL,
+    NULLIF($12,'')::uuid, $13, $14::jsonb
 )
 ON CONFLICT (id) DO UPDATE SET
     name = EXCLUDED.name,
@@ -322,6 +359,9 @@ ON CONFLICT (id) DO UPDATE SET
     start_state = EXCLUDED.start_state,
     complete_state = EXCLUDED.complete_state,
     recipe_id = EXCLUDED.recipe_id,
+    program_entity_id = EXCLUDED.program_entity_id,
+    program_attribute = EXCLUDED.program_attribute,
+    program_recipes = EXCLUDED.program_recipes,
     enabled = EXCLUDED.enabled,
     requires_confirmation = TRUE,
     updated_at = CURRENT_TIMESTAMP,
@@ -330,8 +370,9 @@ WHERE ha_linkage_rules.family_id = EXCLUDED.family_id
 RETURNING id::text`
 	if err := tx.QueryRowContext(ctx, upsertRule,
 		savedID, rule.FamilyID, strings.TrimSpace(rule.Name), rule.IntegrationID,
-		entityRowID, strings.TrimSpace(rule.ApplianceDomain), start, complete,
+		entityRowID, strings.TrimSpace(rule.ApplianceDomain), rule.StartState, rule.CompleteState,
 		rule.RecipeID, rule.Enabled, rule.CreatedByUserID,
+		programEntityRowID, rule.ProgramAttribute, string(recipesJSON),
 	).Scan(&savedID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return homeassistant.LinkageRule{}, automationError(homeassistant.CodeForbidden, "rule is outside the current family", err)
@@ -339,13 +380,8 @@ RETURNING id::text`
 		return homeassistant.LinkageRule{}, fmt.Errorf("save HA linkage rule: %w", err)
 	}
 
-	var saved homeassistant.LinkageRule
-	if err := tx.QueryRowContext(ctx, ruleSelect+` WHERE r.id = $1::uuid AND r.family_id = $2::uuid AND r.deleted_at IS NULL`, savedID, rule.FamilyID).Scan(
-		&saved.ID, &saved.FamilyID, &saved.Name, &saved.IntegrationID, &saved.EntityID,
-		&saved.ApplianceDomain, &saved.StartState, &saved.CompleteState, &saved.RecipeID,
-		&saved.Enabled, &saved.RequiresConfirmation, &saved.CreatedByUserID,
-		&saved.CreatedAt, &saved.UpdatedAt,
-	); err != nil {
+	saved, err := scanRule(tx.QueryRowContext(ctx, ruleSelect+` WHERE r.id = $1::uuid AND r.family_id = $2::uuid AND r.deleted_at IS NULL`, savedID, rule.FamilyID))
+	if err != nil {
 		return homeassistant.LinkageRule{}, fmt.Errorf("read saved HA linkage rule: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -368,12 +404,14 @@ func (r *AutomationRepository) ListLinkageSuggestions(ctx context.Context, famil
 
 const suggestionSelect = `
 SELECT s.id::text, s.family_id::text, s.rule_id::text, s.recipe_id::text, s.appliance_run_id,
-       s.status, s.requires_confirmation, s.created_at, s.resolved_at, COALESCE(s.resolved_by_user_id::text, '')
+       s.status, s.requires_confirmation, s.created_at, s.resolved_at, COALESCE(s.resolved_by_user_id::text, ''),
+       COALESCE((SELECT ar.program FROM ha_appliance_runs ar
+                 WHERE ar.family_id=s.family_id AND ar.rule_id=s.rule_id AND ar.appliance_run_id=s.appliance_run_id), '')
 FROM ha_linkage_suggestions s`
 
 func scanSuggestion(row scanner) (homeassistant.LinkageSuggestion, error) {
     var value homeassistant.LinkageSuggestion; var status string
-    err := row.Scan(&value.ID, &value.FamilyID, &value.RuleID, &value.RecipeID, &value.ApplianceRunID, &status, &value.RequiresConfirmation, &value.CreatedAt, &value.ResolvedAt, &value.ResolvedBy)
+    err := row.Scan(&value.ID, &value.FamilyID, &value.RuleID, &value.RecipeID, &value.ApplianceRunID, &status, &value.RequiresConfirmation, &value.CreatedAt, &value.ResolvedAt, &value.ResolvedBy, &value.Program)
     value.Status = homeassistant.LinkageSuggestionStatus(status); return value, err
 }
 
@@ -408,42 +446,29 @@ func (r *AutomationRepository) ProcessEvent(ctx context.Context, familyID string
 	}
 	defer rollback(tx)
 
-	var rule homeassistant.LinkageRule
-	err = tx.QueryRowContext(ctx, ruleSelect+`
+	rule, err := scanRule(tx.QueryRowContext(ctx, ruleSelect+`
 WHERE r.family_id = $1::uuid AND i.id = $2::uuid AND e.entity_id = $3 AND r.appliance_domain = $4
   AND r.enabled AND r.deleted_at IS NULL AND i.enabled AND i.deleted_at IS NULL AND e.deleted_at IS NULL
   AND ($5 = '' OR (r.id::text = $5 AND r.updated_at <= $6))
-FOR UPDATE OF r`, familyID, event.IntegrationID, event.EntityID, event.Domain, event.ObservedRuleID, event.ObservedStartAt).Scan(
-		&rule.ID, &rule.FamilyID, &rule.Name, &rule.IntegrationID, &rule.EntityID,
-		&rule.ApplianceDomain, &rule.StartState, &rule.CompleteState, &rule.RecipeID,
-		&rule.Enabled, &rule.RequiresConfirmation, &rule.CreatedByUserID,
-		&rule.CreatedAt, &rule.UpdatedAt,
-	)
+FOR UPDATE OF r`, familyID, event.IntegrationID, event.EntityID, event.Domain, event.ObservedRuleID, event.ObservedStartAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return homeassistant.EventProcessResult{}, notFound("enabled HA linkage rule", err)
 	}
 	if err != nil {
 		return homeassistant.EventProcessResult{}, fmt.Errorf("find HA linkage rule: %w", err)
 	}
-	if event.State != rule.StartState && event.State != rule.CompleteState {
-		if err := tx.Commit(); err != nil {
-			return homeassistant.EventProcessResult{}, fmt.Errorf("commit ignored HA event: %w", err)
-		}
-		return homeassistant.EventProcessResult{}, nil
-	}
-
 	var run homeassistant.ApplianceRun
 	var startedAt, completedAt *time.Time
 	err = tx.QueryRowContext(ctx, `
 SELECT id::text, family_id::text, rule_id::text, appliance_run_id,
        integration_id::text, entity_id::text, domain, status,
-       started_at, completed_at, created_at, updated_at
+       started_at, completed_at, created_at, updated_at, program
 FROM ha_appliance_runs
 WHERE family_id = $1::uuid AND rule_id = $2::uuid AND appliance_run_id = $3
 FOR UPDATE`, familyID, rule.ID, event.ApplianceRunID).Scan(
 		&run.ID, &run.FamilyID, &run.RuleID, &run.ApplianceRunID,
 		&run.IntegrationID, &run.EntityID, &run.Domain, &run.Status,
-		&startedAt, &completedAt, &run.CreatedAt, &run.UpdatedAt,
+		&startedAt, &completedAt, &run.CreatedAt, &run.UpdatedAt, &run.Program,
 	)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -455,7 +480,7 @@ FOR UPDATE`, familyID, rule.ID, event.ApplianceRunID).Scan(
 	}
 	result := homeassistant.EventProcessResult{Run: &run}
 
-	if event.State == rule.StartState {
+	if event.State == "running" {
 		if exists {
 			result.Duplicate = true
 			result.AuditID, err = insertLinkageAudit(ctx, tx, familyID, rule.ID, event.ApplianceRunID, "event_duplicate", "", map[string]any{"state": event.State}, now)
@@ -468,16 +493,22 @@ FOR UPDATE`, familyID, rule.ID, event.ApplianceRunID).Scan(
 			return result, nil
 		}
 
+		// Only retain values the family explicitly mapped to a consumable recipe.
+		// Unmapped values could be unrelated attributes supplied by HA.
+		program := event.Program
+		if rule.ProgramRecipes[program] == "" {
+			program = ""
+		}
 		if err := tx.QueryRowContext(ctx, `
 INSERT INTO ha_appliance_runs (
     family_id, rule_id, appliance_run_id, integration_id, entity_id, domain,
-    status, started_at, created_at, updated_at
+    status, started_at, created_at, updated_at, program
 ) VALUES (
     $1::uuid, $2::uuid, $3, $4::uuid,
     (SELECT e.id FROM ha_entities e WHERE e.family_id = $1::uuid AND e.integration_id = $4::uuid AND e.entity_id = $5 AND e.deleted_at IS NULL),
-    $6, 'running', $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+    $6, 'running', $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $8
 )
-RETURNING id::text, created_at, updated_at`, familyID, rule.ID, event.ApplianceRunID, event.IntegrationID, event.EntityID, event.Domain, event.OccurredAt).Scan(&run.ID, &run.CreatedAt, &run.UpdatedAt); err != nil {
+RETURNING id::text, created_at, updated_at`, familyID, rule.ID, event.ApplianceRunID, event.IntegrationID, event.EntityID, event.Domain, event.OccurredAt, program).Scan(&run.ID, &run.CreatedAt, &run.UpdatedAt); err != nil {
 			return result, fmt.Errorf("create HA appliance run: %w", err)
 		}
 		run.FamilyID = familyID
@@ -488,6 +519,7 @@ RETURNING id::text, created_at, updated_at`, familyID, rule.ID, event.ApplianceR
 		run.Domain = event.Domain
 		run.Status = "running"
 		run.StartedAt = &event.OccurredAt
+		run.Program = program
 		result.Run = &run
 	} else {
 		if !exists {
@@ -517,13 +549,25 @@ WHERE family_id = $1::uuid AND rule_id = $2::uuid AND appliance_run_id = $3`, fa
 		run.Status = "completed"
 		run.CompletedAt = &event.OccurredAt
 		result.Run = &run
-		result.Suggestion, result.Duplicate, err = r.createSuggestion(ctx, tx, familyID, rule, event.ApplianceRunID, now)
+		if programRecipe := rule.ProgramRecipes[run.Program]; programRecipe != "" {
+			var exists bool
+			err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM ha_consumable_recipes WHERE id=$1::uuid AND family_id=$2::uuid AND deleted_at IS NULL)
+`, programRecipe, familyID).Scan(&exists)
+			if err != nil {
+				return result, fmt.Errorf("read HA program recipe: %w", err)
+			}
+			if exists {
+				rule.RecipeID = programRecipe
+			}
+		}
+		result.Suggestion, result.Duplicate, err = r.createSuggestion(ctx, tx, familyID, rule, event.ApplianceRunID, run.Program, now)
 		if err != nil {
 			return result, err
 		}
 	}
 
-	result.AuditID, err = insertLinkageAudit(ctx, tx, familyID, rule.ID, event.ApplianceRunID, "event_processed", resultSuggestionID(result.Suggestion), map[string]any{"state": event.State, "duplicate": result.Duplicate}, now)
+	result.AuditID, err = insertLinkageAudit(ctx, tx, familyID, rule.ID, event.ApplianceRunID, "event_processed", resultSuggestionID(result.Suggestion), map[string]any{"state": event.State, "duplicate": result.Duplicate, "program": run.Program}, now)
 	if err != nil {
 		return result, err
 	}
@@ -534,19 +578,13 @@ WHERE family_id = $1::uuid AND rule_id = $2::uuid AND appliance_run_id = $3`, fa
 }
 
 func (r *AutomationRepository) findSuggestion(ctx context.Context, q querier, familyID, ruleID, runID string) (*homeassistant.LinkageSuggestion, error) {
-	var value homeassistant.LinkageSuggestion
-	var status string
-	err := q.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.rule_id = $2::uuid AND s.appliance_run_id = $3`, familyID, ruleID, runID).Scan(
-		&value.ID, &value.FamilyID, &value.RuleID, &value.RecipeID, &value.ApplianceRunID,
-		&status, &value.RequiresConfirmation, &value.CreatedAt, &value.ResolvedAt, &value.ResolvedBy,
-	)
+	value, err := scanSuggestion(q.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.rule_id = $2::uuid AND s.appliance_run_id = $3`, familyID, ruleID, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read HA linkage suggestion: %w", err)
 	}
-	value.Status = homeassistant.LinkageSuggestionStatus(status)
 	value.PurchaseSuggestions, err = r.listPurchaseSuggestions(ctx, q, familyID, value.ID)
 	if err != nil {
 		return nil, err
@@ -556,15 +594,15 @@ func (r *AutomationRepository) findSuggestion(ctx context.Context, q querier, fa
 
 func resultSuggestionID(value *homeassistant.LinkageSuggestion) string { if value == nil { return "" }; return value.ID }
 
-func (r *AutomationRepository) createSuggestion(ctx context.Context, tx *sql.Tx, familyID string, rule homeassistant.LinkageRule, runID string, now time.Time) (*homeassistant.LinkageSuggestion, bool, error) {
-    var value homeassistant.LinkageSuggestion
-    err := tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id=$1::uuid AND s.rule_id=$2::uuid AND s.appliance_run_id=$3 FOR UPDATE`, familyID, rule.ID, runID).Scan(&value.ID,&value.FamilyID,&value.RuleID,&value.RecipeID,&value.ApplianceRunID,&value.Status,&value.RequiresConfirmation,&value.CreatedAt,&value.ResolvedAt,&value.ResolvedBy)
+func (r *AutomationRepository) createSuggestion(ctx context.Context, tx *sql.Tx, familyID string, rule homeassistant.LinkageRule, runID, program string, now time.Time) (*homeassistant.LinkageSuggestion, bool, error) {
+    value, err := scanSuggestion(tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id=$1::uuid AND s.rule_id=$2::uuid AND s.appliance_run_id=$3 FOR UPDATE OF s`, familyID, rule.ID, runID))
     if err == nil { value.PurchaseSuggestions, err = r.listPurchaseSuggestions(ctx,tx,familyID,value.ID); return &value,true,err }
     if !errors.Is(err,sql.ErrNoRows) { return nil,false,fmt.Errorf("read HA linkage suggestion: %w",err) }
     purchases, err := r.calculatePurchaseSuggestions(ctx, tx, familyID, rule.RecipeID, now); if err != nil { return nil,false,err }
     status := homeassistant.SuggestionPending; if len(purchases)>0 { status=homeassistant.SuggestionInsufficientStock }
     err = tx.QueryRowContext(ctx, `INSERT INTO ha_linkage_suggestions (family_id,rule_id,recipe_id,appliance_run_id,status,requires_confirmation,created_at) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,TRUE,$6) RETURNING id::text, family_id::text, rule_id::text, recipe_id::text, appliance_run_id, status, requires_confirmation, created_at, resolved_at, COALESCE(resolved_by_user_id::text,'')`, familyID,rule.ID,rule.RecipeID,runID,string(status),now).Scan(&value.ID,&value.FamilyID,&value.RuleID,&value.RecipeID,&value.ApplianceRunID,&value.Status,&value.RequiresConfirmation,&value.CreatedAt,&value.ResolvedAt,&value.ResolvedBy)
     if err != nil { return nil,false,fmt.Errorf("create HA linkage suggestion: %w",err) }
+    value.Program = program
     value.PurchaseSuggestions=purchases
     for _, p := range purchases { if _,err:=tx.ExecContext(ctx,`INSERT INTO ha_linkage_purchase_suggestions (family_id,suggestion_id,product_id,quantity,unit) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5)`,familyID,value.ID,p.ProductID,p.Quantity,string(p.Unit));err!=nil{return nil,false,fmt.Errorf("create HA purchase suggestion: %w",err)} }
     return &value,false,nil
@@ -630,19 +668,13 @@ func (r *AutomationRepository) ResolveLinkageSuggestion(ctx context.Context, fam
 	}
 	defer rollback(tx)
 
-	var value homeassistant.LinkageSuggestion
-	var status string
-	err = tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.id = $2::uuid FOR UPDATE`, familyID, suggestionID).Scan(
-		&value.ID, &value.FamilyID, &value.RuleID, &value.RecipeID, &value.ApplianceRunID,
-		&status, &value.RequiresConfirmation, &value.CreatedAt, &value.ResolvedAt, &value.ResolvedBy,
-	)
+	value, err := scanSuggestion(tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.id = $2::uuid FOR UPDATE OF s`, familyID, suggestionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return homeassistant.LinkageSuggestion{}, notFound("HA linkage suggestion", err)
 	}
 	if err != nil {
 		return homeassistant.LinkageSuggestion{}, fmt.Errorf("read HA suggestion: %w", err)
 	}
-	value.Status = homeassistant.LinkageSuggestionStatus(status)
 	value.PurchaseSuggestions, err = r.listPurchaseSuggestions(ctx, tx, familyID, value.ID)
 	if err != nil {
 		return value, err

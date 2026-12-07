@@ -67,7 +67,7 @@ func TestHAStateSubscriptionAuthenticatesAndForwardsOnlySelectedTransitions(t *t
 			message := map[string]any{"id": subscribe.ID, "type": "event", "event": map[string]any{
 				"variables": map[string]any{"trigger": map[string]any{
 					"entity_id": entity, "from_state": from,
-					"to_state": triggerState{EntityID: entity, State: "on", LastChanged: now},
+					"to_state": triggerState{EntityID: entity, State: "on", LastChanged: now, Attributes: map[string]any{"program": "quick"}},
 				}},
 			}}
 			if err := wsjson.Write(ctx, conn, message); err != nil {
@@ -84,7 +84,8 @@ func TestHAStateSubscriptionAuthenticatesAndForwardsOnlySelectedTransitions(t *t
 	_ = New(server.Client()).SubscribeStateChanges(ctx, server.URL, testToken, expected,
 		func(change homeassistant.StateTransition) { received = append(received, change) })
 	if len(received) != 1 || received[0].EntityID != "sensor.washer" || received[0].From != "off" ||
-		received[0].To != "on" || !received[0].ChangedAt.After(received[0].ChangedFrom) {
+		received[0].To != "on" || received[0].ToAttributes["program"] != "quick" ||
+		!received[0].ChangedAt.After(received[0].ChangedFrom) {
 		t.Fatalf("wrong forwarded events: %#v", received)
 	}
 }

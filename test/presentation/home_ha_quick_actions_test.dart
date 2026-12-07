@@ -20,11 +20,106 @@ import 'package:momo_box/presentation/controllers/providers.dart';
 import 'package:momo_box/presentation/controllers/smart_home_controller.dart';
 import 'package:momo_box/presentation/screens/home_screen.dart';
 import 'package:momo_box/presentation/screens/smart_home_screen.dart';
+import 'package:momo_box/presentation/widgets/momo_components.dart';
 
 const _entityId = 'light.living_room';
 const _deviceId = 'ha::$_entityId';
 
 void main() {
+  test('风速保留 HA 档位原文，未授权或未发现的档位不发送', () async {
+    const entityId = 'climate.room';
+    const deviceId = 'ha::$entityId';
+    final repository = _FakeHaRepository()
+      ..entities = [
+        _entity(
+          entityId: entityId,
+          domain: 'climate',
+          capabilities: ['set_fan_mode'],
+          fanModes: ['auto', 'Low Noise'],
+        ),
+      ]
+      ..permissions = [_permission(entityId: entityId, commands: ['turn_on'])]
+      ..remoteState = _state(
+        entityId: entityId,
+        value: 'cool',
+        attributes: {'fan_mode': 'auto'},
+      );
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    await controller.setClimateWindSpeed(deviceId, 'Low Noise');
+    expect(repository.commands, isEmpty);
+
+    repository.permissions = [
+      _permission(entityId: entityId, commands: ['set_fan_mode']),
+    ];
+    await controller.refresh();
+    await controller.setClimateWindSpeed(deviceId, 'low noise');
+    expect(repository.commands, isEmpty);
+
+    repository.result = _result(
+      entityId: entityId,
+      stateEntityId: entityId,
+      command: 'set_fan_mode',
+      value: 'cool',
+      attributes: {'fan_mode': 'Low Noise'},
+    );
+    await controller.setClimateWindSpeed(deviceId, 'Low Noise');
+    expect(repository.commandParameters.single, {'fan_mode': 'Low Noise'});
+    expect(controller.state.devices.single.windSpeed, 'Low Noise');
+    expect(await controller.assistantContext(), isNot(contains('set_fan_mode')));
+  });
+
+  test('取消静音显式发送 false，音量根据远端状态更新', () async {
+    const entityId = 'media_player.tv';
+    const deviceId = 'ha::$entityId';
+    final repository = _FakeHaRepository()
+      ..entities = [
+        _entity(
+          entityId: entityId,
+          domain: 'media_player',
+          capabilities: ['volume_mute', 'volume_up'],
+        ),
+      ]
+      ..permissions = [
+        _permission(entityId: entityId, commands: ['volume_mute', 'volume_up']),
+      ]
+      ..remoteState = _state(entityId: entityId, value: 'playing');
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    await controller.toggleMediaMute(deviceId);
+    expect(repository.commands, isEmpty);
+
+    repository.remoteState = _state(
+      entityId: entityId,
+      value: 'playing',
+      attributes: {'is_volume_muted': true, 'volume_level': 0.3},
+    );
+    await controller.refresh();
+    repository.result = _result(
+      entityId: entityId,
+      stateEntityId: entityId,
+      command: 'volume_mute',
+      value: 'playing',
+      attributes: {'is_volume_muted': false, 'volume_level': 0.3},
+    );
+    await controller.toggleMediaMute(deviceId);
+    expect(repository.commandParameters.single, {'is_volume_muted': false});
+    expect(controller.state.entityStates[deviceId]!.attributes['is_volume_muted'], isFalse);
+
+    repository.result = _result(
+      entityId: entityId,
+      stateEntityId: entityId,
+      command: 'volume_up',
+      value: 'playing',
+      attributes: {'is_volume_muted': false, 'volume_level': 0.35},
+    );
+    await controller.stepMediaVolume(deviceId, increase: true);
+    expect(repository.commands, [NasHaCommand.volumeMute, NasHaCommand.volumeUp]);
+    expect(repository.commandParameters.last, isNull);
+    expect(controller.state.entityStates[deviceId]!.attributes['volume_level'], 0.35);
+  });
+
+
   group('已授权场景与脚本', () {
     for (final (domain, command, label) in [
       ('scene', NasHaCommand.activateScene, '激活场景'),
@@ -861,7 +956,7 @@ void main() {
       await _unmountHome(tester);
     });
 
-    testWidgets('控制面板跟随回执刷新，未支持的音量操作不伪报已发送', (tester) async {
+    testWidgets('控制面板跟随回执刷新并禁用设备不支持的音量操作', (tester) async {
       await tester.binding.setSurfaceSize(const Size(420, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const entityId = 'media_player.tv';
@@ -884,10 +979,8 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(sheetPower).value, isTrue);
-      await tester.tap(find.text('音量 +'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('未开放音量控制，未发送请求'), findsWidgets);
-      expect(find.textContaining('已发送音量'), findsNothing);
+      final volumeUp = find.widgetWithText(MomoCapsuleButton, '音量 +');
+      expect(tester.widget<MomoCapsuleButton>(volumeUp).onPressed, isNull);
       expect(repository.commands, [NasHaCommand.turnOn]);
       expect(tester.takeException(), isNull);
       await _unmountHome(tester);
@@ -1132,11 +1225,12 @@ NasHaEntity _entity({
   String? areaName,
   bool controllable = true,
   List<String> capabilities = const ['on_off'],
+  List<String> fanModes = const [],
 }) => NasHaEntity(
   id: 'row-$entityId', integrationId: 'ha', entityId: entityId,
   domain: domain, name: name, areaName: areaName,
   isVisible: true, isControllable: controllable,
-  capabilities: capabilities, currentState: 'off',
+  capabilities: capabilities, fanModes: fanModes, currentState: 'off',
 );
 
 NasHaEntityPermission _permission({
@@ -1200,6 +1294,7 @@ class _FakeHaRepository extends NasSmartHomeRepository {
   NasApiError? integrationFailure;
   Completer<NasHaCommandResult>? pendingCommand;
   final commands = <NasHaCommand>[];
+  final commandParameters = <Map<String, dynamic>?>[];
   final commandTargets = <String>[];
   final requestIds = <String>[];
 
@@ -1280,6 +1375,7 @@ class _FakeHaRepository extends NasSmartHomeRepository {
     NasHaCommandParameters? parameters,
   }) async {
     commands.add(command);
+    commandParameters.add(parameters?.toJson());
     commandTargets.add('$integrationId::$entityId');
     requestIds.add(requestId);
     final entity = entities.where((item) => item.integrationId == integrationId &&

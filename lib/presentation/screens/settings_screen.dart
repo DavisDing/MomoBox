@@ -1648,6 +1648,11 @@ class _AboutSettingsScreenState extends State<AboutSettingsScreen> {
             child: ListTile(
               leading: const Icon(Icons.description_outlined),
               title: const Text('第三方许可'),
+              onTap: () => showLicensePage(
+                context: context,
+                applicationName: MomoAppInfo.displayName,
+                applicationVersion: MomoAppInfo.versionDisplay,
+              ),
             ),
           ),
         ],

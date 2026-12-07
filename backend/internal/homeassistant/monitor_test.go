@@ -10,7 +10,10 @@ import (
 func TestWasherEventUsesObservedStartForReplayedCompletion(t *testing.T) {
 	start := time.Date(2026, 11, 27, 12, 2, 0, 0, time.UTC)
 	end := start.Add(90 * time.Minute)
-	target := EventTarget{IntegrationID: "ha", EntityID: "sensor.washer", Domain: "sensor", LinkageRuleID: "rule"}
+	target := EventTarget{
+		IntegrationID: "ha", EntityID: "sensor.washer", Domain: "sensor", LinkageRuleID: "rule",
+		StartState: "running", CompleteState: "finished",
+	}
 	running := StateTransition{From: "idle", To: "running", ChangedFrom: start.Add(-time.Hour), ChangedAt: start}
 	finished := StateTransition{From: "running", To: "finished", ChangedFrom: start, ChangedAt: end}
 	first, ok := applianceEvent(target, running)
@@ -26,6 +29,10 @@ func TestWasherEventUsesObservedStartForReplayedCompletion(t *testing.T) {
 	}
 	if _, ok := applianceEvent(target, StateTransition{From: "idle", To: "finished"}); ok {
 		t.Fatal("completion with no running state accepted")
+	}
+	target.CompleteState = "completed"
+	if _, ok := applianceEvent(target, StateTransition{From: "running", To: "off"}); ok {
+		t.Fatal("power off was accepted as an explicitly configured completed state")
 	}
 }
 
@@ -47,6 +54,56 @@ func TestHAEventIgnoresSnapshotsAttributeUpdatesAndStaleChanges(t *testing.T) {
 	}
 	if !validTransition(StateTransition{From: "off", To: "on", ChangedFrom: now.Add(-time.Minute), ChangedAt: now}, now) {
 		t.Fatal("live off -> on transition ignored")
+	}
+}
+
+type programReader struct {
+	HAClient
+	state HAState
+}
+
+func (r programReader) GetState(context.Context, string, string, HAEntity) (HAState, error) {
+	return r.state, nil
+}
+
+func TestWasherUsesConfiguredStatesAndCapturesProgramAtStart(t *testing.T) {
+	start := time.Now().UTC()
+	target := EventTarget{
+		EntityID: "sensor.washer_status", LinkageRuleID: "washer", Domain: "sensor",
+		StartState: "工作中", CompleteState: "洗涤完成", ProgramEntityID: "select.washer_mode",
+	}
+	change := StateTransition{From: "待机中", To: "工作中", ChangedAt: start}
+	first, ok := applianceEvent(target, change)
+	if !ok || first.State != "running" {
+		t.Fatalf("device-specific start missed: %#v", first)
+	}
+	client := programReader{state: HAState{
+		EntityID: target.ProgramEntityID, State: "快速洗", LastChanged: start.Add(-time.Second),
+	}}
+	monitor := EventMonitor{Service: &Service{Client: client}}
+	if got := monitor.readRunProgram(context.Background(), eventConnection{}, target, change); got != "快速洗" {
+		t.Fatalf("program = %q", got)
+	}
+	client.state.LastChanged = start.Add(time.Second)
+	monitor.Service.Client = client
+	if got := monitor.readRunProgram(context.Background(), eventConnection{}, target, change); got != "" {
+		t.Fatalf("accepted program changed after start: %q", got)
+	}
+	target.ProgramEntityID, target.ProgramAttribute = target.EntityID, "program_code"
+	change.ToAttributes = map[string]any{"program_code": float64(3)}
+	if got := monitor.readRunProgram(context.Background(), eventConnection{}, target, change); got != "3" {
+		t.Fatalf("program attribute = %q", got)
+	}
+	for _, state := range []string{"暂停中", "已关机", "off", "待机中"} {
+		if _, ok := applianceEvent(target, StateTransition{From: "工作中", To: state}); ok {
+			t.Fatalf("wrong completion from %q", state)
+		}
+	}
+	finished, ok := applianceEvent(target, StateTransition{
+		From: "工作中", To: "洗涤完成", ChangedFrom: start, ChangedAt: start.Add(time.Hour),
+	})
+	if !ok || finished.State != "completed" || finished.ApplianceRunID != first.ApplianceRunID {
+		t.Fatalf("wrong completion identity: %#v", finished)
 	}
 }
 

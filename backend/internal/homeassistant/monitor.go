@@ -64,23 +64,28 @@ func (d NightDoor) includes(occurredAt time.Time, zone *time.Location) bool {
 }
 
 type StateTransition struct {
-	EntityID    string
-	From        string
-	To          string
-	ChangedFrom time.Time
-	ChangedAt   time.Time
+	EntityID     string
+	From         string
+	To           string
+	ChangedFrom  time.Time
+	ChangedAt    time.Time
+	ToAttributes map[string]any
 }
 
 type EventTarget struct {
-	FamilyID      string
-	IntegrationID string
-	EntityID      string
-	Domain        string
-	Name          string
-	TimeZone      string
-	LinkageRuleID string
-	Door          bool
-	Observed      bool
+	FamilyID         string
+	IntegrationID    string
+	EntityID         string
+	Domain           string
+	Name             string
+	TimeZone         string
+	LinkageRuleID    string
+	StartState       string
+	CompleteState    string
+	ProgramEntityID  string
+	ProgramAttribute string
+	Door             bool
+	Observed         bool
 }
 
 type EventStore interface {
@@ -248,6 +253,9 @@ func (m *EventMonitor) handleChange(ctx context.Context, connection eventConnect
 		}()
 	}
 	if appliance {
+		if event.State == "running" {
+			event.Program = m.readRunProgram(ctx, connection, target, change)
+		}
 		trusted := TrustedEventContext(ctx, target.FamilyID, target.IntegrationID)
 		if _, err := m.Service.processTrustedHAEvent(trusted, target.FamilyID, event); err != nil {
 			if !isNotFound(err) && ctx.Err() == nil {
@@ -266,16 +274,45 @@ func (m *EventMonitor) handleChange(ctx context.Context, connection eventConnect
 	}
 }
 
+func (m *EventMonitor) readRunProgram(ctx context.Context, connection eventConnection, target EventTarget, change StateTransition) string {
+	if target.ProgramEntityID == "" {
+		return ""
+	}
+	if target.ProgramEntityID == target.EntityID {
+		return programValue("", change.ToAttributes, target.ProgramAttribute)
+	}
+	if m.Service.Client == nil {
+		return ""
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	state, err := m.Service.Client.GetState(readCtx, connection.baseURL, connection.token, HAEntity{EntityID: target.ProgramEntityID})
+	if err != nil || state.EntityID != target.ProgramEntityID {
+		return ""
+	}
+	changedAt := state.LastChanged
+	if target.ProgramAttribute != "" {
+		changedAt = state.LastUpdated
+	}
+	if changedAt.IsZero() || changedAt.After(change.ChangedAt) || !validLinkageValue(state.State) {
+		return ""
+	}
+	return programValue(state.State, state.Attributes, target.ProgramAttribute)
+}
+
 func applianceEvent(target EventTarget, change StateTransition) (HAEvent, bool) {
 	if target.LinkageRuleID == "" {
 		return HAEvent{}, false
 	}
-	before, _ := NormalizeHAState(change.From)
-	after, _ := NormalizeHAState(change.To)
+	wasRunning := target.StartState == strings.TrimSpace(change.From)
+	isRunning := target.StartState == strings.TrimSpace(change.To)
+	var before, after string
 	startedAt := change.ChangedAt
 	switch {
-	case after == "running" && before != "running":
-	case after == "completed" && before == "running":
+	case isRunning && !wasRunning:
+		after = "running"
+	case wasRunning && target.CompleteState == strings.TrimSpace(change.To):
+		before, after = "running", "completed"
 		startedAt = change.ChangedFrom
 	default:
 		return HAEvent{}, false

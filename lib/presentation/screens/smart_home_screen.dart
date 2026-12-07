@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../widgets/app_feedback.dart';
 
+import '../../domain/models/nas_homeassistant_models.dart';
 import '../../domain/models/smart_home_models.dart';
 import '../controllers/providers.dart';
 import '../controllers/smart_home_controller.dart';
@@ -357,7 +358,8 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '耗材建议：${log.consumableName} × ${log.quantity} ${log.unit}',
+                    '耗材建议：${log.consumableName}'
+                    '${log.quantity == null ? '' : ' × ${log.quantity} ${log.unit}'}',
                     style: TextStyle(fontSize: MomoTextSize.caption, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary),
                   ),
                   if (isInsufficient && log.purchaseSuggestions.isNotEmpty) ...[
@@ -547,6 +549,16 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
             }
             final latestDevice = matchingDevices.first;
             final controller = modalRef.read(smartHomeControllerProvider.notifier);
+            final remote = homeState.entityStates[latestDevice.id];
+            final muted = remote?.attributes['is_volume_muted'];
+            final volume = remote?.attributes['volume_level'];
+            final fanModes = controller.climateFanModes(latestDevice.id);
+            bool canUse(NasHaCommand command) =>
+                latestDevice.isOn &&
+                controller.commandUnavailableReason(
+                  latestDevice.id,
+                  command: command,
+                ) == null;
 
             return SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
@@ -651,24 +663,34 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                     const SizedBox(height: 16),
                     const Text('风速档位', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: ['自动', '低速', '中速', '高速'].map((s) {
-                        final isSelected = latestDevice.windSpeed == s;
-                        return ChoiceChip(
-                          label: Text(s),
-                          selected: isSelected,
-                          selectedColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.18),
-                          onSelected: latestDevice.isOn
-                              ? (sel) {
-                                  if (sel) {
-                                          controller.setClimateWindSpeed(latestDevice.id, s);
-                                        }
-                                      }
-                              : null,
-                        );
-                      }).toList(),
-                    ),
+                    if (fanModes.isEmpty)
+                      const Text('设备未提供风速档位。')
+                    else
+                      Wrap(
+                        spacing: 8,
+                        children: fanModes.map((mode) {
+                          final label = switch (mode.toLowerCase()) {
+                            'auto' => '自动',
+                            'low' => '低速',
+                            'medium' => '中速',
+                            'high' => '高速',
+                            _ => mode,
+                          };
+                          final selected = remote?.attributes['fan_mode'] == mode;
+                          return ChoiceChip(
+                            label: Text(label),
+                            selected: selected,
+                            selectedColor: theme.colorScheme.primary.withValues(alpha: 0.18),
+                            onSelected: canUse(NasHaCommand.setFanMode)
+                                ? (value) {
+                                    if (value) {
+                                      controller.setClimateWindSpeed(latestDevice.id, mode);
+                                    }
+                                  }
+                                : null,
+                          );
+                        }).toList(),
+                      ),
                     const SizedBox(height: 16),
                     Wrap(
                       alignment: WrapAlignment.spaceBetween,
@@ -731,6 +753,8 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                   if (latestDevice.type == DeviceType.tv) ...[
                     const SizedBox(height: 12),
                     const Text('常用多媒体快捷指令', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+                    if (volume is num && volume.isFinite && volume >= 0 && volume <= 1)
+                      Text('当前音量 ${(volume * 100).round()}%'),
                     const SizedBox(height: 10),
                     Wrap(
                       alignment: WrapAlignment.spaceAround,
@@ -738,32 +762,26 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                       runSpacing: 8,
                       children: [
                         MomoCapsuleButton(
-                          onPressed: latestDevice.isOn
-                              ? () => showAppSnackBar(context,
-                                    const SnackBar(content: Text('当前 NAS 安全命令协议未开放音量控制，未发送请求。')),
-                                  )
+                          onPressed: canUse(NasHaCommand.volumeDown)
+                              ? () => controller.stepMediaVolume(latestDevice.id, increase: false)
                               : null,
                           label: '音量 -',
                           isPrimary: false,
                           icon: const Icon(Icons.volume_down),
                         ),
                         MomoCapsuleButton(
-                          onPressed: latestDevice.isOn
-                              ? () => showAppSnackBar(context,
-                                    const SnackBar(content: Text('当前 NAS 安全命令协议未开放音量控制，未发送请求。')),
-                                  )
+                          onPressed: canUse(NasHaCommand.volumeUp)
+                              ? () => controller.stepMediaVolume(latestDevice.id, increase: true)
                               : null,
                           label: '音量 +',
                           isPrimary: false,
                           icon: const Icon(Icons.volume_up),
                         ),
                         MomoCapsuleButton(
-                          onPressed: latestDevice.isOn
-                              ? () => showAppSnackBar(context,
-                                    const SnackBar(content: Text('当前 NAS 安全命令协议未开放静音控制，未发送请求。')),
-                                  )
+                          onPressed: canUse(NasHaCommand.volumeMute)
+                              ? () => controller.toggleMediaMute(latestDevice.id)
                               : null,
-                          label: '静音',
+                          label: muted == true ? '取消静音' : '静音',
                           isPrimary: false,
                           icon: const Icon(Icons.volume_mute),
                         ),
