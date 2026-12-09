@@ -107,13 +107,101 @@ void main() {
     final uploaded = <String>[];
     final api = NasSyncApi('https://nas.example',accessToken:'test',client:MockClient((r) async {
       if (r.url.path.endsWith('/upload')) { final id=(jsonDecode(r.body) as Map)['id'] as String; uploaded.add(id); return http.Response(jsonEncode({'id':id,'deleted_at':null}),200); }
-      return http.Response('{"assets":[]}',200);
+      expect(r.url.path, endsWith('/media/changes'));
+      return http.Response('{"assets":[],"next_cursor":0,"has_more":false}',200);
     }));addTearDown(api.close);
     final backend=BackendProcessingService(db,repository,MediaStorageService(),resolveApi:() async=>api,scopeId:()=> 'family');
     final media=MediaService(repository,MediaStorageService(),backend:backend);
     await expectLater(media.syncBackend(api),throwsStateError);
     expect(uploaded,[valid.id]);
     expect((await repository.loadAllActive()).firstWhere((a)=>a.id==missing.id).backendState,'failed');
+  });
+
+  test('product media resumes after a page limit and a transport failure', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final requests = <int>[];
+    var interrupt = true;
+    final api = NasSyncApi('https://nas.example', accessToken: 'test',
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/media/changes'));
+        final after = int.parse(request.url.queryParameters['after']!);
+        requests.add(after);
+        if (after == 1000 && interrupt) throw http.ClientException('connection dropped');
+        if (after == 1050) return _mediaPage([], after);
+        final next = after + 50;
+        return _mediaPage(
+          [for (var i = after + 1; i <= next; i++) _mediaRow(i, deleted: true)],
+          next,
+          more: next < 1050,
+        );
+      }));
+    addTearDown(api.close);
+    BackendProcessingService createService() => BackendProcessingService(
+      db, MediaRepository(db), MediaStorageService(),
+      resolveApi: () async => api, scopeId: () => 'family',
+    );
+    await expectLater(createService().refreshProducts(api), throwsStateError);
+    await expectLater(createService().refreshProducts(api), throwsA(isA<NasApiError>()));
+    interrupt = false;
+    await createService().refreshProducts(api);
+    await createService().refreshProducts(api);
+    expect(requests, [for (var i = 0; i <= 20; i++) i * 50, 1000, 1050]);
+    final settings = await db.select(db.appSettings).getSingle();
+    expect(settings.value, '1050');
+  });
+
+  test('download failures are retried independently and do not undo later changes', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final directory = await Directory.systemTemp.createTemp('momo-media-sync-');
+    addTearDown(() => directory.delete(recursive: true));
+    final repository = MediaRepository(db);
+    final failed = _mediaRow(1);
+    final good = _mediaRow(2);
+    final downloads = <String>[];
+    var failFirst = true;
+    var deleteSecond = false;
+    final api = NasSyncApi('https://nas.example', accessToken: 'test',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/media/changes')) {
+          final after = int.parse(request.url.queryParameters['after']!);
+          if (after == 0) return _mediaPage([failed, good], 2);
+          if (after == 2 && deleteSecond) {
+            return _mediaPage([{...good, 'cursor': 3, 'deleted_at': '2026-12-09T00:00:00Z'}], 3);
+          }
+          if (after == 3) return _mediaPage([{...failed, 'cursor': 4}], 4);
+          return _mediaPage([], after);
+        }
+        final id = request.url.pathSegments.last;
+        downloads.add(id);
+        if (id == failed['id'] && failFirst) return http.Response('{}', 503);
+        final row = id == failed['id'] ? failed : good;
+        return http.Response(jsonEncode({...row, 'content': 'AQID'}), 200);
+      }));
+    addTearDown(api.close);
+    final backend = BackendProcessingService(db, repository, _SyncMediaStorage(directory),
+      resolveApi: () async => api, scopeId: () => 'family');
+    await expectLater(backend.refreshProducts(api), throwsStateError);
+    final cached = (await repository.loadAllActive()).single;
+    expect(cached.id, good['id']);
+    expect((await db.select(db.appSettings).getSingle()).value, '2');
+    expect(await File(cached.localPath).exists(), isTrue);
+
+    failFirst = false;
+    deleteSecond = true;
+    await backend.refreshProducts(api);
+    final originalOcrTime = DateTime(2026, 12, 7);
+    await (db.update(db.mediaAssets)..where((asset) => asset.id.equals(failed['id'] as String)))
+        .write(MediaAssetsCompanion(ocrUpdatedAt: Value(originalOcrTime)));
+    await backend.refreshProducts(api);
+    final remaining = (await repository.loadAllActive()).single;
+    expect(remaining.id, failed['id']);
+    expect(remaining.ocrText, 'sample');
+    expect(remaining.ocrUpdatedAt, originalOcrTime);
+    expect(await File(cached.localPath).exists(), isFalse);
+    expect(downloads, [failed['id'], good['id'], failed['id']]);
   });
 
   test('backend AI uses NAS without any phone provider configuration or key', () async {
@@ -209,4 +297,31 @@ void main() {
     final executor=AiFallbackExecutor(backendResolver:() async=>throw StateError('NAS offline'));
     await expectLater(executor.execute(systemPrompt:'contract',userPrompt:'text'),throwsStateError);
   });
+}
+
+Map<String, dynamic> _mediaRow(int cursor, {bool deleted = false}) => {
+  'id': '10000000-0000-4000-8000-${cursor.toString().padLeft(12, '0')}',
+  'cursor': cursor,
+  'entity_type': 'product',
+  'entity_id': '20000000-0000-4000-8000-000000000001',
+  'media_type': 'product_image',
+  'created_at': '2026-12-07T00:00:00Z',
+  'deleted_at': deleted ? '2026-12-09T00:00:00Z' : null,
+  'ocr_status': 'complete',
+  'ocr_text': 'sample',
+};
+
+http.Response _mediaPage(List<Map<String, dynamic>> assets, int cursor, {bool more = false}) =>
+    http.Response(jsonEncode({'assets': assets, 'next_cursor': cursor, 'has_more': more}), 200);
+
+class _SyncMediaStorage extends MediaStorageService {
+  _SyncMediaStorage(this.directory);
+
+  final Directory directory;
+
+  @override
+  Future<StoredImageFile> storeBackendImage(String id, List<int> bytes) async {
+    final file = await File('${directory.path}/$id.jpg').writeAsBytes(bytes);
+    return StoredImageFile(path: file.path, mimeType: 'image/jpeg', sizeBytes: bytes.length, sha256: 'test');
+  }
 }

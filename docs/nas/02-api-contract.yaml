@@ -1076,6 +1076,27 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /media/changes:
+    get:
+      tags: [media]
+      description: 按当前家庭的变更游标拉取商品图片元数据，包含删除记录，不返回图片字节。首次传 0。
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: 最多 50 条。空页保持传入游标。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductMediaChangePage'}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /media/{media_id}:
     get:
       tags: [media]
@@ -2819,6 +2840,25 @@ components:
       required: [assets]
       properties:
         assets: {type: array, items: {$ref: '#/components/schemas/MediaAsset'}}
+
+    ProductMediaChangePage:
+      type: object
+      required: [assets, next_cursor, has_more]
+      properties:
+        assets:
+          type: array
+          maxItems: 50
+          items:
+            allOf:
+              - $ref: '#/components/schemas/MediaAsset'
+              - type: object
+                required: [cursor]
+                properties:
+                  cursor: {type: integer, format: int64, minimum: 1}
+                  entity_type: {const: product}
+                  content: false
+        next_cursor: {type: integer, format: int64, minimum: 0}
+        has_more: {type: boolean}
 
     ManualSearchResponse:
       type: object

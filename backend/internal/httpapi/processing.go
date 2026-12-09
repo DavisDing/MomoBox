@@ -100,6 +100,28 @@ func (h *Handler) listMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"assets": assets})
 }
+
+func (h *Handler) productMediaChanges(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodGet) {
+		return
+	}
+	claims, ok := h.processingActor(w, r)
+	if !ok {
+		return
+	}
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil {
+		processingError(w, r, processing.ErrInvalid)
+		return
+	}
+	page, err := h.deps.Processing.ProductMediaChanges(r.Context(), claims.FamilyID, after)
+	if err != nil {
+		processingError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, page)
+}
+
 func (h *Handler) getMedia(w http.ResponseWriter, r *http.Request) {
 	if !h.method(w, r, http.MethodGet) {
 		return

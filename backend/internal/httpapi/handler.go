@@ -42,6 +42,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/home-assistant/maintenance", h.haMaintenance)
 	mux.HandleFunc("/api/v1/media/upload", h.uploadMedia)
 	mux.HandleFunc("/api/v1/media", h.listMedia)
+	mux.HandleFunc("/api/v1/media/changes", h.productMediaChanges)
 	mux.HandleFunc("/api/v1/media/{media_id}", h.getMedia)
 	mux.HandleFunc("/api/v1/media/{media_id}/delete", h.deleteMedia)
 	mux.HandleFunc("/api/v1/media/{media_id}/reassign", h.reassignMedia)

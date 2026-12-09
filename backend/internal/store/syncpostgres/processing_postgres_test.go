@@ -82,6 +82,67 @@ func TestPostgresMediaRetriesTombstonesAndOCR(t *testing.T) {
 		t.Fatal("delete before upload resurrected", err)
 	}
 }
+
+func TestPostgresProductMediaDeltaPaginationAndCommitOrder(t *testing.T) {
+	f := newImportPostgresFixture(t)
+	f.exec(t, `INSERT INTO products(id,family_id,name) VALUES($1,$2,'item')`, importProduct, importFamily)
+	f.exec(t, `
+INSERT INTO media_assets(family_id,id,entity_type,entity_id,media_type,source_sha256,content,size_bytes,created_by)
+SELECT $1,md5(n::text)::uuid,'product',$2,'product_image',repeat('a',64),'abc'::bytea,3,$3
+FROM generate_series(1,51) n`, importFamily, importProduct, importUser)
+	s := processing.New(f.db, processing.AIConfig{})
+	first, err := s.ProductMediaChanges(f.ctx, importFamily, 0)
+	if err != nil || len(first.Assets) != 50 || !first.HasMore || len(first.Assets[0].Content) != 0 {
+		t.Fatalf("first page invalid: count=%d more=%t err=%v", len(first.Assets), first.HasMore, err)
+	}
+	second, err := s.ProductMediaChanges(f.ctx, importFamily, first.NextCursor)
+	if err != nil || len(second.Assets) != 1 || second.HasMore || second.NextCursor <= first.NextCursor {
+		t.Fatalf("second page invalid: %#v %v", second, err)
+	}
+	empty, err := s.ProductMediaChanges(f.ctx, importFamily, second.NextCursor)
+	if err != nil || len(empty.Assets) != 0 || empty.NextCursor != second.NextCursor {
+		t.Fatalf("unchanged pull invalid: %#v %v", empty, err)
+	}
+	foreign, err := s.ProductMediaChanges(f.ctx, importUser, 0)
+	if err != nil || len(foreign.Assets) != 0 {
+		t.Fatalf("media leaked across families: %#v %v", foreign, err)
+	}
+
+	id := first.Assets[0].ID
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(f.ctx, `UPDATE media_assets SET ocr_status='complete',ocr_text='new' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	blocked, cancel := context.WithTimeout(f.ctx, 150*time.Millisecond)
+	defer cancel()
+	if err := s.Delete(blocked, importFamily, second.Assets[0].ID); err == nil {
+		t.Fatal("second writer committed ahead of the first media revision")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(f.ctx, importFamily, second.Assets[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.ProductMediaChanges(f.ctx, importFamily, second.NextCursor)
+	if err != nil || len(changed.Assets) != 2 ||
+		changed.Assets[0].ID != id || changed.Assets[0].OCRText != "new" ||
+		changed.Assets[1].DeletedAt == nil || changed.Assets[1].Cursor <= changed.Assets[0].Cursor {
+		t.Fatalf("changes after saved cursor invalid: %#v %v", changed, err)
+	}
+	if err := s.Delete(f.ctx, importFamily, second.Assets[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	unchanged, err := s.ProductMediaChanges(f.ctx, importFamily, changed.NextCursor)
+	if err != nil || len(unchanged.Assets) != 0 {
+		t.Fatalf("repeated delete emitted another change: %#v %v", unchanged, err)
+	}
+}
+
 func TestPostgresOCRFailureRetryAndDeleteRace(t *testing.T) {
 	f := newImportPostgresFixture(t)
 	s := processing.New(f.db, processing.AIConfig{})

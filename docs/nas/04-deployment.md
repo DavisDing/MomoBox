@@ -1,7 +1,6 @@
 # MomoBox NAS Docker 部署契约
 
-- 文档版本：v0.4
-- 更新时间：2026-10-11
+- 更新时间：2026-12-09（源码 `295b646`）
 - 适用范围：Go NAS 后端和 PostgreSQL
 
 ## 1. 仓库目录隔离
@@ -66,7 +65,7 @@ services:
 
 ## 2. 服务拓扑
 
-第一版 Compose 只包含：
+标准 Compose 包含以下两个服务。外部库与绿联单 YAML 模板只启动 `momo-backend`，经已有 Docker 网络访问专属 PostgreSQL 19 数据库。
 
 ```text
 momo-backend
@@ -80,17 +79,17 @@ Home Assistant 是外部服务，不由 Compose 安装、升级或管理：
 momo-backend ──HTTP/HTTPS──> 用户自行部署的 Home Assistant
 ```
 
-AI/Ollama 也属于外部服务：
+部署者可独立配置兼容模型网关。NAS 核验用户、家庭、设备和模型别名，再调用网关。OCR 在后端镜像内执行。
 
 ```text
-Flutter ──直连──> LLM 厂商或用户自行部署的 Ollama
+Flutter ──已认证的模型请求──> momo-backend ──> 外部 AI 网关
 ```
 
 Compose 不包含：
 
 ```text
 ollama
-ai-proxy
+独立 AI 网关
 barcode-proxy
 home-assistant
 ```
@@ -106,12 +105,12 @@ home-assistant
 - 商品、批次、库存和采购；
 - PostgreSQL 迁移入口；
 - Home Assistant 连接、发现、权限和控制；
+- 图片、Tesseract OCR 和受控模型请求；
 - 健康检查和 API。
 
 不负责：
 
-- AI 代理；
-- Ollama 生命周期；
+- 模型运行或网关生命周期；
 - Home Assistant 安装；
 - 移动端构建；
 - PostgreSQL 自动备份的长期存储。
@@ -207,7 +206,7 @@ docker compose up -d
 
 2026-11-10 用户要求容器内自动判断首次部署：镜像默认 `start`，复用现有 migration runner 初始化空库或执行缺失迁移，成功后进入 `serve`。已有表却缺迁移记录、历史缺口、未知版本和名称/checksum异常拒绝自动处理；不创建数据库/账号、不重新初始化已有数据或密钥。镜像要重新构建发布后生效。已有库升级继续先备份、停止其他同库后端；不要并发执行备份、恢复或更新。
 
-日常升级流程固定为：
+已有数据按 [NAS 运维入口](../../deploy/nas/OPERATIONS.md) 选择默认、`managed`、`external` 或 `ugreen` 模式并执行更新。脚本的核心顺序如下。
 
 ```text
 scripts/update.sh
@@ -243,9 +242,9 @@ GET /api/v1/health
 }
 ```
 
-数据库不可用时返回 HTTP 503，但不泄漏连接串、用户名或内部错误堆栈。
+数据库无法连接或迁移台账与当前生产镜像不一致时返回 HTTP 503。错误响应不包含连接串、用户名或内部堆栈。
 
-Compose healthcheck 必须检查后端端口和 PostgreSQL 健康状态。后端依赖 PostgreSQL healthy 后再启动业务服务。
+自带数据库时，Compose 等待 PostgreSQL 的 TCP 健康检查通过后启动后端。使用外部库时，先在原 PostgreSQL 项目准备数据库、专属角色及外部网络。
 
 ## 8. Home Assistant 外部连接
 
@@ -258,6 +257,8 @@ HA_BASE_URL
 HA_ACCESS_TOKEN
 ```
 
+夜间门磁可通过 `MOMO_HA_NIGHT_DOORS` 配置。程序耗材规则在 App 中由家庭创建者或管理员设置，命令可用性由实体能力和当前角色的授权共同决定。见 [HA 联动配置](07-home-assistant-linkage.md)。
+
 如果没有家庭配置 HA：
 
 - 后端正常启动；
@@ -267,16 +268,16 @@ HA_ACCESS_TOKEN
 
 ## 9. 备份与恢复
 
-第一版使用 PostgreSQL custom-format 逻辑备份。部署脚本通过 Compose 内的 PostgreSQL 工具执行 `pg_dump` / `pg_restore`，避免要求 NAS 宿主机单独安装 PostgreSQL 客户端：
+备份使用 PostgreSQL custom format。默认模式复用数据库容器内的工具，显式模式使用固定 PG19 client。默认模式命令如下。
 
 ```bash
 ./deploy/nas/scripts/backup.sh --output-dir /volume1/backups/momobox
 ./deploy/nas/scripts/restore.sh /volume1/backups/momobox/momobox-postgres-YYYYMMDDTHHMMSSZ-PID.dump
 ```
 
-恢复默认要求交互确认，自动化环境须显式 `--yes`；dump预检在停机前完成。进入写入阶段后核验停机，成功/失败/信号后均不重开后端；成功只表示原库单事务恢复及schema-check完成。旧会话、cursor、离线意图及配套密钥需另行审阅，完整epoch/候选库灾备尚未实施，不能直接启动或调用update绕过隔离。未知任务或隔离核验失败保留锁。备份临时写入、目录校验后原子重命名，不把目录校验当完整恢复验收。
+默认恢复会覆盖目标库的业务对象，要求交互确认或显式 `--yes`。显式模式只向通过身份检查的独立空候选库恢复。恢复过程使用单事务和只读台账检查，完成后保留隔离标记并保持候选后端停止。旧会话、同步游标、离线待同步操作和生产切换仍须另行审阅。部署模式和证明参数见 [NAS 运维入口](../../deploy/nas/OPERATIONS.md)。
 
-更新、备份和恢复脚本共享同一个基于 `mkdir` 的部署互斥锁；锁目录为 `deploy/nas/.momobox-deployment.lock`。锁存在时脚本会拒绝并发执行，避免更新、备份和恢复交叉修改同一数据库。
+更新、备份和恢复在选中的部署目录共用 `.momobox-deployment.lock`。未知任务或隔离核验失败时保留锁。
 
 备份脚本位于：
 
@@ -285,7 +286,7 @@ deploy/nas/scripts/backup.sh
 deploy/nas/scripts/restore.sh
 ```
 
-第一版没有媒体二进制上传，因此只需要备份 PostgreSQL。未来启用媒体卷后，数据库 dump 和媒体卷备份必须配对执行。
+PostgreSQL dump 包含 NAS 图片、OCR、AI 回执、家庭资料、采购价格和 HA 记录。还需配套保存数据库权限与应用密钥，绿联单 YAML 使用 `data/secrets.json`。App 核心 JSON 的覆盖范围见 [后端处理说明](06-backend-processing.md)。
 
 ## 10. 网络与公网
 

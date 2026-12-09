@@ -39,6 +39,45 @@ class MediaRepository {
           .get()
           .then(_toModels);
 
+  Future<Map<String, MediaAsset>> loadActiveByIds(List<String> ids) async {
+    final records = await (_database.select(_database.mediaAssets)
+          ..where((asset) => asset.id.isIn(ids) & asset.deletedAt.isNull()))
+        .get();
+    return {for (final asset in await _toModels(records)) asset.id: asset};
+  }
+
+  Future<List<MediaAsset>> loadPendingUploads(String scope) async {
+    final rows = await _database.customSelect('''
+      SELECT a.* FROM media_assets a
+      LEFT JOIN backend_media_state s ON s.asset_id=a.id
+      WHERE a.deleted_at IS NULL AND (
+        s.asset_id IS NULL OR (
+          s.scope_id=? AND s.state NOT IN ('deleting','deleted') AND (
+            s.state IN ('failed','uploading') OR EXISTS (
+              SELECT 1 FROM backend_media_reassign r
+              WHERE r.asset_id=a.id AND r.scope_id=s.scope_id
+            )
+          )
+        )
+      )
+    ''', variables: [Variable.withString(scope)]).get();
+    return [for (final row in rows) _toModel(_database.mediaAssets.map(row.data))];
+  }
+
+  Future<Set<String>> loadBlockedSyncIds(String scope, List<String> ids) async {
+    final placeholders = List.filled(ids.length, '?').join(',');
+    final rows = await _database.customSelect('''
+      SELECT asset_id FROM backend_media_state
+      WHERE asset_id IN ($placeholders) AND (scope_id<>? OR state IN ('deleting','deleted'))
+      UNION
+      SELECT id FROM media_assets WHERE id IN ($placeholders) AND deleted_at IS NOT NULL
+    ''', variables: [
+      ...ids.map(Variable.withString), Variable.withString(scope),
+      ...ids.map(Variable.withString),
+    ]).get();
+    return {for (final row in rows) row.read<String>('asset_id')};
+  }
+
   Future<MediaAsset> create({
     required String entityType,
     required String entityId,

@@ -1,6 +1,6 @@
 # AI CONTEXT
 
-> 2026-11-13源码现状：NAS必选、自动接入、离线只读缓存、AI/OCR由NAS执行；具体需求见REQUIREMENT第29节，设计见DESIGN第47节。历史日期记录中相冲突的单机/手机AI/手动初始化说明已被替代。实现不等于镜像、设备或NAS验收。
+> 2026-12-09 对照源码 `295b646` 更新。当前模式为 NAS 必选、自动接入、离线只读缓存，AI 与 OCR 由 NAS 执行。需求见 [REQUIREMENT](REQUIREMENT.md) 第 29、46～50 节，设计见 [DESIGN](DESIGN.md) 第 47、64～69 节。第 9 节的日期记录保留各自的历史环境。
 
 ## 1. 项目概览
 
@@ -10,19 +10,19 @@
 
 ## 2. 技术栈
 
-- Frontend：Flutter / Dart
-- NAS backend：Go 1.22 + PostgreSQL 19 部署基线；独立 Go module 位于 `backend/`
-- NAS deployment：生产 Compose 从公开 GHCR 拉取 `.env` 明确指定的固定版本标签或 digest；本地开发可通过 override 以 `backend/` 为独立 Docker build context；Compose 仅包含 `momo-backend` 与 `postgres`；生产入口为 `deploy/nas/docker-compose.yaml`，开发叠加文件为 `deploy/nas/docker-compose.local-build.yaml`
-- 2026-11-23 数据库容器源码更新：默认和 `with-postgres` 固定官方 PostgreSQL 19.0 多架构镜像，使用新卷 `postgres19_data:/var/lib/postgresql`，不接入或迁移旧卷。外部模板不管理数据库，可连接使用当前 `postgres:latest` 的 PG19；显式备份、恢复和更新要求固定的 PG19 client，与服务器主版本一致。真实 PG19 容器及 UGOS 验收另行记录。
+- Frontend：Flutter / Dart，CI 固定 Flutter 3.47.9。
+- NAS backend：Go 1.22，CI 固定 Go 1.22.8。独立 Go 模块位于 `backend/`，PostgreSQL 部署基线为 19。
+- NAS deployment：标准 `deploy/nas/docker-compose.yaml` 运行后端和 PostgreSQL，`.env` 指定固定镜像。本地开发使用 `docker-compose.local-build.yaml`。外部库模板只运行后端。绿联单 YAML 直接配置连接串和外部网络，内部密钥保存在 `data/secrets.json`；运维工具支持显式 `ugreen` 模式。见 [NAS 运维入口](../deploy/nas/OPERATIONS.md)。
+- 数据库容器：默认和 `with-postgres` 固定 PostgreSQL 19.0 多架构镜像，使用新卷 `postgres19_data:/var/lib/postgresql`。显式备份、恢复和更新要求固定的 PG19 client，且与实际服务器主版本一致。后端 CI 使用 `postgres:latest` 测试服务，部署环境按模板和现场版本核对。
 - 2026-11-10 容器启动源码更新：Dockerfile 默认以 root 执行 `start`，在监听前复用 migration runner 初始化专属空库或执行缺失迁移，之后进入 `serve` 只读门禁；`schema-check` 仍只读。有对象但无台账、台账缺口/未知版本/名称或checksum异常拒绝自动处理。此条替代历史“默认启动不迁移”的现状描述；具体发布和NAS验收另行核对，不能由源码推断。
 - 2026-11-11 默认端口源码更新：后端监听 `0.0.0.0:18473`，Docker EXPOSE 及四套 Compose 的容器端口统一18473，默认宿主映射 `18473:18473`；健康检查读取同一HTTP_ADDR。旧部署需同步调整原HTTP_ADDR、映射及宿主端口设置，保存的App连接地址不自动修改；发布和现场验收另行记录。
 - State：flutter_riverpod
 - Routing：go_router
-- Local database：Drift + SQLite
+- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0012`，wire schema/protocol 1/1。
 - Local notifications：flutter_local_notifications + timezone
 - Barcode / OCR：mobile_scanner；OCR由NAS Tesseract执行，手机仅暂存/上传/缓存结果（无MLKit依赖）
 - AI：NAS Compose配置兼容网关（含LiteLLM）、密钥和允许模型；手机仅选择模型别名，通过认证NAS接口调用
-- Platform validation：GitHub Actions；仓库不提交 Flutter 自动生成的 Android/iOS 壳
+- Platform validation：GitHub Actions；仓库通过脚本生成 Android/iOS 平台壳并注入图标和平台配置。
 - Compatibility baseline：最低 Android 16.0（API 36）和 iOS 27.0；平台壳由 CI 脚本生成后注入 Android API 36 minSdk、Android API 37 compile/target SDK 与 iOS 27.0 deployment target。
 
 ## 3. 当前结构
@@ -84,7 +84,7 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 
 ## 6. 当前实现状态
 
-已实现、验证待执行：商品/批次、库存列表和筛选、默认 FEFO 与指定批次消耗、自定义数量补充、报废二次确认、采购清单、历史、日期计算、主题、JSON 备份、本地提醒调度计划、提醒单条/批量确认及其备份恢复；实时相机/拍照/相册条码识别、可选外部条码查询与缓存、NAS商品和说明书图片、后端 OCR、NAS AI 的 OCR 草稿解析、库存问答和本地用量记录。
+源码已接入商品与批次、FEFO 与指定批次消耗、补充、报废、采购清单、NAS 普通操作历史、前台自动同步、核心 JSON 备份、提醒确认和本地通知。已执行的自动化和分版本设备验证见 [VALIDATION](VALIDATION.md)。
 
 2026-11-27 源码现状：扫码优先匹配家庭商品，未命中才使用本机缓存及已启用的条码库。支持从常见 GS1 元素串和未压缩 Digital Link 提取已编码的批号、生产日期和到期日，确认后填入草稿。小票通过 NAS OCR 和 AI 生成可编辑的多项清单，最终确认后事务入库。助手可按可用库存和待购数量列出做饭缺料、按近 30 天消耗和低库存阈值建议补货、列出临期批次和可用食材的做法，并在逐项核对后加入采购或确认多项消耗。克、毫升等与库存件数无法直接比较时列为待核对。真机扫码、小票和真实模型的识别效果另行验收。
 
@@ -92,11 +92,15 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 
 助手文字和图片问答通过 NAS 转发 Chat Completions 或 Responses 的 SSE 文字增量，能力标志为 `ai_streaming`。持久化回执后才发送最终结果，临时预览不写入 App 历史，结构化结果继续走原有校验与确认流程。反向代理需允许 SSE 实时转发。
 
-交互与维护规则：Android 系统返回优先关闭弹窗/返回子页，其他一级页回首页；首页首次返回提示“再按一次退出软件”，2 秒内再次返回才退出。一键清理须确认，仅清理条码缓存、AI 用量日志和无用图片；保留业务数据、服务配置、备份、在用图片及 1 天内的临时入库图片。统一工作流的发布包节点将相同的版本/构建号同时注入原生包和“关于”页；默认分支每次推送递增 patch 版本，并发推送使用运行序号避免标签冲突，重跑同一提交复用已有标签；本地自定义版本的编译参数见 README。
+- 助手会话菜单提供家庭资料、采购价格、家居事件与保养。支持按家庭日期核算多日菜单缺料，当前库存及待购记录参与核对。采购价格保存独立小票和明细，以整数最小货币单位记录金额。
+- 家庭创建者和管理员可配置耗材组、配方及程序联动。HA 订阅观察到完整洗衣周期后生成待确认建议。空调风速和媒体音量命令需要角色单独授权。配置与权限见 [HA 联动说明](nas/07-home-assistant-linkage.md)。
+- 「提醒日历」可导出 ICS。Android 可通过系统编辑器逐条添加日程，iOS 使用文件。关于页可打开 Flutter 第三方许可列表。
 
-NAS 阶段已实现 Go 后端基础能力：家庭账号与成员、同步设备、增量同步、库存命令、PostgreSQL migration、Home Assistant 外部连接/发现/实体权限/typed control，以及独立 Dockerfile、双服务 Compose、PostgreSQL 备份恢复与安全更新脚本。GitHub Actions 会在默认分支后端变更通过 Go 测试、vet 和双架构 Buildx 构建后发布公开 GHCR `latest`/`sha-<commit>` 镜像，并在正式产品 Release 发布 `vX.Y.Z` 镜像；NAS 生产部署必须在 `.env` 中固定到版本标签、`sha-<commit>` 或 digest，不使用 `latest` 作为默认部署值；首次发布后仍需在 GitHub Packages 将该包设为 Public。**历史基线记录（superseded，非 2026-10-07 工作区验收）**：此前记录 Go 测试、vet、Linux 二进制构建和静态契约检查通过；因本机无 Docker/PostgreSQL 客户端，镜像构建、Compose 启动、真实 migration/备份恢复、HA 实机联调及 Flutter 端到端联调仍为 `NOT_EXECUTED`。
+交互与维护规则：Android 系统返回优先关闭弹窗或返回子页，其他一级页返回今日页。今日页首次返回提示“再按一次退出软件”，2 秒内再次返回才退出。一键清理须确认，仅清理条码缓存、AI 用量日志和无用图片。发布包节点把相同版本与构建号注入原生包和关于页，重跑同一提交复用已有标签。
 
-说明书外部搜索和基于 NAS OCR 片段的问答已接入商品详情页；手机缓存 OCR 文本用于展示和同步。7/30/90 天统计服务与图表页面、采购建议基础、远端冲突 API 与最小解决 UI 已落地。社区共享数据仍未实现；snapshot 跨实体非全事务是 2026-09-27 基线，本批次原子写入改动见下方 2026-10-03 更新。部分实体同步与真实 NAS/HA/端到端联调仍需后续完成或验证。
+默认分支通过发布门禁后，工作流构建双架构后端镜像，写入版本、`latest` 和 `sha-<commit>` 标签，并发布同版本 Android 包及 NAS 部署资产。生产部署固定版本或 digest，`.env` 和绿联 YAML 分别按各自入口配置引用。
+
+说明书外部搜索和基于 NAS OCR 片段的问答已接入商品详情页。7/30/90 天统计、采购建议和远端冲突处理已有代码。归属冲突经用户二次确认可重置本机工作区，再加载当前家庭的数据。真实 NAS/HA 和双设备的验证范围见 [VALIDATION](VALIDATION.md)。
 
 ## 7. 开发规则
 

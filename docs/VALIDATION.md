@@ -2,7 +2,13 @@
 
 ## 原则
 
-长期工具链与本次临时SDK验证分开记录。2026-11-13本机使用已有隔离临时Flutter/Dart和Go工具链执行静态检查与测试；这些结果不作为Android/iOS构建、Release或NAS/设备验收。正式安装验收仍使用对应提交的发布制品。
+按提交、设备、制品和执行环境记录验证。历史工作区、CI 和真机记录各有适用范围。正式安装验收使用对应提交的发布制品。
+
+## 2026-12-09 文档同步（源码 `295b646`）
+
+- `PASSED`：核对源码、迁移、Compose、工作流和文档入口。`git diff --check` 及新增 Markdown 相对链接和锚点检查通过。
+- `PASSED`：平台壳生成脚本回归、OpenAPI 70 项路由检查、NAS 发布资产打包回归、NAS 脚本语法及 50 项本地回归。NAS 脚本测试使用替身验证 Docker 和 PostgreSQL 调用过程。
+- `NOT_EXECUTED`：本轮未重跑 Flutter、Go 全量套件、原生构建或远端 CI，未连接真实 PostgreSQL、NAS、HA 或设备。下方保留各批次实际结果。
 
 ## 2026-12-07 绿联单 YAML 运维（工作区）
 
@@ -91,8 +97,8 @@
 
 1. `prepare`：运行版本计算与平台壳脚本回归测试，计算发布版本并检测后端变更；
 2. 并行验证：
-   - `flutter-verify` 使用 Flutter stable，安装 Android 17 SDK platform，生成平台壳和 Drift 文件，执行 `flutter analyze`、`flutter test` 与 Android debug build；
-   - `ios-verify` 使用 `runs-on: xcode-27`，确认 iOS 27 SDK 可用，生成平台壳和 Drift 文件并执行 iOS unsigned build；
+   - `flutter-verify` 固定 Flutter 3.47.9，安装 Android 17 SDK platform，生成平台壳和 Drift 文件，执行 `flutter analyze`、`flutter test` 与 Android debug build；
+   - `ios-verify` 固定 Flutter 3.47.9，在 `xcode-27` runner 确认 iOS 27 SDK 可用，生成平台壳和 Drift 文件并执行无签名 iOS 构建；
    - `backend-verify` 使用 Go 1.22.8 和 `postgres:latest` service（PG19 部署基线），通过 `MOMO_TEST_DATABASE_URL` 运行 PostgreSQL 回归，再执行 `go vet ./...`。同一 job 构建当前 Docker 镜像，在临时 Compose 项目验证空库启动、注册、设备登记、登录与同步；
 3. `build-release-packages`：通过 `needs` 等待三项验证全部成功；默认分支的推送或手动运行构建版本化 APK/AAB 和 NAS 部署资产，生成 SHA256SUMS 并上传临时制品；
 4. `publish`：通过 `needs` 等待打包节点成功后，才允许推送 GHCR 镜像和创建/更新 GitHub Release。
@@ -112,7 +118,7 @@
 - iOS 最低支持版本：iOS 27.0；构建日志必须显示 deployment target 为 27.0，设备验收设备不得低于该版本。
 - 平台壳配置由 `scripts/ci/prepare-flutter-platforms.sh` 注入；本地脚本回归测试只能证明注入逻辑，不能替代 GitHub Actions 构建或真机验证。
 
-2026-12-02 至 2026-12-03 已完成小米 15 上 `0.12.119` 的部分真机验收，结果见本页对应记录。本机 Android/iOS 构建及完整设备矩阵仍为 `NOT_EXECUTED`。
+小米 15 已有 `0.12.119` 和 `0.12.121` 的部分真机记录。后者覆盖单条全天日程在系统编辑器中的保存。完整设备矩阵与批量 ICS 导入仍为 `NOT_EXECUTED`，各版本范围见本页对应记录。
 
 ## 当前NAS必选流程的设备验收（2026-11-13 制定）
 

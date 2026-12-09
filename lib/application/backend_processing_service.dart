@@ -5,7 +5,6 @@ import 'package:drift/drift.dart';
 
 import '../core/database/app_database.dart';
 import '../data/nas/nas_sync_api.dart';
-import '../data/nas/nas_api_error.dart';
 import '../data/repositories/media_repository.dart';
 import '../data/repositories/sync_workspace_repository.dart';
 import '../domain/models/recognition_models.dart';
@@ -15,6 +14,14 @@ import '../services/media_storage_service.dart';
 typedef BackendResolver = Future<NasSyncApi?> Function();
 
 class BackendProcessingService {
+  static const _mediaPageSize = 50;
+  static const _mediaPageBudget = 20;
+  static const _mediaRetryLimit = 5;
+  static const _mediaReadTimeout = Duration(seconds: 15);
+  static final _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
   BackendProcessingService(this.database, this.repository, this.storage,
       {required this.resolveApi, required this.scopeId});
   final AppDatabase database;
@@ -24,15 +31,18 @@ class BackendProcessingService {
   final String? Function() scopeId;
 
   Future<void> _state(String id, String scope, String state, {String? error}) async {
-    await database.customStatement('''INSERT INTO backend_media_state
+    final changed = await database.customUpdate('''INSERT INTO backend_media_state
       (asset_id,scope_id,state,error,updated_at) VALUES (?,?,?,?,?)
       ON CONFLICT(asset_id) DO UPDATE SET state=excluded.state,
       error=excluded.error,updated_at=excluded.updated_at
-      WHERE backend_media_state.scope_id=excluded.scope_id''',
-      [id, scope, state, error, DateTime.now().toUtc().toIso8601String()]);
-    // Notify existing media streams after raw side-table updates.
-    await database.customUpdate('UPDATE media_assets SET mime_type=mime_type WHERE id=?',
-      variables: [Variable.withString(id)], updates: {database.mediaAssets});
+      WHERE backend_media_state.scope_id=excluded.scope_id
+        AND (backend_media_state.state IS NOT excluded.state OR
+             backend_media_state.error IS NOT excluded.error)''',
+      variables: [
+        Variable.withString(id), Variable.withString(scope), Variable.withString(state),
+        Variable<String>(error), Variable.withString(DateTime.now().toUtc().toIso8601String()),
+      ]);
+    if (changed != 0) database.notifyUpdates({TableUpdate.onTable(database.mediaAssets)});
   }
 
   Future<String> _scope(NasSyncApi api) async {
@@ -63,12 +73,32 @@ class BackendProcessingService {
       final id = row.read<String>('asset_id');
       await api.processingRequest('/media/$id/delete');
       api.assertCurrentSession();
-      await _state(id, scope, 'deleted');
+      final locals = await repository.loadActiveByIds([id]);
+      await _deleteCachedMedia(api, id, scope, locals[id]);
     }
   }
 
   Future<void> upload(NasSyncApi api, MediaAsset asset) async {
     final scope = await _scope(api);
+    await _upload(api, asset, scope);
+  }
+
+  Future<void> flushUploads(NasSyncApi api) async {
+    final scope = await _scope(api);
+    var failed = false;
+    for (final asset in await repository.loadPendingUploads(scope)) {
+      try {
+        await _upload(api, asset, scope);
+      } catch (_) {
+        api.assertCurrentSession();
+        failed = true;
+      }
+    }
+    if (failed) throw StateError('部分图片尚未上传，请稍后重试。');
+  }
+
+  Future<void> _upload(NasSyncApi api, MediaAsset asset, String scope) async {
+    api.assertCurrentSession();
     final state = await database.customSelect(
       'SELECT scope_id,state FROM backend_media_state WHERE asset_id=?',
       variables: [Variable.withString(asset.id)]).getSingleOrNull();
@@ -182,84 +212,188 @@ class BackendProcessingService {
     }
   }
 
-  /// Pull all media for one entity, then download into the local display cache.
-  /// Tombstones remove cached bytes; absence from a page never implies deletion.
-  Future<void> refreshEntity(NasSyncApi api, String kind, String id) async {
-    final scope = await _scope(api);
-    var after = '';
-    var hadFailures = false;
-    for (var page = 0; page < 100; page++) {
-      final response = await api.processingRequest('/media', method: 'GET',
-        queryParameters: {'entity_type': kind, 'entity_id': id, 'after': after});
-      final rows = (response['assets'] as List).cast<Map<String, dynamic>>();
-      final locals = {for (final asset in (id.isEmpty ? await repository.loadAllActive() : await repository.loadForEntity(entityType: kind, entityId: id))) asset.id: asset};
-      for (final row in rows) {
+  Future<void> _deleteCachedMedia(
+    NasSyncApi api, String id, String scope, MediaAsset? local,
+  ) async {
+    api.assertCurrentSession();
+    if (local != null) await storage.deleteIfExists(local.localPath);
+    await database.transaction(() async {
+      api.assertCurrentSession();
+      if (local != null) await repository.markDeleted(id);
+      await _state(id, scope, 'deleted');
+    });
+  }
+
+  /// Storage maintenance can repair unexpected loss of already synced files.
+  Future<void> queueMissingProductFiles(Iterable<MediaAsset> assets) async {
+    final owner = await SyncWorkspaceRepository(database).readOwner();
+    if (owner == null) return;
+    for (final asset in assets) {
+      if (asset.entityType == 'product' &&
+          const {'synced', 'ocr_processing', 'ocr_failed', 'ocr_complete'}.contains(asset.backendState) &&
+          !await File(asset.localPath).exists()) {
+        await _state(asset.id, owner.familyId, 'download_failed', error: '本机图片缺失，等待同步恢复');
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchMedia(NasSyncApi api, String id) =>
+      api.processingRequest('/media/$id', method: 'GET', timeout: _mediaReadTimeout);
+
+  Future<void> _applyProductMedia(
+    NasSyncApi api, String scope, Map<String, dynamic> row, MediaAsset? local, {
+    bool includesContent = false,
+  }) async {
+    api.assertCurrentSession();
+    final id = row['id'] as String;
+    if (row['deleted_at'] != null) {
+      await _deleteCachedMedia(api, id, scope, local);
+      return;
+    }
+
+    StoredImageFile? downloaded;
+    if (local == null || !await File(local.localPath).exists()) {
+      final full = includesContent
+          ? row
+          : await _fetchMedia(api, id);
+      api.assertCurrentSession();
+      if (full['id'] != id || full['entity_type'] != 'product' ||
+          full['entity_id'] != row['entity_id']) {
+        throw const FormatException('后端图片关联不匹配。');
+      }
+      if (full['deleted_at'] != null) {
+        await _deleteCachedMedia(api, id, scope, local);
+        return;
+      }
+      row = full;
+      downloaded = await storage.storeBackendImage(id, base64Decode(full['content'] as String));
+    }
+    final image = downloaded;
+    final entityId = row['entity_id'] as String;
+    final associationChanged = local != null && (local.entityType != 'product' || local.entityId != entityId);
+    final state = switch (row['ocr_status']) {
+      'pending' => 'synced',
+      'processing' => 'ocr_processing',
+      'failed' => 'ocr_failed',
+      'complete' => 'ocr_complete',
+      _ => throw const FormatException('后端图片识别状态无效。'),
+    };
+    final text = state == 'ocr_complete' ? (row['ocr_text'] as String).trim() : null;
+    final changedText = text != null && (local?.ocrText ?? '') != text ? text : null;
+    if (image == null && !associationChanged && changedText == null &&
+        local != null && local.backendState == state && local.backendError == null) {
+      return;
+    }
+
+    await database.transaction(() async {
+      api.assertCurrentSession();
+      if (image != null) {
+        await repository.cacheRemote(id: id, entityType: 'product', entityId: entityId,
+          type: MediaAssetType.fromStorageValue(row['media_type'] as String),
+          localPath: image.path, mimeType: image.mimeType, sizeBytes: image.sizeBytes,
+          sha256: image.sha256, createdAt: DateTime.parse(row['created_at'] as String));
+      } else if (associationChanged) {
+        await (database.update(database.mediaAssets)..where((asset) => asset.id.equals(id)))
+            .write(MediaAssetsCompanion(entityType: const Value('product'), entityId: Value(entityId)));
+      }
+      if (changedText != null) await repository.updateOcr(id, changedText);
+      await _state(id, scope, state);
+    });
+  }
+
+  Future<bool> _retryMediaDownloads(NasSyncApi api, String scope) async {
+    final failed = await database.customSelect('''
+      SELECT asset_id FROM backend_media_state
+      WHERE scope_id=? AND state='download_failed'
+      ORDER BY updated_at,asset_id LIMIT ?
+    ''', variables: [Variable.withString(scope), Variable.withInt(_mediaRetryLimit + 1)]).get();
+    if (failed.isEmpty) return false;
+    final ids = failed.take(_mediaRetryLimit).map((row) => row.read<String>('asset_id')).toList();
+    final locals = await repository.loadActiveByIds(ids);
+    final blocked = await repository.loadBlockedSyncIds(scope, ids);
+    var hasFailures = failed.length > ids.length;
+    for (final id in ids) {
+      api.assertCurrentSession();
+      if (blocked.contains(id)) {
+        await _state(id, scope, 'deleted');
+        continue;
+      }
+      try {
+        final row = await _fetchMedia(api, id);
+        if (row['id'] != id || row['entity_type'] != 'product') {
+          throw const FormatException('后端图片关联不匹配。');
+        }
+        await _applyProductMedia(api, scope, row, locals[id], includesContent: true);
+      } catch (_) {
         api.assertCurrentSession();
-        final assetId = row['id'] as String;
-        if (assetId.compareTo(after) <= 0 || row['entity_type'] != kind || (id.isNotEmpty && row['entity_id'] != id)) {
+        hasFailures = true;
+        // Retry other failures first on the next run if the queue exceeds one page.
+        await database.customStatement('UPDATE backend_media_state SET updated_at=? WHERE asset_id=? AND scope_id=?',
+          [DateTime.now().toUtc().toIso8601String(), id, scope]);
+      }
+    }
+    return hasFailures;
+  }
+
+  Future<void> refreshProducts(NasSyncApi api) async {
+    final scope = await _scope(api);
+    final key = 'sync_product_media_cursor:$scope';
+    final saved = await (database.select(database.appSettings)..where((row) => row.key.equals(key)))
+        .getSingleOrNull();
+    var after = int.tryParse(saved?.value ?? '') ?? 0;
+    var hadFailures = await _retryMediaDownloads(api, scope);
+    for (var page = 0; page < _mediaPageBudget; page++) {
+      final response = await api.processingRequest('/media/changes', method: 'GET',
+        queryParameters: {'after': '$after'}, timeout: _mediaReadTimeout);
+      final rows = (response['assets'] as List).cast<Map<String, dynamic>>();
+      final next = response['next_cursor'] as int;
+      final hasMore = response['has_more'] as bool;
+      var previous = after;
+      final ids = <String>{};
+      for (final row in rows) {
+        final cursor = row['cursor'] as int;
+        final id = row['id'] as String;
+        if (cursor <= previous || !ids.add(id) || !_uuidPattern.hasMatch(id) ||
+            row['entity_type'] != 'product' || row['entity_id'] is! String) {
           throw const FormatException('后端媒体分页无效。');
         }
-        after = assetId;
-        final local = locals[assetId];
-        try {
-        if (row['deleted_at'] != null) {
-          if (local != null) {
-            await repository.markDeleted(assetId);
-            await storage.deleteIfExists(local.localPath);
-          }
-          await _state(assetId, scope, 'deleted');
-          continue;
-        }
-        if (local == null || !await File(local.localPath).exists()) {
-          final full = await api.processingRequest('/media/$assetId', method: 'GET');
-          api.assertCurrentSession();
-          if (full['deleted_at'] != null) continue;
-          if (full['id'] != assetId || full['entity_type'] != kind || full['entity_id'] != row['entity_id']) {
-            throw const FormatException('后端图片关联不匹配。');
-          }
-          final content = base64Decode(full['content'] as String);
-          final stored = await storage.storeBackendImage(assetId, content);
-          api.assertCurrentSession();
-          if (local == null) {
-            await repository.cacheRemote(id: assetId, entityType: kind, entityId: row['entity_id'] as String,
-              type: MediaAssetType.fromStorageValue(full['media_type'] as String),
-              localPath: stored.path, mimeType: stored.mimeType, sizeBytes: stored.sizeBytes,
-              sha256: stored.sha256, createdAt: DateTime.parse(full['created_at'] as String));
-          } else {
-            await (database.update(database.mediaAssets)..where((m) => m.id.equals(assetId)))
-              .write(MediaAssetsCompanion(localPath: Value(stored.path)));
-          }
-        }
-        if (row['ocr_status'] == 'complete') {
-          await repository.updateOcr(assetId, row['ocr_text'] as String);
-        }
-        await _state(assetId, scope, row['ocr_status'] == 'complete' ? 'ocr_complete' :
-          row['ocr_status'] == 'processing' ? 'ocr_processing' :
-          row['ocr_status'] == 'failed' ? 'ocr_failed' : 'synced');
-        } catch (_) {
-          api.assertCurrentSession();
-          hadFailures = true;
-          await _state(assetId, scope, 'download_failed', error: '图片尚未恢复，其余图片继续同步');
-        }
+        previous = cursor;
       }
-      if (rows.length < 50) {
+      if (next != previous || rows.length > _mediaPageSize ||
+          (hasMore && rows.length != _mediaPageSize)) {
+        throw const FormatException('后端媒体分页无效。');
+      }
+      if (ids.isNotEmpty) {
+        final batch = ids.toList();
+        final locals = await repository.loadActiveByIds(batch);
+        final blocked = await repository.loadBlockedSyncIds(scope, batch);
+        for (final row in rows) {
+          api.assertCurrentSession();
+          final id = row['id'] as String;
+          if (blocked.contains(id)) continue;
+          try {
+            await _applyProductMedia(api, scope, row, locals[id]);
+          } catch (_) {
+            api.assertCurrentSession();
+            hadFailures = true;
+            await _state(id, scope, 'download_failed', error: '图片尚未恢复，其余图片继续同步');
+          }
+        }
+        // Each record was applied or staged for retry before advancing. On a
+        // crash before this write, replaying the same page is safe.
+        await api.assertProcessingSession();
+        await database.customStatement('''
+          INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+        ''', [key, '$next', DateTime.now().millisecondsSinceEpoch ~/ 1000]);
+        after = next;
+      }
+      if (!hasMore) {
         if (hadFailures) throw StateError('部分图片尚未恢复，请稍后重试。');
         return;
       }
     }
-    throw StateError('图片较多，请再次刷新以继续。');
-  }
-
-  Future<void> refreshProducts(NasSyncApi api) async {
-    try {
-      await refreshEntity(api, 'product', '');
-    } on NasApiError catch (error) {
-      // Older NAS versions require an entity ID. Preserve their compatibility
-      // while current servers use one family-wide metadata pagination stream.
-      if (error.statusCode != 400 && error.statusCode != 404) rethrow;
-      final products = await (database.select(database.products)..where((p) => p.deletedAt.isNull())).get();
-      for (final product in products) { await refreshEntity(api, 'product', product.id); }
-    }
+    throw StateError('图片同步尚未完成，下次从已保存的进度继续。');
   }
 
   Future<void> syncHistory(NasSyncApi api) async {

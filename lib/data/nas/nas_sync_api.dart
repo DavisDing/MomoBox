@@ -288,10 +288,11 @@ class NasSyncApi {
   Future<Map<String, dynamic>> processingRequest(String path, {
     String method = 'POST', Map<String, dynamic>? body,
     Map<String, String>? queryParameters,
+    Duration timeout = const Duration(seconds: 100),
   }) async {
     await assertProcessingSession();
     final result = await _sendJson(method: method, path: path, body: body,
-      queryParameters: queryParameters, timeout: const Duration(seconds: 100),
+      queryParameters: queryParameters, timeout: timeout,
       requestGuard: assertProcessingSession);
     await assertProcessingSession();
     return result;

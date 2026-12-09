@@ -57,7 +57,16 @@ dc run --rm --no-deps momo-backend schema-check
 ### 启动故障定位
 
 - `SQLSTATE 3D000` 表示目标数据库不存在。核对 `DATABASE_URL` 的实例地址和路径里的库名，连接同一实例的 `postgres` 管理库，确认专属库已创建且目标角色可以登录，再启动后端。
-- `applied migration checksum does not match the file` 表示现有库的迁移台账与镜像不一致。开发期可新建一个专属空库，例如 `momobox_dev`，将 `DATABASE_URL` 的库名改为新库后重新创建后端容器。原库可留待核对或备份。保留业务数据的部署需先核对创建该库的原镜像及备份。
+- `applied migration checksum does not match the file` 表示现有库执行过的 SQL 与镜像内的文件不同。需要保留业务数据时，先核对创建原库的镜像和备份。
+
+开发期无需迁移旧数据时，可以沿用原库名和 `DATABASE_URL`。先在 UGOS 停止 `momo-backend`，断开旧库的其他连接。用管理员连接同一实例的 `postgres` 管理库，开启自动提交并逐条执行。`momobox` 和 `momobox_user` 分别替换为 `DATABASE_URL` 中的库名和数据库角色，`momobox_old` 使用尚未占用的名称。
+
+```sql
+ALTER DATABASE momobox RENAME TO momobox_old;
+CREATE DATABASE momobox OWNER momobox_user TEMPLATE template0;
+```
+
+启动 `momo-backend`，后端会在同名空库中自动建表。原库以改名后的名称留存。看到 `Database migrations ready; starting server.` 后再检查健康状态。
 
 等后端 healthy 后，访问 `http://NAS地址:18473/api/v1/health`（改过映射端口时使用新端口）。健康接口不代表完整业务验收。
 

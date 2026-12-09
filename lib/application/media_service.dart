@@ -134,9 +134,7 @@ class MediaService {
     final service = backend;
     var failed = false;
     try { await service.flushDeletes(api); } catch (_) { api.assertCurrentSession(); failed = true; }
-    for (final asset in await _repository.loadAllActive()) {
-      try { await service.upload(api, asset); } catch (_) { api.assertCurrentSession(); failed = true; }
-    }
+    try { await service.flushUploads(api); } catch (_) { api.assertCurrentSession(); failed = true; }
     await service.refreshProducts(api);
     if (failed) throw StateError('部分图片未完成同步，请查看图片状态后重试。');
   });
@@ -146,7 +144,9 @@ class MediaService {
   }) =>
       _runSerialized(() async {
         // Missing phone cache files never mean the NAS original was deleted.
-        final references = (await _repository.loadAllActive()).map((a)=>a.localPath).toSet();
+        final assets = await _repository.loadAllActive();
+        await backend.queueMissingProductFiles(assets);
+        final references = assets.map((asset) => asset.localPath).toSet();
         return MediaCleanupReport(deletedFiles:await _storage.deleteUnreferenced(references),deletedMetadata:0);
       });
 

@@ -99,11 +99,14 @@ func NormalizeImage(raw []byte) ([]byte, error) {
 
 const assetColumns = `id::text,entity_type,entity_id::text,media_type,source_sha256,content,mime_type,size_bytes,ocr_status,ocr_text,ocr_error,created_at,deleted_at`
 
+var assetMetadataColumns = strings.Replace(assetColumns, "source_sha256,content,", "source_sha256,NULL::bytea,", 1)
+
 type scanner interface{ Scan(...any) error }
 
-func scanAsset(row scanner) (Asset, error) {
+func scanAsset(row scanner, extra ...any) (Asset, error) {
 	var a Asset
-	err := row.Scan(&a.ID, &a.EntityType, &a.EntityID, &a.MediaType, &a.SHA256, &a.Content, &a.MimeType, &a.SizeBytes, &a.OCRStatus, &a.OCRText, &a.OCRError, &a.CreatedAt, &a.DeletedAt)
+	fields := []any{&a.ID, &a.EntityType, &a.EntityID, &a.MediaType, &a.SHA256, &a.Content, &a.MimeType, &a.SizeBytes, &a.OCRStatus, &a.OCRText, &a.OCRError, &a.CreatedAt, &a.DeletedAt}
+	err := row.Scan(append(fields, extra...)...)
 	return a, err
 }
 func (s *Service) Get(ctx context.Context, family, id string) (Asset, error) {
@@ -177,7 +180,7 @@ func (s *Service) List(ctx context.Context, family, kind, id, after string) ([]A
 	if !(validEntity(kind, id) || (kind == "product" && id == "")) || (after != "" && !UUID(after)) {
 		return nil, ErrInvalid
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+strings.Replace(assetColumns, "source_sha256,content,", "source_sha256,NULL::bytea,", 1)+` FROM media_assets WHERE family_id=$1::uuid AND entity_type=$2 AND ($3='' OR entity_id=NULLIF($3,'')::uuid) AND ($4='' OR id>NULLIF($4,'')::uuid) ORDER BY id LIMIT 50`, family, kind, id, after)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+assetMetadataColumns+` FROM media_assets WHERE family_id=$1::uuid AND entity_type=$2 AND ($3='' OR entity_id=NULLIF($3,'')::uuid) AND ($4='' OR id>NULLIF($4,'')::uuid) ORDER BY id LIMIT 50`, family, kind, id, after)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +195,48 @@ func (s *Service) List(ctx context.Context, family, kind, id, after string) ([]A
 		result = append(result, a)
 	}
 	return result, rows.Err()
+}
+
+type MediaChange struct {
+	Asset
+	Cursor int64 `json:"cursor"`
+}
+
+type MediaChangePage struct {
+	Assets     []MediaChange `json:"assets"`
+	NextCursor int64         `json:"next_cursor"`
+	HasMore    bool          `json:"has_more"`
+}
+
+func (s *Service) ProductMediaChanges(ctx context.Context, family string, after int64) (MediaChangePage, error) {
+	const limit = 50
+	page := MediaChangePage{Assets: make([]MediaChange, 0), NextCursor: after}
+	if after < 0 {
+		return page, ErrInvalid
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+assetMetadataColumns+`, c.cursor
+FROM product_media_sync c
+JOIN media_assets a ON a.family_id=c.family_id AND a.id=c.asset_id
+WHERE c.family_id=$1::uuid AND c.cursor>$2 AND a.entity_type='product'
+ORDER BY c.cursor LIMIT $3`, family, after, limit+1)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(page.Assets) == limit {
+			page.HasMore = true
+			break
+		}
+		var change MediaChange
+		change.Asset, err = scanAsset(rows, &change.Cursor)
+		if err != nil {
+			return page, err
+		}
+		page.Assets = append(page.Assets, change)
+		page.NextCursor = change.Cursor
+	}
+	return page, rows.Err()
 }
 func (s *Service) Delete(ctx context.Context, family, id string) error {
 	if !UUID(id) {

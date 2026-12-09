@@ -4,7 +4,7 @@
 
 ## 数据与兼容
 
-- Go migration `0010_media_and_operation_history.sql` 为追加迁移，不改旧迁移校验和。现有 consumption_records 增加独立 identity 游标、提交排序锁和可空 client_occurred_at；旧记录仍可读，客户端事件时间与服务器记录时间分开保存。历史读取不重放库存命令。
+- `0010_media_and_operation_history.sql` 定义 `consumption_records` 的独立 identity 游标、提交排序锁和 `client_occurred_at`。客户端事件时间与服务器记录时间分别保存，读取历史不会重放库存命令。当前开发库还在 `0010` 初始化家庭资料和小票表，校验和不同的旧开发库使用新的专属空库。见 [迁移说明](../../backend/migrations/README.md)。
 - 新增 media_assets、media_tombstones、processing_ai_results。图片正规化后的 JPEG 字节、OCR文本/来源/状态/失败、AI结果均在 PostgreSQL 内。标准数据库备份包含这些表，不另引入文件卷；数据库体积会随图片增加。
 - Drift schema 6→7 只增加 backend_media_state、backend_media_reassign、stock_movement_sources 三张辅助表，保留原图片、业务流水和核心备份格式。本轮NAS必选/模型目录不新增schema。新辅助表不进入核心JSON备份，历史恢复游标使用已有 `sync_` 排除前缀。
 - 核心JSON仍不携带图片、OCR、后端凭据或同步现场；在相同NAS/家庭恢复图片需重新登录由App自动核对原绑定并完成库存同步。数据库迁移降级前备份；旧App忽略新侧表，旧后端镜像的schema门禁可能拒绝新库，不能删表伪造回退。正式灾备切换仍不在本次范围。
@@ -36,10 +36,11 @@ MAX_REQUEST_BODY_BYTES=12582912
 
 | 接口 | 行为 |
 | --- | --- |
-| GET /api/v1/capabilities | 新增 operation_history/media_upload/backend_ocr/backend_ai；wire schema/protocol仍为1/1 |
+| GET /api/v1/capabilities | 包含 `operation_history`、`media_upload`、`backend_ocr`、`backend_ai`、`ai_image_input` 和 `ai_streaming`。wire schema/protocol 为 1/1。 |
 | GET /api/v1/inventory/history?after=0&until=0&limit=100 | 按家庭分页；首次冻结高水位，返回 records/next_cursor/until/has_more；上限500 |
 | POST /api/v1/media/upload | id/entity_type/entity_id/media_type/content(base64)，可选旧ocr_text；幂等UUID与原文件SHA；不接受同ID不同图片或复活墓碑 |
-| GET /api/v1/media?entity_type=product&entity_id=UUID&after=UUID | 每页最多50条元数据（含墓碑），不读取图片字节；客户端按UUID继续，下一轮从头重查新增/更新 |
+| GET /api/v1/media/changes?after=0 | 当前家庭商品图片增量，同步元数据、OCR 和删除记录。每页最多 50 条，返回 assets/next_cursor/has_more，不读取图片字节。 |
+| GET /api/v1/media?entity_type=product&entity_id=UUID&after=UUID | 按关联对象和 UUID 列出媒体元数据，每页最多 50 条。 |
 | GET /api/v1/media/UUID | 取单张图片及处理状态；已删图片不返回字节 |
 | POST /api/v1/media/UUID/ocr | 执行后端OCR，pending/processing/complete/failed；完成结果幂等复用，崩溃租约2分钟后可重试 |
 | POST /api/v1/media/UUID/delete | 删除字节和OCR、保留墓碑；上传未知结果也先记录删除意图 |
@@ -54,6 +55,8 @@ MAX_REQUEST_BODY_BYTES=12582912
 
 模型请求到达当前后端后记录`ai_models_lookup`，包含request_id、result、upstream_status、model_count、duration_ms；日志不包含密钥、地址、响应正文。沿用容器标准错误输出，无另建日志文件。可在Docker项目日志或`docker compose logs --tail=50 momo-backend`查看。若App的家庭/设备连接尚未就绪，请求会在本机拦截，后端没有该请求日志；旧镜像没有此诊断事件。模型目录失败不等于密钥错误，LiteLLM容器停止也会导致无法连接。
 
+家庭资料与采购价格通过认证后的 `/api/v1/household/records` 和 `/api/v1/household/receipts` 保存与检索。同家庭的资料图片复用 NAS 媒体库；已确认的采购价格存储小票及明细的币种和整数最小货币单位，后端核对行实付合计后写入。价格记录独立于库存入库。请求字段及角色约束见 [OpenAPI 契约](02-api-contract.yaml)。
+
 ## 移动端流程
 
 1. 首次填写NAS并登录/注册后，App自动创建首家庭或凭邀请码加入、登记设备、绑定工作区并初始化远端同步。处理请求仍核验原NAS/账号/家庭/设备；身份失效或归属不匹配时停止，不调用手机OCR或旧手机AI凭据。
@@ -62,7 +65,7 @@ MAX_REQUEST_BODY_BYTES=12582912
 4. 上传、OCR进行中、完成、失败和删除待同步有独立状态；UI沿用原工具行、图片列表、提示和草稿确认。草稿转商品先持久化本机关联及后端待办，网络恢复后补传关联。
 5. 库存同步落地后恢复普通操作历史；每页历史与游标同SQLite事务提交，不修改库存数量。通过 operation_id+batch_id 匹配新本机流水，删除对应乐观记录并存服务端稳定ID。旧版有保留outbox且事件/批次/数量精确唯一匹配时可关联；证据缺失时不按时间近似删除历史，可能需要人工核对旧重复项。
 6. AI仍由手机组装合法参数表和已授权上下文，后端负责模型调用及结果持久化；手机做返回校验、展示和用户确认，既有写操作执行前复检不变。切换到后端发送需单独确认上下文授权。AI失败不自动执行业务；未知推理结果不自动再次收费，同request_id返回已存回执，失败/崩溃需用户显式新请求。
-7. 同步媒体采用按现有商品逐页刷新，非后台常驻服务；App退后台、离线、处理失败时可能延后，需前台恢复或手动同步。不存在跨账号迁移、改绑或多工作区入口。
+7. 商品图片在库存同步后增量拉取。每页应用成功或记录失败待办后保存家庭游标，达到单轮 20 页后，下次前台或手动同步接着处理。单图下载失败会独立重试，其他图片继续应用。首次部署增量同步时先更新 NAS 镜像并应用 `0013`，再更新 App。
 
 ## 验收边界
 
@@ -70,7 +73,7 @@ MAX_REQUEST_BODY_BYTES=12582912
 
 AI_CONTEXT已将当前源码边界更新为NAS必选；该更新不代表设备或真实供应商验收，历史双模式说明已被替代。
 
-2026-11-03审计续修：库存同步成功后，历史/媒体失败独立记为持久警告，下一轮重试不撤销已提交库存游标。零数量discard可进入历史；相同operation_id+batch_id关联更新为服务端稳定ID。媒体单项失败保留状态并继续其他项；会话失效时保留本机暂存/删除待办。家庭商品媒体支持entity_id为空的单流元数据分页，旧NAS返回400/404时保留逐商品兼容入口。本机媒体状态批量读取，避免逐图查询。
+库存同步成功后，历史或媒体失败独立记为持久警告，下一轮重试保留已提交的库存游标。零数量 discard 可进入历史，相同 operation_id+batch_id 的关联更新为服务端稳定 ID。媒体增量按页读取本机状态，已确认的上传不会重新进入逐图上传流程。会话失效时保留本机暂存和删除待办。
 
 AI只有本次INSERT真正创建回执的调用者可启动推理。旧processing/running/failed请求不会自动重跑，未知结果返回HTTP409 AI_RESULT_UNKNOWN；需用户核对后显式新请求。网络/5xx/读取或成功响应解析异常均不自动切另一供应商。client_occurred_at仅随新流水INSERT保存，不批量修改历史。图片product关联在事务内核对家庭归属，草稿重关联也校验目标家庭商品。
 

@@ -2,15 +2,15 @@
 
 本目录只部署 `momo-backend` 和 PostgreSQL。生产 NAS 从 GitHub Container Registry（GHCR）拉取由 `.env` 明确指定的、可追溯的版本标签或 digest；不再默认使用可变的 `latest`。Home Assistant 是外部服务，由后端通过家庭管理员配置的地址和加密 Token 访问；模型运行器不在本 Compose 中，NAS 后端连接部署者配置的外部 AI 网关；手机只选择 NAS 提供的模型。
 
-**自带数据库现为 PostgreSQL 19.0。** 新卷 `postgres19_data` 挂到 `/var/lib/postgresql`，首次启动是空库。不要用此 Compose 或 `update.sh` 给有数据的旧大版本部署原地升级；它不会接入、迁移或删除旧卷。若要保留旧数据，另行备份并验证迁移。只想复用已有 `postgres:latest` 实例时，选下文的外部模板。
+**自带数据库模板固定 PostgreSQL 19.0。** 新卷 `postgres19_data` 挂到 `/var/lib/postgresql`，首次启动是空库。已有数据的 PostgreSQL 大版本迁移需另行备份和验证。复用已有 PostgreSQL 19 时，可选需 `.env` 的 [外部库模板](variants/README.md)，或直接在 UGOS 导入 [绿联单 YAML 模板](ugreen-v0.12.67/README.md)。
 
 ## 镜像与版本策略
 
 生产 Compose **不提供 `latest` 默认值**。必须在 `.env` 中显式设置镜像和应用版本，例如：
 
 ```dotenv
-MOMO_BACKEND_IMAGE=ghcr.io/davisding/momobox-backend:v0.1.0
-APP_VERSION=v0.1.0
+MOMO_BACKEND_IMAGE=ghcr.io/davisding/momobox-backend:vX.Y.Z
+APP_VERSION=vX.Y.Z
 ```
 
 也可以使用 CI 生成的不可变提交标签，或更严格地使用 digest：
@@ -23,9 +23,11 @@ APP_VERSION=sha-abc1234
 
 CI 仍可发布 `latest` 作为人工选择的便利别名，但生产部署必须在 `.env` 中固定到版本标签或 digest。镜像支持 `linux/amd64` 与 `linux/arm64`，Docker 会按 NAS CPU 架构自动选择正确的镜像。
 
-正式发布会同时保留版本标签，例如 `ghcr.io/davisding/momobox-backend:v0.1.0`。遇到问题时，将 `.env` 中的 `MOMO_BACKEND_IMAGE` 和 `APP_VERSION` 一起改为已知版本，再运行更新脚本回退应用镜像。GHCR 包需要在首次发布后由仓库管理员在 GitHub Packages 中设为 **Public**，公开包允许 NAS 匿名拉取。
+版本化 Release 对应同版本后端镜像。回退前先核对旧镜像能否读取当前迁移台账。公开的 GHCR 包允许 NAS 匿名拉取。
 
 ## 绿联 NAS（UGOS）Docker Compose
+
+本节为自带数据库的标准部署。若绿联已有 PostgreSQL 19，单 YAML 模板只启动后端，初始化和备份说明见 [绿联外部库部署](ugreen-v0.12.67/README.md)。备份、候选恢复与更新使用显式 `ugreen` 模式，见 [NAS 运维入口](OPERATIONS.md)。
 
 `docker-compose.yaml` 使用标准 Compose 规范，可直接在绿联 NAS 的 **Docker → 项目 → 创建项目** 中导入或粘贴。请将 `docker-compose.yaml` 与 `.env` 放在同一个项目目录；如果 UGOS 页面不自动读取 `.env`，就在项目的环境变量设置中逐项填写同名变量。不要把 `docker-compose.local-build.yaml` 导入 NAS，它只用于开发机本地构建。
 
@@ -65,13 +67,13 @@ openssl rand -hex 16  # HA_TOKEN_ENCRYPTION_KEY：输出恰好 32 个 ASCII 字�
 
 `POSTGRES_PASSWORD` 与 `DATABASE_URL` 中的密码必须一致；密码包含特殊字符时，需要在 `DATABASE_URL` 中进行 URL 编码。生产 Compose 要求显式设置 `MOMO_BACKEND_IMAGE` 和 `APP_VERSION`，不得留空；默认映射 `18473:18473`，容器内后端监听 `18473`，宿主机端口通过 `MOMO_BACKEND_PORT` 修改。更新现有部署时同步检查旧 `.env` 的宿主端口及 NAS 中保存的映射。
 
-3. 在 NAS 的部署目录执行：
+3. 在 NAS 的部署目录启动服务：
 
 ```sh
-./scripts/update.sh
+docker compose up -d
 ```
 
-4. 脚本会创建并启动 PostgreSQL 19，等待正式实例监听 TCP 后再执行备份和初始化。`momo-backend` 的 Docker healthcheck 变为 `healthy` 后才报告成功；也可访问 `GET /api/v1/health`，确认 HTTP 200 且 `database` 为 `ok`。
+4. Compose 启动 PostgreSQL 19 并等待正式实例监听 TCP。配套后端镜像的 `start` 入口会初始化空库。等待 `momo-backend` 变为 `healthy`，访问 `GET /api/v1/health`，确认 HTTP 200 且 `database` 为 `ok`。已有数据库更新按下节运维流程执行。
 
 ## 安全更新到指定镜像
 
@@ -98,8 +100,8 @@ openssl rand -hex 16  # HA_TOKEN_ENCRYPTION_KEY：输出恰好 32 个 ASCII 字�
 编辑 `.env`：
 
 ```dotenv
-MOMO_BACKEND_IMAGE=ghcr.io/davisding/momobox-backend:v0.1.0
-APP_VERSION=v0.1.0
+MOMO_BACKEND_IMAGE=ghcr.io/davisding/momobox-backend:vX.Y.Z
+APP_VERSION=vX.Y.Z
 ```
 
 然后再次执行：
@@ -108,7 +110,7 @@ APP_VERSION=v0.1.0
 ./scripts/update.sh
 ```
 
-数据库 migration 必须保持向前兼容。涉及不可逆 migration 时，先确认备份可以恢复；镜像回退不自动回退数据库结构。
+镜像回退要求目标镜像与数据库已应用的迁移台账匹配。旧镜像遇到新增迁移或 checksum 不一致时会拒绝启动。需要恢复旧结构时按 [NAS 运维入口](OPERATIONS.md) 使用配套备份验证候选库。
 
 ## 本地源码构建（仅开发）
 

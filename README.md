@@ -1,16 +1,15 @@
 # MomoBox / 嬷嬷的小箱子
 
-MomoBox 是一款搭配自部署 NAS Docker 后端使用的 Flutter 家庭库存管理应用。首次填写 NAS 地址并注册/登录，首位使用者自动创建家庭，后续成员凭邀请码加入；设备登记与同步初始化自动完成。手机使用 Drift 缓存家庭数据，NAS 暂不可达时可查看缓存，恢复连接后自动同步。
+MomoBox 是一款搭配自部署 NAS Docker 后端使用的 Flutter 家庭库存管理应用。首次填写 NAS 地址并注册或登录，首位使用者自动创建家庭，后续成员凭邀请码加入。设备登记与同步初始化自动完成。NAS 暂不可达时，已初始化且归属一致的设备可只读查看本机家庭缓存，恢复连接后自动同步。
 
 > 本仓库有已接入但尚未完成全环境验收的功能。源码、静态检查或历史 CI 记录不能替代当前提交的 Flutter 构建、真机、Docker、PostgreSQL、NAS 与多设备验收。各项证据和未执行项见 [验证基线](docs/VALIDATION.md)。
 
 ## 能力与边界
 
-- 家庭库存：商品与多批次库存、效期与低库存提醒、FEFO 消耗、补充/报废、变动历史、采购清单、JSON 备份恢复和本地通知计划。
-- 辅助能力：扫码、可选条码查询，以及 NAS 处理的图片、OCR、AI 草稿和问答。AI 地址、密钥和模型目录在 NAS Compose 配置，可接 LiteLLM；App 助手选择 NAS 提供的模型。AI 未配置或失败时仍可在 NAS 连接正常时手动入库。
-- 自动连接：保留家庭账号和权限，自动登记设备、绑定原工作区、接入家庭数据并同步。断网仅查看缓存，不继续库存、采购、家务或家居写操作。历史、图片、OCR 和 AI 契约见 [后端处理说明](docs/nas/06-backend-processing.md)。
-- Home Assistant：按需配置夜间门磁通知、洗衣耗材建议及授权场景和脚本。见 [HA 联动配置](docs/nas/07-home-assistant-linkage.md)。
-- 安全与确认：AI 结果只可作为可编辑草稿，任何库存或设备写入都需要用户逐次确认；NAS 只调用部署者配置的 AI 网关，不内置模型运行器或条码代理。
+- **库存与提醒**支持多批次管理、FEFO 消耗、补充、报废、变动历史、采购清单和核心 JSON 备份恢复。提醒可保存或分享为 ICS，Android 也可打开系统日历逐条保存。
+- **扫码与助手**支持家庭条码匹配、可选外部条码查询、NAS OCR、可编辑入库草稿及文字和图片问答。支持流式输出的模型可逐段显示回复。部署者在 NAS 配置 AI 网关和模型目录，用户在 App 选择模型。助手提出的写入操作须逐次确认。NAS 在线时可手动入库。见 [后端处理说明](docs/nas/06-backend-processing.md)。
+- **家庭资料与采购价格**可从助手的会话菜单打开。支持保存说明书、保修单、维修记录和家庭规则，核对小票或手工登记实付价格，以及按库存和批次效期核对多日菜单的缺料。
+- **Home Assistant** 可配置授权设备控制、场景与脚本、事件和保养提醒、夜间门磁通知，以及按洗衣程序匹配耗材配方。洗衣完成生成待确认的扣减或缺货建议。见 [HA 联动配置](docs/nas/07-home-assistant-linkage.md)。
 
 业务规则、已确认范围和待决事项以 [需求文档](docs/REQUIREMENT.md) 为准；当前技术方案以 [设计文档](docs/DESIGN.md) 为准。运行主题使用中性名称、通用 emoji 和 Material 图标，第三方组件与字体保留各自许可。
 
@@ -27,7 +26,7 @@ MomoBox 是一款搭配自部署 NAS Docker 后端使用的 Flutter 家庭库存
 
 ## 开发与验证
 
-仓库不提交 Flutter 自动生成的 Android/iOS 平台壳及 Drift 生成文件。CI 会先运行 `scripts/ci/prepare-flutter-platforms.sh`，再生成 Drift 代码、执行分析/测试，并构建 Android 与 iOS；完整命令、环境版本和验收边界以 [验证基线](docs/VALIDATION.md) 和 [pipeline.yml](.github/workflows/pipeline.yml) 为准。
+仓库不提交 Flutter 自动生成的 Android/iOS 平台壳及 Drift 生成文件。CI 固定 Flutter 3.47.9、Go 1.22.8，先生成平台壳及 Drift 代码，再运行分析和测试，执行 Android 构建与无签名 iOS 构建。平台壳脚本注入 `MoMo_Box` 桌面名称及启动图标。Android 最低 API 36，编译与目标 API 37。iOS deployment target 为 27.0。见 [验证基线](docs/VALIDATION.md) 和 [pipeline.yml](.github/workflows/pipeline.yml)。
 
 具备 Flutter、Dart 与 Go 工具链的开发环境，可按 CI 的同一顺序执行：
 
@@ -58,7 +57,7 @@ flutter test
 | 新建独立 PostgreSQL 19，或复用已有 PostgreSQL 19 实例 | [NAS 变体说明](deploy/nas/variants/README.md) |
 | 绿联 NAS 复用已有 PostgreSQL 19、无需 `.env` 的单文件模板 | [UGREEN 外部 PostgreSQL 模板](deploy/nas/ugreen-v0.12.67/README.md) |
 
-复用已有 PostgreSQL 时，为 MomoBox 创建专属数据库和非超级用户角色；容器内不能用 `localhost` 指向另一个数据库容器。UGREEN 单文件模板会首次生成并持久化内部密钥到 `data/secrets.json`，应与数据库一起备份；支持此模板的 Release 随包提供 `MomoBox-v<版本>-ugreen-docker-compose.yaml`，固定到配套后端镜像。使用 Git 仓库中的历史模板时，先按部署说明更新镜像引用。
+复用已有 PostgreSQL 时，为 MomoBox 创建专属数据库和非超级用户角色，连接地址使用外部网络上的数据库别名。UGREEN 单文件模板首次启动会生成并持久化 `data/secrets.json`，应与数据库一起备份。发布工作流将 `MomoBox-v<版本>-ugreen-docker-compose.yaml` 固定到同版本后端镜像，并打包支持 `ugreen` 模式的运维工具。使用仓库中的历史模板时，先核对镜像引用。见 [NAS 运维入口](deploy/nas/OPERATIONS.md)。
 
 ## 目录概览
 

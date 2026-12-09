@@ -1,7 +1,7 @@
 # DESIGN
 
 > Architecture Agent 维护。
-> 2026-10-08 完善版。需求与验收以 REQUIREMENT 为准，长期现状引用 AI_CONTEXT；本文记录技术方案、修改入口、限制与决策，不以代码落盘代替验收。
+> 2026-12-09 对照源码 `295b646` 更新。需求与验收见 [REQUIREMENT](REQUIREMENT.md)，长期现状见 [AI_CONTEXT](AI_CONTEXT.md)，运行证据见 [VALIDATION](VALIDATION.md)。
 > 最初基于 PRD V3.0（2026-09-01）整理。第0节为当前入口；日期补充保留历史证据，同主题已批准的新决策优先。历史Phase/提案不自动构成下一期发布范围。
 
 # 0. 当前设计基线与阅读入口
@@ -10,7 +10,7 @@
 
 ## 0.1 历史诊断基线与当前变更入口
 
-**2026-11-13 当前方案见第47节，取代下文历史单机、手机AI及手动同步选择规则。**
+当前 NAS 接入与离线访问见第 47 节，家庭 AI 和流式回复见第 64～67 节，家居联动与提醒日历见第 68～69 节，批次和采购的同步行为见第 70 节。早期单机、手机 AI 与手动同步模式的方案仅供追溯。
 
 以下为2026-10-08历史诊断范围：完善App与NAS/Docker的需求映射和技术边界，消除旧提案与已批准方案的矛盾，补齐已接入能力的异常/验收入口。不新增业务模块、依赖、表、API或UI，不执行migration、提交/推送、发布、恢复或部署。
 
@@ -23,20 +23,20 @@
 | 核心模式 | NAS必选，Drift作为家庭缓存；整数件、FEFO、当天有效 | 本地schema 7不变；离线只读、恢复自动同步 |
 | AI/HA | NAS部署AI网关/密钥，App选模型；HA可选且凭据仅在NAS | 无手机AI/本地OCR路径；白名单、逐次确认及真实回执保留 |
 | 提醒 | 商品→家庭→默认30天，关闭不改库存事实 | app_settings作用域覆盖；非空opened_warning_days仍拒绝 |
-| 同步 | 幂等库存命令、不丢本地意图、scope静默才应用权威快照 | 队列/游标/checkpoint/冲突结算/有界前台调度有代码；首次基线、分类出站、完整历史未闭环 |
+| 同步 | 幂等库存命令、不丢本地意图、scope 静默才应用权威快照 | 前台自动接入复用工作区绑定、首次导入、快照和有界增量同步。已接入普通操作历史恢复，独立历史归档沿用原协议。多设备覆盖见验证记录。 |
 | 媒体/备份 | NAS保存和处理图片/OCR，手机暂存及缓存 | 核心JSON排除媒体、身份、密钥、同步现场及已停用手机AI配置 |
 | NAS部署 | Go+PG模块化单体，双服务、固定镜像、无AI服务容器 | docker-compose.yaml 和 local-build override；生产 health 检查数据库连接和当前镜像的迁移台账 |
-| 工作区 | 已批准单活跃工作区保护，不自动搬迁 | 第18节；已有未提交实现及本地回归，迁移/多工作区仍待确认，不等于设备验收 |
+| 工作区 | 单活跃工作区保护 | 归属不一致阻止接入旧缓存。可经二次确认重置本机工作区并同步当前家庭，见第 47 节。 |
 | 灾备/时区 | 不假定已解决 | REQUIREMENT D-04/D-07与DR-01～07待确认；epoch/readiness/fencing未实现，D-06窄门禁见第17节 |
 
-当前本地 Drift schema 7、PostgreSQL migration 0001～0011、wire schema/protocol 1/1 分别版本化；capabilities版本不证明数据库migration完整或历史未回退。
+当前本地 Drift schema 7、PostgreSQL migration 0001～0012、wire schema/protocol 1/1 分别版本化。数据库启动门禁按实际迁移文件核对台账。
 
 ## 0.3 文档职责与索引
 
 | 文档 | 负责内容 | 使用方式 |
 | --- | --- | --- |
-| REQUIREMENT 第10～14节 | 当前范围、AC-015～022、门禁、D-01～08 | 未决项不能从代码反推批准 |
-| 本文第5～9、15节 | 模块/存储/API/UI、数据流与验收映射 | 复用现有入口，不复制完整协议字段表 |
+| REQUIREMENT 第 29、46～50 节 | 当前 NAS、助手、家居与日历行为 | 第 10～14 节保留早期范围和决策索引 |
+| 本文第 5～9、47、64～70 节 | 模块、存储、API、页面与数据流 | 完整请求和响应字段见 OpenAPI |
 | AI_CONTEXT | 长期技术栈、业务与视觉保护 | 历史未验收按commit理解；更新建议见15.6 |
 | docs/nas/01-domain-sync-model.md、03-security.md、04-deployment.md | NAS领域、安全及部署契约 | 与源码有差异时记录，需求变化先确认 |
 | APP_NAS_HARDENING_2026-10-07.md、NAS_OPERATIONS_REVIEW_2026-10-07.md | 加强批次及剩余运维风险 | 源码检查不是事故复现或部署验收 |
@@ -97,7 +97,9 @@ PRD 当前同时包含 P0、P1、P2 和多个平台/后端能力，范围偏大�
 
 ---
 
-# 2. 现状审计
+# 2. 历史现状审计
+
+本节保留早期单机 MVP 审计，当前架构与源码入口见第 0、4、7、9 节。
 
 ## 2.1 当前仓库状态
 
@@ -287,7 +289,7 @@ AI 解析输出可能格式错误、出现幻觉或包含说明书中的提示�
 - 适合相机、扫码、本地通知和主题系统；
 - 主题配置、页面结构和跨平台业务逻辑易于复用。
 
-AI 服务策略（已确认）：AI 始终由客户自行配置服务商、API 地址、模型和 API Key；产品不内置默认 AI 服务，也不代付模型费用。未配置或调用失败时必须退回本地 OCR/手动填写，不影响单机核心功能。
+NAS 部署者配置 AI 网关、模型及密钥。客户端经家庭和设备认证获取模型目录，提交用户授权的文字或图片。AI 或 OCR 失败时仍可在 NAS 在线时手动填写。
 
 已声明组件（具体依赖范围见 `pubspec.yaml`；声明不等于本次构建通过）：
 
@@ -296,7 +298,7 @@ AI 服务策略（已确认）：AI 始终由客户自行配置服务商、API �
 - 本地数据库：SQLite + Drift；
 - 扫码：mobile_scanner；
 - 相机/图片：mobile_scanner、image_picker；
-- OCR：Google ML Kit（平台能力可用时）；
+- OCR：NAS Tesseract，客户端暂存图片并缓存结果；
 - 本地通知：flutter_local_notifications；
 - 安全存储：flutter_secure_storage。
 
@@ -311,14 +313,15 @@ AI 服务策略（已确认）：AI 始终由客户自行配置服务商、API �
 - PostgreSQL 提供事务、并发和索引能力；
 - 数据访问使用参数化 SQL（可用 pgx/sqlc），不引入重型 ORM。
 
-已存在目录入口（不补造media/importexport服务）：
+后端目录入口如下。
 
 ```text
-backend/cmd/momo-backend         # composition root、serve/migrate/healthcheck
+backend/cmd/momo-backend         # start/serve/migrate/schema-check/healthcheck
 backend/internal/
 ├── auth、family、syncdevice     # 认证、家庭与设备授权
 ├── inventory、sync             # 库存命令、push/pull、checkpoint/冲突
 ├── homeassistant、securetoken  # 外部HA及凭据加密
+├── processing                  # 图片、OCR、模型推理、家庭资料与小票
 ├── httpapi                     # HTTP解析/认证/业务路由
 ├── store                       # PostgreSQL repositories
 └── platform                    # 配置、DB、migration、错误/健康检查
@@ -330,27 +333,18 @@ backend/internal/
 
 ## 4.3 部署
 
-NAS 正式部署采用 PostgreSQL；AI 服务不作为 NAS 基础设施。Flutter 客户端只保存用户配置的 LLM/Ollama 连接信息，并直接访问对应服务；NAS 后端不保存 AI Key、不提供 AI 代理，也不编排 Ollama 生命周期。
-
-推荐两类服务：
+标准 Compose 启动 `momo-backend` 和固定镜像的 PostgreSQL 19。外部数据库模板只启动后端，通过既有 Docker 网络访问专属库。AI 网关与 Home Assistant 由部署者独立运行并配置。
 
 ```text
-手机 App
-  ├─ 单机：Flutter UI → 本地领域服务 → SQLite/文件目录
-  └─ NAS：Flutter UI → 本地领域服务 → Sync/API Client
-                                      ↓ HTTPS/局域网 HTTP
-                               momo-backend → PostgreSQL
-                                      └→ Home Assistant（外部服务）
+手机 App（Drift 家庭缓存）
+  └─ Sync / API Client → momo-backend
+                           ├─ PostgreSQL（家庭权威数据）
+                           ├─ Tesseract（容器内 OCR）
+                           ├─ AI 网关（外部，可选）
+                           └─ Home Assistant（外部，可选）
 ```
 
-正式 compose 至少需要明确：
-
-- `momo-backend`；
-- `postgres` 及其持久化卷；
-- 不包含 `ollama`、AI proxy 或 barcode proxy；
-- 网络、健康检查、数据库迁移、备份策略、环境变量和密钥注入。
-
-该方案不使用 NAS 后端 SQLite；如未来需要改变数据库选型，必须单独设计数据迁移、并发控制和备份恢复方案。
+镜像、网络、启动迁移与密钥配置见 [NAS 部署契约](nas/04-deployment.md)。标准、外部库和绿联单 YAML 的维护命令见 [NAS 运维入口](../deploy/nas/OPERATIONS.md)。
 
 ---
 
@@ -471,30 +465,30 @@ Data
 
 ## 7.1 本地已存在的存储
 
-以 `lib/core/database/app_database.dart` 为结构来源，Drift schemaVersion为5；1→2提醒确认、→3媒体/条码缓存、→4同步字段及状态表、→5本地OCR FTS。实际升级需回归验证，不直接编辑生成的 `.g.dart`。
+`lib/core/database/app_database.dart` 的 `schemaVersion` 为 7。`initial_import_schema.dart` 定义首次导入计划、归档和日期配套结构，`backend_processing_schema.dart` 定义后端媒体状态、改绑队列及历史来源。新库由 `onCreate` 初始化，生成的 `.g.dart` 由 `build_runner` 生成。
 
 | 存储 | 当前职责 | 约束/边界 |
 | --- | --- | --- |
 | products / product_batches | 商品与批次；初始/剩余数量、日期来源/精度、报废与服务端版本 | UUID稳定；无expiry仍可参与库存；不预设已存在workspace_id分库隔离 |
-| stock_movements | 本地入库/消耗/补充/报废历史 | NAS历史恢复未全覆盖，不能当成已完成的双向consumption_records |
+| stock_movements / stock_movement_sources | 本机业务流水、从 NAS 恢复的普通操作历史 | 导入历史只用于展示，不再次修改批次数量。与原操作精确匹配后替换临时流水。 |
 | shopping_entries | 采购目标、完成状态与同步元数据 | 确认购买打开草稿，不直接伪造入库 |
 | reminder_acknowledgments | key+fingerprint+确认时间 | 独立于库存动作，低库存新周期重新出现 |
 | app_settings | 普通配置、稳定local_workspace_id、AI会话、分类绑定/提醒覆盖、pending bootstrap/冲突结算与刷新revision | 密钥不写此处；家庭scope仅是特定设置隔离，不能声称整库已隔离 |
 | sync_states / sync_outbox | bootstrap、双cursor、版本/错误/退避；待发送内容、ID/key、状态与回执 | scope范围；业务写入+outbox、receipt+安全cursor应原子；失败审计不删除 |
 | sync_conflicts / sync_applied_changes | 冲突及本地结算、已应用change去重 | scope+change_id去重；resolved证据不冒充原命令accepted |
-| media_assets / media_ocr_fts | 本地文件位置/类型/hash、关联、OCR与本地检索 | 沙盒路径不是跨设备URL；无NAS upload_state/对象上传承诺 |
+| media_assets / backend_media_state / backend_media_reassign | 本机图片暂存、后端上传和改绑待办、OCR 文本缓存 | NAS 保存原图及 OCR，说明书全文查找走 NAS。旧本地 OCR 全文索引已停用。 |
 | barcode_lookup_cache / AI用量设置 | 可清理缓存/日志 | 不用缓存命中冒充实时上游可用 |
-| 系统安全存储 | NASToken/来源binding、用户AI Key | 不导出至核心JSON；顺序写删与会话失效保护 |
+| 系统安全存储 | NAS 账号及设备凭据、来源绑定 | 核心 JSON 排除凭据和绑定。模型密钥由 NAS 配置管理。 |
 
-本轮不新增本地表或schema。未来工作区/灾备审阅/日期协议改动须独立提供迁移、旧版本兼容和回滚方案，获批后才实施。
+仍使用单活跃工作区。家庭归属不匹配时，按第 47 节处理本地重置与再同步。
 
 ## 7.2 NAS已存在的数据与版本
 
-`backend/migrations/0001`～`0006`和 `backend/internal/store/` 定义账号/家庭/设备、商品/批次/采购/分类/提醒、库存历史、change_log、幂等/冲突、HA连接/实体权限及耗材联动基础；后端查写以服务端认证的familyID限定，不能信任客户端提供的家庭归属。
+`backend/migrations/` 当前包含 `0001`～`0012`。`backend/internal/store/` 与 `backend/internal/processing/` 按服务端认证的家庭身份读写业务记录。`0010` 定义 NAS 媒体、操作历史、家庭资料与小票，`0011` 定义门磁通知去重和事件/保养，`0012` 扩展 HA 控制日志的命令约束。
 
 - `0005`的新记录30天默认和全局change_log提交排序，`0006`的initial_quantity下界补修，遵守AC-014与后续决策记录；不改已应用checksum。
 - 客户端收到权威quantity/serverVersion并不自动证明历史、分类和全部HA实体已完整映射。无法安全映射时失败并保留cursor。
-- wire schema/protocol 1/1不是PG migration序号；capabilities配置和数据库已应用migration需分别验证，schema readiness尚未落地。
+- `start` 应用缺失迁移。`serve` 与生产健康检查只读核对当前镜像的迁移台账。部署前须核对镜像与库的 checksum，开发期修改过初始化 SQL 的库使用新的专属空库验证。见 [迁移说明](../backend/migrations/README.md)。
 
 ## 7.3 生命周期与备份范围
 
@@ -512,8 +506,8 @@ NAS在线dump及现有restore不等于完整应用灾备。配套密钥、manife
 
 ## 8.1 认证、家庭与设备
 
-- `POST /auth/register`、`POST /auth/login`、`POST /auth/refresh`、`POST /auth/logout`；注册使用email/password/nickname，可携带device信息；Token只在安全存储按endpoint会话使用。
-- `GET /me`读取用户/家庭membership/设备；`POST /families`、`GET /families/current`、`POST /families/invites`、`POST /families/join`、`GET /families/members`。
+- `POST /auth/register`、`POST /auth/login`、`POST /auth/refresh`、`POST /auth/logout`。注册接受可选邀请码，账号创建和加入家庭在同一事务中完成。手机会话凭据绑定规范化 NAS 地址。
+- `GET /me` 读取用户和会话，`POST /families/initialize` 初始化首个家庭。邀请与加入分别使用 `POST /families/invites` 和 `POST /families/join`。成员及家庭详情见 [OpenAPI 契约](nas/02-api-contract.yaml)。
 - `/devices`及`/devices/{device_id}`用于设备登记/列表/撤销，具体方法与角色按现有handler；不要因文档权限矩阵便假定已有成员删除/改名客户端入口。
 - family/device归属由认证及后端资源校验决定。Token来源绑定不实现业务数据搬迁；成员/家庭切换见D-02。
 
@@ -521,9 +515,9 @@ NAS在线dump及现有restore不等于完整应用灾备。配套密钥、manife
 
 | 方法与路径 | 关键契约 | 调用/落库边界 |
 | --- | --- | --- |
-| GET `/capabilities` | schema_version、sync_protocol_version；media_upload/ai_proxy/ollama_embedded为false | 不创建checkpoint；业务claim/push前验证1/1；非schema readiness |
+| GET `/capabilities` | wire 版本、媒体上传、OCR、操作历史和 AI 能力。`backend_ai` 取决于模型网关配置。 | 按能力选择客户端流程。数据库连接和台账由健康检查核对。 |
 | GET `/sync/bootstrap?device_id=…` | snapshot、server_cursor、checkpoint、available_modes、版本 | 一致读；暂存不是已合并，不因无snapshot清刷新要求 |
-| POST `/sync/bootstrap/confirm` | mode/device_id/local_workspace_id/snapshot_cursor/checkpoint；accepted/next_action/回执cursor | 用户明确选择join_and_merge/create_new_family/keep_local_only；比较原checkpoint和模式 |
+| POST `/sync/bootstrap/confirm` | mode/device_id/local_workspace_id/snapshot_cursor/checkpoint；accepted/next_action/回执 cursor | 正常入口自动以 `join_and_merge` 接入，客户端比较原 checkpoint 和模式。 |
 | POST `/sync/push` | device_id/base_cursor、1～100 changes；四种operation，change_id/idempotency_key等 | accepted/replayed/conflict/rejected逐条匹配；pushAckCursor不是pullCursor |
 | GET `/sync/pull?device_id=…&cursor=…&limit=…` | 1～500 limit；changes/next_cursor/has_more | 先整页校验，再业务/receipt/安全cursor提交；失败变化之前停止 |
 | GET `/sync/conflicts`、GET `/sync/conflicts/{id}` | device范围、status/limit/offset、原resolution证据 | 最近记录不是完整历史归档；超出可恢复证据时保守阻塞 |
@@ -533,10 +527,10 @@ operation为entity_upsert、entity_delete、inventory_command、home_assistant_c
 
 ## 8.3 平台与Home Assistant
 
-- `GET /health`：DB连通200/503、2秒probe；`GET /version`：app/api/schema版本；不泄漏配置/密钥，不宣称迁移或业务就绪。
+- `GET /health` 在 2 秒预算内检查数据库连接与生产迁移台账，返回 200 或 503。`GET /version` 返回 App、API 和 wire schema 版本。
 - `/home-assistant/integrations`及单integration的test/discover；entities列表、单实体state/commands；permissions。实体目标需integration_id+entity_id与家庭权限同时匹配，commands只接受typed白名单。
 - NAS 使用已配置集成的 WebSocket 订阅指定实体的状态变化。夜间门磁按家庭时区调用已配置的 Companion 通知动作，洗衣启动与完成复用耗材建议和库存确认流程。场景与脚本复用角色授权及命令回执，家居页或助手确认后调用。配置与实机验收见 [HA 联动说明](nas/07-home-assistant-linkage.md)。
-- 当前无NAS `/barcode`、`/ai/chat`、`/ai/ollama/status`或media presign/complete；不实现代理，不把历史示例当待补接口。
+- 模型目录与受控推理走 `/ai/models`、`/ai/analyze`。图片、OCR 和家庭资料接口见 [后端处理说明](nas/06-backend-processing.md)。外部条码查询沿用手机端配置。
 
 ## 8.4 错误、重试及隐私
 
@@ -550,35 +544,15 @@ operation为entity_upsert、entity_delete、inventory_command、home_assistant_c
 
 ## 9.1 页面关系
 
-> 本图包含后续产品方向；scene/script、混合联动等未闭环部分不表示已可操作。已接入操作的当前反馈与保护见15.3，不据本图重设计既有UI。
-
-移动端采用“4 个核心入口 + 中央突出 AI 助手”主导航体系：
+一级入口顺序为助手、物品、今日、家居、我的。今日是默认页。进入页面前先经过 NAS 接入门禁。
 
 ```text
-App Shell (底部导航 / 大屏 NavigationRail)
-├── 首页 (Home / Dashboard)
-│   ├── 提醒摘要卡片 (已过期 / 临期 / 低库存) -> 待处理提醒详情页
-│   ├── 采买速览卡片 (待买条目 / 建议) -> 采买清单详情页 (/shopping)
-│   ├── 常用家居快捷操作
-│   └── 扫码 / 拍照 / 手动入库快捷入口
-├── 库存 (Inventory)
-│   ├── 完整商品列表、搜索与多维筛选
-│   ├── 商品详情与批次时间线 (/products/:id)
-│   └── FEFO 消耗 / 补充 / 报废操作
-├── [ AI 家庭助手 ] (中央突出圆形入口)
-│   ├── 设备控制意图 (开电视/调空调/开制冰机)
-│   ├── 物资查询与操作意图 (查库存/加采买)
-│   └── 混合联动任务意图 (洗衣服耗材确认计划)
-├── 家居 (Smart Home - Home Assistant 联动)
-│   ├── 常用场景与脚本执行
-│   ├── 房间分区设备控制 (客厅/厨房/阳台)
-│   └── 设备耗材联动看板 (洗衣机完成 -> 扣减耗材确认)
-└── 我的 (Profile & Settings)
-    ├── NAS 增量同步与家庭组管理
-    ├── Home Assistant 连接、设备白名单与联动规则
-    ├── 主题切换中心 (经典 / 嬷嬷 / 哆啦A梦 / 深色)
-    ├── API / AI 服务配置与用量审计
-    └── 本地 JSON 备份与恢复
+App Shell
+├── 助手：对话、历史、模型、家庭资料、采购价格、家居事件与保养
+├── 物品：搜索、筛选、商品详情和批次操作
+├── 今日：关注物品、入库、采买、家务与家居快捷入口
+├── 家居：环境、授权设备、场景与脚本、耗材建议
+└── 我的：家庭与同步概览、设置、展示偏好和核心 JSON 备份
 ```
 
 ## 9.2 页面行为和状态
@@ -621,9 +595,8 @@ App Shell (底部导航 / 大屏 NavigationRail)
 
 ### 我的页
 
-- 单机状态和 NAS 状态明显区分；
-- 连接、登录、首次合并、同步失败、断开后的本地保留都要有明确反馈；
-- API Key 不回显完整值；
+- 显示 NAS 接入、登录、首次自动同步、缓存只读及失败信息；
+- 「连接与服务」管理 NAS、Home Assistant 和外部条码 API，AI 网关配置由部署者在 NAS 管理；
 - 主题预览失败应回退默认主题。
 
 ---
@@ -774,6 +747,8 @@ App Shell (底部导航 / 大屏 NavigationRail)
 ---
 
 # 14. 结论
+
+本节保留早期方案的结论。当前接入、部署及页面结构见第 0 节。
 
 产品核心闭环为：**录入 → 管理批次 → 提醒 → 消耗 → 补货**。Flutter/PG、本地日期规则、整数件、用户自配AI和安全存储已有既定边界；当前阻塞是App编译/测试、同步覆盖与跨工作区/时区缺口、运维恢复门禁及真实验收，不能再笼统写为所有基础决策未收敛。
 
@@ -938,6 +913,8 @@ NAS 初始量定义为累计入库的安全下界：restock 在锁定旧行上�
 **NOT_EXECUTED**：Dart format/analyze、Flutter全套及新增四组测试、Android/iOS打包、Go/容器运行验证。本机PATH与所检查常见SDK位置未找到Flutter/Dart；未安装依赖、未提交/推送、未重跑CI。下一步按上述验收顺序验证同一修复commit，不能沿用旧run #26或后端PASS证明本次App修复已通过。详见 `docs/VALIDATION.md` 同日记录。
 
 # 15. 当前App/NAS收尾设计与验收映射（2026-10-08）
+
+本节记录 2026-10-08 的收尾设计。当前自动接入、后端媒体处理和数据库启动门禁分别见第 47 节、第 64～66 节和第 7 节。
 
 ## 15.1 模块责任与修改入口
 
@@ -2050,3 +2027,30 @@ AssistantActionEntry复用次级MomoCapsuleButton，保留原生按钮的焦点/
 App 根据 `ai_streaming` 能力对文字和图片问答请求 SSE。NAS 从 Chat Completions 或 Responses 转发文字增量，持久化完整幂等回执后再发送最终结果。旧后端、完整 JSON 响应和已完成的幂等重放使用普通响应。OCR、说明书等独立处理流程继续请求完整结果。
 
 文字问答增量仅预览首字段 `reply` 的文本或自然语言，图片问答预览自然语言。预览绑定发送时的会话、家庭和请求，仅存内存。最终回复通过原有的库存核算、消息渲染及确认流程替换预览。流中断且缺少最终结果时，移除预览并显示失败提示。
+
+## 68. 设备耗材联动与家居命令
+
+`HaLinkageSettingsScreen` 对家庭创建者和管理员开放。通过现有 HA API 创建耗材组、配方与规则，编辑和启停通过同一规则资源完成。后端核对程序实体与周期实体属于同一集成，配方属于当前家庭，启用规则在每个周期实体上唯一。用同一实体作程序来源时须填写属性名。
+
+`EventMonitor` 在观察到设备进入运行状态时读取并保存程序，使用事件属性或同集成的程序实体。程序晚于启动变更、读取失败或无配方匹配时采用默认配方。检测到对应完成状态才生成建议。PostgreSQL 用运行记录关联判重，确认时按家庭日历和 FEFO 重新检查可用批次。库存不足保留缺货建议。订阅中断期间的事件不会回放。操作示例见 [HA 联动配置](nas/07-home-assistant-linkage.md)。
+
+设备控制新增 `set_fan_mode`、`volume_up`、`volume_down`、`volume_mute`。由实体能力发现和角色的命令白名单共同决定是否可用。`volume_mute` 接收显式布尔值，同一命令完成静音或取消静音。`0012` 修改命令日志 CHECK 约束。按洗涤程序匹配配方的列直接补入开发库初始化迁移 `0002`。
+
+## 69. 提醒日历、许可入口与金额
+
+`CalendarSyncDialog` 从库存提醒页读取当前库存和家务，由 `CalendarSyncService` 生成全天日期、稳定 UID、家务周期 `RRULE` 和 ICS 提醒。Android 方法通道向系统提交 `ACTION_INSERT`，起止为 UTC 零点且结束日为下一日，系统编辑器负责保存。iOS 与 Android 均可保存或分享 `momobox_reminders.ics`。第三方许可入口使用 Flutter `showLicensePage`。
+
+小票和维修费用由 App 按币种位数转换成整数最小货币单位，再由 NAS 校验币种与整数金额。小票校验对选中的行汇总实付金额，确认后同事务写入小票及明细。采购价格和批次入库使用各自的确认、数据和回执。
+
+## 70. 批次补充与同名采购的同步回归
+
+补货回执携带目标批次的服务端 `initial_quantity`、剩余量和版本。`SyncBusinessAdapter` 先校验首要目标批次及初始量，再应用权威投影，乐观补货或采购入库的回执重放只计一次。收到缺失或无效的补货投影时保留原库存和安全游标。采购确认按商品 ID 关联，名称相同时使用规格等资料区分，资料相同再显示物品 ID。不同版本的真机与隔离数据库证据见 [VALIDATION](VALIDATION.md)。
+
+## 71. 后续容器更新的数据迁移基线
+
+2026-12-09 确认采用 [v0.12.122](https://github.com/DavisDing/MomoBox/releases/tag/v0.12.122)（`295b6464f6a0a5f3b2e7f1c13929937fd5013c0d`）作为保留数据的升级起点。固定该版本 `0001`～`0012` 的文件名和原始字节，下一次迁移从 `0013` 追加。空库初始化和基线库原地升级使用同一套迁移文件及校验规则。
+
+- 常规更新只替换 MomoBox 后端镜像，复用 PostgreSQL 网络、连接串、专属库和角色，并保留原 `./data` 中的密钥。加列、回填和约束调整优先在原表内完成，由现有 runner 在每个版本的事务里执行 SQL 并写入台账。
+- 停机前用目标镜像检查连接与来源台账，在隔离候选库演练有数据的升级。正式更新沿用运维脚本的停写、最终备份、迁移和健康检查，配套保存密钥。验收覆盖空库初始化、基线库升级、已存库存和历史、登录及同步游标、重启幂等与迁移失败后的恢复。目标镜像的停机前检查和有数据的升级回归属于后续实现与验收。
+- 必须换表时，按明确的列映射复制与校验数据，同时处理外键、索引、触发器、权限和序列。切换后的旧副本等业务验收和恢复演练通过后再单独清理。新版本已接受写入时，回退前须另外处理新增或变更的数据。
+- 基线以前台账不匹配的旧库按个案保留备份。需要保留业务数据时，在独立候选库验证一次性迁移后，再决定正式切换。基线选定只记录升级契约。
