@@ -83,6 +83,58 @@ func TestPostgresMediaRetriesTombstonesAndOCR(t *testing.T) {
 	}
 }
 
+func TestPostgresProductMediaBackfillFrom0012(t *testing.T) {
+	f := newImportPostgresFixtureThrough(t, "0012")
+	f.exec(t, `INSERT INTO products(id,family_id,name) VALUES($1,$2,'item')`, importProduct, importFamily)
+	s := processing.New(f.db, processing.AIConfig{})
+	upload := processing.Upload{ID: importPlan, EntityType: "product", EntityID: importProduct,
+		MediaType: "instruction_image", Content: processingImage(t), OCRText: "sample"}
+	original, err := s.Upload(f.ctx, importFamily, importUser, upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload.ID = importBatch
+	if _, err := s.Upload(f.ctx, importFamily, importUser, upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(f.ctx, importFamily, importBatch); err != nil {
+		t.Fatal(err)
+	}
+	upload.ID, upload.EntityType, upload.EntityID = importCategory, "intake_draft", importCategory
+	if _, err := s.Upload(f.ctx, importFamily, importUser, upload); err != nil {
+		t.Fatal(err)
+	}
+
+	f.applyMigration(t, "../../../migrations/0013_product_media_sync.sql")
+	page, err := s.ProductMediaChanges(f.ctx, importFamily, 0)
+	if err != nil || len(page.Assets) != 2 || page.HasMore || page.NextCursor != page.Assets[1].Cursor {
+		t.Fatalf("unexpected backfill count=%d more=%t err=%v", len(page.Assets), page.HasMore, err)
+	}
+	byID := make(map[string]processing.MediaChange)
+	for _, change := range page.Assets {
+		byID[change.ID] = change
+		if len(change.Content) != 0 || change.Cursor <= 0 {
+			t.Fatal("backfill must return metadata with a positive cursor")
+		}
+	}
+	if byID[importPlan].OCRText != "sample" || byID[importPlan].DeletedAt != nil ||
+		byID[importBatch].DeletedAt == nil || byID[importBatch].OCRText != "" {
+		t.Fatal("backfill did not preserve OCR and deletion status")
+	}
+	stored, err := s.Get(f.ctx, importFamily, importPlan)
+	if err != nil || !bytes.Equal(stored.Content, original.Content) || stored.SHA256 != original.SHA256 {
+		t.Fatalf("upgrade changed stored image: %v", err)
+	}
+	if err := s.Reassign(f.ctx, importFamily, importCategory, importProduct); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.ProductMediaChanges(f.ctx, importFamily, page.NextCursor)
+	if err != nil || len(next.Assets) != 1 || next.Assets[0].ID != importCategory ||
+		next.Assets[0].EntityID != importProduct || next.NextCursor <= page.NextCursor {
+		t.Fatalf("draft assignment missing after backfill: %v", err)
+	}
+}
+
 func TestPostgresProductMediaDeltaPaginationAndCommitOrder(t *testing.T) {
 	f := newImportPostgresFixture(t)
 	f.exec(t, `INSERT INTO products(id,family_id,name) VALUES($1,$2,'item')`, importProduct, importFamily)

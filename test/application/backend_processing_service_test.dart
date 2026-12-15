@@ -15,6 +15,7 @@ import 'package:momo_box/data/nas/nas_api_error.dart';
 import 'package:momo_box/data/nas/nas_sync_api.dart';
 import 'package:momo_box/data/repositories/inventory_repository.dart';
 import 'package:momo_box/data/repositories/media_repository.dart';
+import 'package:momo_box/data/repositories/sync_workspace_repository.dart';
 import 'package:momo_box/domain/models/inventory_models.dart';
 import 'package:momo_box/services/media_storage_service.dart';
 
@@ -204,6 +205,150 @@ void main() {
     expect(downloads, [failed['id'], good['id'], failed['id']]);
   });
 
+  group('product media recovery', () {
+    late AppDatabase db;
+    late MediaRepository repository;
+    late Directory directory;
+    late _SyncMediaStorage storage;
+    late _MediaApi api;
+    late BackendProcessingService backend;
+    late MediaService media;
+    late Future<http.Response> Function(http.Request) respond;
+
+    BackendProcessingService createBackend() => BackendProcessingService(
+      db, repository, storage, resolveApi: () async => api, scopeId: () => 'family',
+    );
+
+    Future<MediaAsset> seed(int cursor) async {
+      final row = _mediaRow(cursor);
+      final id = row['id'] as String;
+      final file = await storage.storeBackendImage(id, [1, 2, 3]);
+      await repository.cacheRemote(id: id, entityType: 'product', entityId: row['entity_id'] as String,
+        type: MediaAssetType.instructionImage, localPath: file.path, mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes, sha256: file.sha256, createdAt: DateTime.utc(2026, 12, 7));
+      await db.customStatement("INSERT INTO backend_media_state VALUES (?, 'family', 'synced', NULL, '1')", [id]);
+      return (await repository.loadActiveByIds([id]))[id]!;
+    }
+
+    Future<String> stateOf(String id) async => (await db.customSelect(
+      'SELECT state FROM backend_media_state WHERE asset_id=?',
+      variables: [Variable.withString(id)],
+    ).getSingle()).read<String>('state');
+
+    setUp(() async {
+      db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      repository = MediaRepository(db);
+      directory = await Directory.systemTemp.createTemp('momo-recovery-');
+      addTearDown(() => directory.delete(recursive: true));
+      storage = _SyncMediaStorage(directory);
+      api = _MediaApi(MockClient((request) => respond(request)));
+      addTearDown(api.close);
+      backend = createBackend();
+      media = MediaService(repository, storage, backend: backend);
+    });
+
+    test('a failed local delete rolls back both records before any NAS request', () async {
+      final asset = await seed(1);
+      await db.customStatement('''CREATE TRIGGER reject_delete BEFORE UPDATE OF deleted_at ON media_assets
+        BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END''');
+      await expectLater(media.delete(asset), throwsA(
+        predicate((error) => error.toString().contains('simulated write failure')),
+      ));
+      expect(api.calls, isEmpty);
+      expect(await stateOf(asset.id), 'synced');
+      expect((await repository.loadAllActive()).single.id, asset.id);
+      expect(await File(asset.localPath).exists(), isTrue);
+    });
+
+    test('a lost delete receipt leaves a hidden image and a retryable delete', () async {
+      final asset = await seed(1);
+      var hiddenAtRequest = false;
+      respond = (request) async {
+        hiddenAtRequest = (await repository.loadAllActive()).isEmpty &&
+            await stateOf(asset.id) == 'deleting';
+        throw http.ClientException('lost receipt');
+      };
+      await media.delete(asset);
+      expect(hiddenAtRequest, isTrue);
+      expect(await File(asset.localPath).exists(), isFalse);
+      expect(await stateOf(asset.id), 'deleting');
+      await expectLater(media.runOcr(asset), throwsStateError);
+      respond = (_) async => http.Response('{"deleted":true}', 200);
+      await createBackend().flushDeletes(api);
+      expect(api.calls, ['/media/${asset.id}/delete', '/media/${asset.id}/delete']);
+      expect(await stateOf(asset.id), 'deleted');
+      expect(await repository.loadAllActive(), isEmpty);
+    });
+
+    test('a tombstone completes interrupted cleanup only for its own family', () async {
+      final asset = await seed(1);
+      final other = await seed(2);
+      await db.customStatement("UPDATE backend_media_state SET state='deleted'");
+      await db.customStatement("UPDATE backend_media_state SET scope_id='other' WHERE asset_id=?", [other.id]);
+      respond = (_) async => _mediaPage([_mediaRow(1, deleted: true), _mediaRow(2, deleted: true)], 2);
+      await backend.refreshProducts(api);
+      expect((await repository.loadAllActive()).single.id, other.id);
+      expect(await File(asset.localPath).exists(), isFalse);
+      expect(await File(other.localPath).exists(), isTrue);
+      expect((await db.select(db.appSettings).getSingle()).value, '2');
+    });
+
+    test('OCR failure and success preserve missing-file recovery without a new delta', () async {
+      await SyncWorkspaceRepository(db).bind(const SyncWorkspaceIdentity(
+        endpoint: 'https://nas.example', userId: 'user', familyId: 'family',
+      ), isCurrent: () => true);
+      final asset = await seed(1);
+      await File(asset.localPath).delete();
+      await media.reconcile();
+      expect(await stateOf(asset.id), 'download_failed');
+      respond = (_) async => http.Response('{}', 503);
+      await expectLater(media.runOcr(asset), throwsA(isA<NasApiError>()));
+      expect(await stateOf(asset.id), 'download_failed');
+      final row = {..._mediaRow(1), 'media_type': 'instruction_image'};
+      respond = (_) async => http.Response(jsonEncode(row), 200);
+      expect(await media.runOcr(asset), 'sample');
+      expect((await repository.loadAllActive()).single.ocrText, 'sample');
+      expect(await stateOf(asset.id), 'download_failed');
+      respond = (request) async => request.url.path.endsWith('/changes')
+          ? _mediaPage([], 0)
+          : http.Response(jsonEncode({...row, 'content': 'BAUG'}), 200);
+      await createBackend().refreshProducts(api);
+      expect(await File(asset.localPath).readAsBytes(), [4, 5, 6]);
+      expect(await stateOf(asset.id), 'ocr_complete');
+      expect(api.calls, ['/media/${asset.id}/ocr', '/media/${asset.id}/ocr',
+        '/media/${asset.id}', '/media/changes']);
+    });
+
+    test('exhausted download budget queues images and still applies same-page tombstones', () async {
+      final removed = await seed(3);
+      respond = (_) async => _mediaPage([_mediaRow(1), _mediaRow(2), _mediaRow(3, deleted: true)], 3);
+      final exhausted = BackendProcessingService(db, repository, storage,
+        resolveApi: () async => api, scopeId: () => 'family', mediaDownloadBudget: Duration.zero);
+      await expectLater(exhausted.refreshProducts(api), throwsStateError);
+      expect(api.calls, ['/media/changes']);
+      expect(api.timeouts.single, const Duration(seconds: 15));
+      expect(await File(removed.localPath).exists(), isFalse);
+      expect((await db.select(db.appSettings).getSingle()).value, '3');
+      for (final i in [1, 2]) {
+        expect(await stateOf(_mediaRow(i)['id'] as String), 'download_failed');
+      }
+      respond = (request) async {
+        if (request.url.path.endsWith('/changes')) {
+          expect(request.url.queryParameters['after'], '3');
+          return _mediaPage([], 3);
+        }
+        final i = request.url.path.endsWith('1') ? 1 : 2;
+        return http.Response(jsonEncode({..._mediaRow(i), 'content': 'AQID'}), 200);
+      };
+      await backend.refreshProducts(api);
+      expect(await repository.loadAllActive(), hasLength(2));
+      expect(api.timeouts[1], greaterThan(const Duration(seconds: 15)));
+      expect(api.timeouts[2], lessThanOrEqualTo(api.timeouts[1]));
+      expect(api.timeouts.last, const Duration(seconds: 15));
+    });
+  });
+
   test('backend AI uses NAS without any phone provider configuration or key', () async {
     final api = NasSyncApi('https://nas.example', accessToken: 'nas-token',
       client: MockClient((request) async {
@@ -314,10 +459,32 @@ Map<String, dynamic> _mediaRow(int cursor, {bool deleted = false}) => {
 http.Response _mediaPage(List<Map<String, dynamic>> assets, int cursor, {bool more = false}) =>
     http.Response(jsonEncode({'assets': assets, 'next_cursor': cursor, 'has_more': more}), 200);
 
+class _MediaApi extends NasSyncApi {
+  _MediaApi(http.Client client) : super('https://nas.example', accessToken: 'test', client: client);
+  final calls = <String>[];
+  final timeouts = <Duration>[];
+
+  @override
+  Future<Map<String, dynamic>> processingRequest(String path, {
+    String method = 'POST', Map<String, dynamic>? body, Map<String, String>? queryParameters,
+    Duration timeout = const Duration(seconds: 100),
+  }) {
+    calls.add(path);
+    timeouts.add(timeout);
+    return super.processingRequest(path, method: method, body: body,
+      queryParameters: queryParameters, timeout: timeout);
+  }
+}
+
 class _SyncMediaStorage extends MediaStorageService {
   _SyncMediaStorage(this.directory);
 
   final Directory directory;
+
+  @override
+  Future<Set<String>> existingPaths() async => {
+    await for (final file in directory.list()) file.path,
+  };
 
   @override
   Future<StoredImageFile> storeBackendImage(String id, List<int> bytes) async {

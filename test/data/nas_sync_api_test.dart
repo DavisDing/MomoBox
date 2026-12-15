@@ -19,6 +19,68 @@ Matcher _error(NasApiErrorKind kind) => isA<NasApiError>().having(
     );
 
 void main() {
+  testWidgets('media deadline aborts a stalled response body after token renewal', (tester) async {
+    final body = StreamController<List<int>>();
+    final tokens = <String?>[];
+    var aborted = false;
+    final api = NasSyncApi(
+      'https://nas.example', accessToken: 'expired',
+      refreshHandler: () async {
+        await Future<void>.delayed(const Duration(seconds: 5));
+        return 'renewed';
+      },
+      client: MockClient.streaming((request, _) async {
+        tokens.add(request.headers['Authorization']);
+        if (tokens.length == 1) {
+          return http.StreamedResponse(const Stream.empty(), 401);
+        }
+        final abort = (request as http.AbortableRequest).abortTrigger!;
+        unawaited(abort.then((_) async {
+          aborted = true;
+          await body.close();
+        }));
+        return http.StreamedResponse(body.stream, 200);
+      }),
+    );
+    addTearDown(api.close);
+    final check = expectLater(
+      api.processingRequest('/media/image', method: 'GET', timeout: const Duration(seconds: 20)),
+      throwsA(_error(NasApiErrorKind.timeout)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(tokens, ['Bearer expired', 'Bearer renewed']);
+    await tester.pump(const Duration(seconds: 14));
+    expect(aborted, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    await check;
+    expect(aborted, isTrue);
+  });
+
+  testWidgets('expired media requests do not start a late GET after token refresh', (tester) async {
+    final refresh = Completer<String?>();
+    var requests = 0;
+    final api = NasSyncApi(
+      'https://nas.example', accessToken: 'expired',
+      refreshHandler: () => refresh.future,
+      client: MockClient((_) async {
+        requests++;
+        return http.Response('{}', 401);
+      }),
+    );
+    addTearDown(api.close);
+    final check = expectLater(
+      api.processingRequest('/media/changes', method: 'GET', timeout: const Duration(seconds: 15)),
+      throwsA(_error(NasApiErrorKind.timeout)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 15));
+    await check;
+    refresh.complete('late');
+    await tester.pump();
+    expect(requests, 1);
+  });
+
   test('AI delta reaches the caller before the NAS sends the final result', () async {
     final stream = StreamController<List<int>>();
     final first = Completer<String>();

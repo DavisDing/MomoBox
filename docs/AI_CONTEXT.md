@@ -18,7 +18,7 @@
 - 2026-11-11 默认端口源码更新：后端监听 `0.0.0.0:18473`，Docker EXPOSE 及四套 Compose 的容器端口统一18473，默认宿主映射 `18473:18473`；健康检查读取同一HTTP_ADDR。旧部署需同步调整原HTTP_ADDR、映射及宿主端口设置，保存的App连接地址不自动修改；发布和现场验收另行记录。
 - State：flutter_riverpod
 - Routing：go_router
-- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0012`，wire schema/protocol 1/1。
+- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0013`，wire schema/protocol 1/1。`0013` 为商品图片、OCR 和删除记录建立家庭增量游标。
 - Local notifications：flutter_local_notifications + timezone
 - Barcode / OCR：mobile_scanner；OCR由NAS Tesseract执行，手机仅暂存/上传/缓存结果（无MLKit依赖）
 - AI：NAS Compose配置兼容网关（含LiteLLM）、密钥和允许模型；手机仅选择模型别名，通过认证NAS接口调用

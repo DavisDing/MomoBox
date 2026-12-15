@@ -64,18 +64,27 @@ class MediaRepository {
     return [for (final row in rows) _toModel(_database.mediaAssets.map(row.data))];
   }
 
-  Future<Set<String>> loadBlockedSyncIds(String scope, List<String> ids) async {
+  Future<Set<String>> loadBlockedSyncIds(String scope, List<String> ids, {
+    Set<String> tombstones = const {},
+  }) async {
     final placeholders = List.filled(ids.length, '?').join(',');
     final rows = await _database.customSelect('''
-      SELECT asset_id FROM backend_media_state
+      SELECT asset_id, scope_id<>? AS other_scope FROM backend_media_state
       WHERE asset_id IN ($placeholders) AND (scope_id<>? OR state IN ('deleting','deleted'))
-      UNION
-      SELECT id FROM media_assets WHERE id IN ($placeholders) AND deleted_at IS NOT NULL
+      UNION ALL
+      SELECT id, 0 FROM media_assets WHERE id IN ($placeholders) AND deleted_at IS NOT NULL
     ''', variables: [
+      Variable.withString(scope),
       ...ids.map(Variable.withString), Variable.withString(scope),
       ...ids.map(Variable.withString),
     ]).get();
-    return {for (final row in rows) row.read<String>('asset_id')};
+    // Local deletion blocks live images. A matching NAS tombstone must still
+    // finish local cleanup, but it can never cross a household boundary.
+    return {
+      for (final row in rows)
+        if (row.read<int>('other_scope') != 0 || !tombstones.contains(row.read<String>('asset_id')))
+          row.read<String>('asset_id'),
+    };
   }
 
   Future<MediaAsset> create({

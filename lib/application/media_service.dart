@@ -122,11 +122,10 @@ class MediaService {
         assertWritable?.call();
         NasSyncApi? api;
         try { api = await backend.resolveApi(); } catch (_) { /* tombstone retains original household */ }
-        await backend.stage(asset, deleting: true);
+        final removed = await backend.stageDeletion(asset);
         if (api != null) {
           try { await backend.delete(api, asset); } catch (_) { /* durable tombstone remains queued */ }
         }
-        final removed = await _repository.markDeleted(asset.id);
         if (removed != null) await _storage.deleteIfExists(removed.localPath);
       });
 

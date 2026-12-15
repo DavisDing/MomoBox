@@ -28,6 +28,7 @@ const importBatch = "a0000000-0000-4000-8000-000000000007"
 const importCategory = "a0000000-0000-4000-8000-000000000008"
 
 type importPostgresFixture struct {
+	schema  string
 	ctx     context.Context
 	db      *sql.DB
 	service *syncdomain.Service
@@ -37,6 +38,11 @@ type importPostgresFixture struct {
 // This suite never uses the application DSN or a localhost fallback. All
 // business objects/functions live in a generated schema with no public path.
 func newImportPostgresFixture(t *testing.T) *importPostgresFixture {
+	t.Helper()
+	return newImportPostgresFixtureThrough(t, "")
+}
+
+func newImportPostgresFixtureThrough(t *testing.T, version string) *importPostgresFixture {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("MOMO_TEST_DATABASE_URL"))
 	if dsn == "" {
@@ -75,26 +81,15 @@ func newImportPostgresFixture(t *testing.T) *importPostgresFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range files {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		migration := strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")
-		migration = strings.ReplaceAll(migration, "'public.change_log'", "'"+schema+".change_log'")
-		// gen_random_uuid is built into PostgreSQL 16/18. Installing a shared
-		// extension would escape this test schema, so skip that bootstrap line.
-		migration = strings.ReplaceAll(migration, "CREATE EXTENSION IF NOT EXISTS pgcrypto;", "")
-		if strings.Contains(initialQuantityMigrationSQL(migration), "public") {
-			t.Fatal("migration retained a public schema reference")
-		}
-		if _, err := db.ExecContext(ctx, migration); err != nil {
-			t.Fatalf("isolated migration %s: %v", filepath.Base(path), err)
-		}
-	}
 	f := &importPostgresFixture{
-		ctx: ctx, db: db, service: syncdomain.NewService(New(db)),
+		schema: schema, ctx: ctx, db: db, service: syncdomain.NewService(New(db)),
 		actor: syncdomain.DeviceScope{DeviceID: importDevice, UserID: importUser, FamilyID: importFamily},
+	}
+	for _, path := range files {
+		if version != "" && strings.SplitN(filepath.Base(path), "_", 2)[0] > version {
+			break
+		}
+		f.applyMigration(t, path)
 	}
 	f.exec(t, `INSERT INTO users(id,email,password_hash,nickname) VALUES($1::uuid,'import@example.test','fixture','importer')`, importUser)
 	f.exec(t, `INSERT INTO families(id,name,created_by_user_id) VALUES($1::uuid,'Home',$2::uuid)`, importFamily, importUser)
@@ -105,6 +100,26 @@ func newImportPostgresFixture(t *testing.T) *importPostgresFixture {
 		f.exec(t, `INSERT INTO sync_bootstrap_checkpoints(family_id,device_id,local_workspace_id,mode,state) VALUES($1::uuid,$2::uuid,'source-workspace','join_and_merge','confirmed')`, importFamily, device)
 	}
 	return f
+}
+
+func (f *importPostgresFixture) applyMigration(t *testing.T, path string) {
+	t.Helper()
+	schema := f.schema
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration := strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")
+	migration = strings.ReplaceAll(migration, "'public.change_log'", "'"+schema+".change_log'")
+	// gen_random_uuid is built into PostgreSQL 16/18. Installing a shared
+	// extension would escape this test schema, so skip that bootstrap line.
+	migration = strings.ReplaceAll(migration, "CREATE EXTENSION IF NOT EXISTS pgcrypto;", "")
+	if strings.Contains(initialQuantityMigrationSQL(migration), "public") {
+		t.Fatal("migration retained a public schema reference")
+	}
+	if _, err := f.db.ExecContext(f.ctx, migration); err != nil {
+		t.Fatalf("isolated migration %s: %v", filepath.Base(path), err)
+	}
 }
 
 func (f *importPostgresFixture) exec(t *testing.T, query string, args ...any) {

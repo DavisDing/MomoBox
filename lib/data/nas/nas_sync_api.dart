@@ -291,9 +291,16 @@ class NasSyncApi {
     Duration timeout = const Duration(seconds: 100),
   }) async {
     await assertProcessingSession();
-    final result = await _sendJson(method: method, path: path, body: body,
+    // One deadline covers the entire media GET, including a token refresh
+    // and its retry. Do not leave a large response downloading after timeout.
+    final abort = method == 'GET' && path.startsWith('/media/') ? Completer<void>() : null;
+    final request = _sendJson(method: method, path: path, body: body,
       queryParameters: queryParameters, timeout: timeout,
-      requestGuard: assertProcessingSession);
+      requestGuard: assertProcessingSession, abort: abort);
+    final result = abort == null ? await request : await request.timeout(timeout, onTimeout: () {
+      abort.complete();
+      throw NasApiError.timeout(TimeoutException('Media request deadline'));
+    });
     await assertProcessingSession();
     return result;
   }
@@ -393,6 +400,7 @@ class NasSyncApi {
     bool retryOnUnauthorized = true,
     String? tokenOverride,
     void Function(String)? onDelta,
+    Completer<void>? abort,
   }) async {
     final sessionRevision = _sessionRevision;
     if (requestGuard != null) {
@@ -423,7 +431,14 @@ class NasSyncApi {
       final encodedBody = body == null ? null : jsonEncode(body);
       switch (method) {
         case 'GET':
-          response = await _client.get(uri, headers: headers).timeout(timeout ?? _requestTimeout);
+          if (abort == null) {
+            response = await _client.get(uri, headers: headers).timeout(timeout ?? _requestTimeout);
+          } else {
+            if (abort.isCompleted) throw TimeoutException('Media request deadline');
+            final request = http.AbortableRequest('GET', uri, abortTrigger: abort.future)
+              ..headers.addAll(headers);
+            response = await http.Response.fromStream(await _client.send(request));
+          }
           break;
         case 'POST':
           response = onDelta == null ? await _client
@@ -445,9 +460,11 @@ class NasSyncApi {
     }
 
     _requireCurrentSession(sessionRevision);
+    if (abort?.isCompleted == true) throw NasApiError.timeout(TimeoutException('Media request deadline'));
     if (response.statusCode == 401 && retryOnUnauthorized && _refreshHandler != null) {
       final refreshedToken = await _refreshOnce();
       _requireCurrentSession(sessionRevision);
+      if (abort?.isCompleted == true) throw NasApiError.timeout(TimeoutException('Media request deadline'));
       if (refreshedToken != null && refreshedToken.trim().isNotEmpty) {
         setAccessToken(refreshedToken);
         return _sendJson(
@@ -460,6 +477,7 @@ class NasSyncApi {
           retryOnUnauthorized: false,
           tokenOverride: refreshedToken,
           onDelta: onDelta,
+          abort: abort,
         );
       }
     }

@@ -17,18 +17,22 @@ class BackendProcessingService {
   static const _mediaPageSize = 50;
   static const _mediaPageBudget = 20;
   static const _mediaRetryLimit = 5;
-  static const _mediaReadTimeout = Duration(seconds: 15);
+  static const _metadataTimeout = Duration(seconds: 15);
   static final _uuidPattern = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
 
-  BackendProcessingService(this.database, this.repository, this.storage,
-      {required this.resolveApi, required this.scopeId});
+  BackendProcessingService(this.database, this.repository, this.storage, {
+    required this.resolveApi,
+    required this.scopeId,
+    this.mediaDownloadBudget = const Duration(seconds: 100),
+  });
   final AppDatabase database;
   final MediaRepository repository;
   final MediaStorageService storage;
   final BackendResolver resolveApi;
   final String? Function() scopeId;
+  final Duration mediaDownloadBudget;
 
   Future<void> _state(String id, String scope, String state, {String? error}) async {
     final changed = await database.customUpdate('''INSERT INTO backend_media_state
@@ -65,6 +69,12 @@ class BackendProcessingService {
     await _state(asset.id, scope, deleting ? 'deleting' : 'failed', error: '等待 NAS 会话恢复后同步');
   }
 
+  // Commit both sides of the local delete before sending anything to the NAS.
+  Future<MediaAsset?> stageDeletion(MediaAsset asset) => database.transaction(() async {
+    await stage(asset, deleting: true);
+    return repository.markDeleted(asset.id);
+  });
+
   Future<void> flushDeletes(NasSyncApi api) async {
     final scope = await _scope(api);
     final rows = await database.customSelect("SELECT asset_id FROM backend_media_state WHERE scope_id=? AND state='deleting'",
@@ -97,7 +107,7 @@ class BackendProcessingService {
     if (failed) throw StateError('部分图片尚未上传，请稍后重试。');
   }
 
-  Future<void> _upload(NasSyncApi api, MediaAsset asset, String scope) async {
+  Future<String> _upload(NasSyncApi api, MediaAsset asset, String scope) async {
     api.assertCurrentSession();
     final state = await database.customSelect(
       'SELECT scope_id,state FROM backend_media_state WHERE asset_id=?',
@@ -105,12 +115,9 @@ class BackendProcessingService {
     if (state != null && state.read<String>('scope_id') != scope) {
       throw StateError('图片属于其他家庭，当前不支持改绑迁移。');
     }
-    if (state?.read<String>('state') == 'deleted') return;
-    if (state?.read<String>('state') == 'deleting') {
-      await delete(api, asset);
-      await repository.markDeleted(asset.id);
-      await storage.deleteIfExists(asset.localPath);
-      return;
+    final status = state?.read<String>('state');
+    if (status == 'deleted' || status == 'deleting') {
+      throw StateError('图片已删除，不能上传或识别。');
     }
     final reassignment = await database.customSelect(
       'SELECT * FROM backend_media_reassign WHERE asset_id=?',
@@ -118,9 +125,9 @@ class BackendProcessingService {
     if (reassignment != null && reassignment.read<String>('scope_id') != scope) {
       throw StateError('图片关联属于其他家庭。');
     }
-    if (const {'synced', 'ocr_processing', 'ocr_failed', 'ocr_complete', 'download_failed'}.contains(state?.read<String>('state'))) {
+    if (status != null && const {'synced', 'ocr_processing', 'ocr_failed', 'ocr_complete', 'download_failed'}.contains(status)) {
       if (reassignment != null) await _finishReassign(api, asset.id, reassignment.read<String>('product_id'));
-      return;
+      return status;
     }
     await _state(asset.id, scope, 'uploading');
     try {
@@ -147,35 +154,43 @@ class BackendProcessingService {
       rethrow;
     }
     if (reassignment != null) await _finishReassign(api, asset.id, reassignment.read<String>('product_id'));
+    return 'synced';
   }
 
   Future<String> ocr(NasSyncApi api, MediaAsset asset) async {
-    await upload(api, asset);
     final scope = await _scope(api);
-    await _state(asset.id, scope, 'ocr_processing');
+    // OCR receipts carry text only. Only a successful file restore or deletion
+    // can settle an outstanding download, even if OCR is already complete.
+    final pendingDownload = await _upload(api, asset, scope) == 'download_failed';
+    Future<void> ocrState(String state, {String? error}) async {
+      if (!pendingDownload) await _state(asset.id, scope, state, error: error);
+    }
+    await ocrState('ocr_processing');
     late Map<String, dynamic> result;
     try {
       result = await api.processingRequest('/media/${asset.id}/ocr');
     } catch (_) {
       api.assertCurrentSession();
-      await _state(asset.id, scope, 'ocr_failed', error: '后端 OCR 未完成，可重试');
+      await ocrState('ocr_failed', error: '后端 OCR 未完成，可重试');
       rethrow;
     }
     api.assertCurrentSession();
     if (result['id'] != asset.id || result['ocr_status'] != 'complete') {
-      await _state(asset.id, scope, 'ocr_failed', error: '后端 OCR 失败，可重试或手动输入');
+      await ocrState('ocr_failed', error: '后端 OCR 失败，可重试或手动输入');
       throw StateError(result['ocr_status'] == 'processing'
           ? '后端正在识别，请稍后重试。' : '后端 OCR 失败，可重试或手动输入。');
     }
-    await _state(asset.id, scope, 'ocr_complete');
     final text = result['ocr_text'] as String;
-    await repository.updateOcr(asset.id, text);
+    await database.transaction(() async {
+      api.assertCurrentSession();
+      await repository.updateOcr(asset.id, text);
+      await ocrState('ocr_complete');
+    });
     return text;
   }
 
   Future<void> delete(NasSyncApi api, MediaAsset asset) async {
     final scope = await _scope(api);
-    await _state(asset.id, scope, 'deleting');
     // Always send the tombstone even after an unknown upload outcome.
     await api.processingRequest('/media/${asset.id}/delete');
     api.assertCurrentSession();
@@ -215,13 +230,20 @@ class BackendProcessingService {
   Future<void> _deleteCachedMedia(
     NasSyncApi api, String id, String scope, MediaAsset? local,
   ) async {
-    api.assertCurrentSession();
-    if (local != null) await storage.deleteIfExists(local.localPath);
     await database.transaction(() async {
       api.assertCurrentSession();
       if (local != null) await repository.markDeleted(id);
       await _state(id, scope, 'deleted');
     });
+    // Reconciliation can remove an orphan after a crash. Never unlink a file
+    // while a failed transaction could leave its metadata visible.
+    if (local != null) {
+      try {
+        await storage.deleteIfExists(local.localPath);
+      } on FileSystemException {
+        // A cleanup failure must not turn a confirmed delete into a download.
+      }
+    }
   }
 
   /// Storage maintenance can repair unexpected loss of already synced files.
@@ -237,11 +259,14 @@ class BackendProcessingService {
     }
   }
 
-  Future<Map<String, dynamic>> _fetchMedia(NasSyncApi api, String id) =>
-      api.processingRequest('/media/$id', method: 'GET', timeout: _mediaReadTimeout);
+  Future<Map<String, dynamic>> _fetchMedia(NasSyncApi api, String id, Stopwatch timer) {
+    final remaining = mediaDownloadBudget - timer.elapsed;
+    if (remaining <= Duration.zero) throw StateError('本轮图片下载时间已用完。');
+    return api.processingRequest('/media/$id', method: 'GET', timeout: remaining);
+  }
 
   Future<void> _applyProductMedia(
-    NasSyncApi api, String scope, Map<String, dynamic> row, MediaAsset? local, {
+    NasSyncApi api, String scope, Map<String, dynamic> row, MediaAsset? local, Stopwatch timer, {
     bool includesContent = false,
   }) async {
     api.assertCurrentSession();
@@ -255,7 +280,7 @@ class BackendProcessingService {
     if (local == null || !await File(local.localPath).exists()) {
       final full = includesContent
           ? row
-          : await _fetchMedia(api, id);
+          : await _fetchMedia(api, id, timer);
       api.assertCurrentSession();
       if (full['id'] != id || full['entity_type'] != 'product' ||
           full['entity_id'] != row['entity_id']) {
@@ -301,7 +326,7 @@ class BackendProcessingService {
     });
   }
 
-  Future<bool> _retryMediaDownloads(NasSyncApi api, String scope) async {
+  Future<bool> _retryMediaDownloads(NasSyncApi api, String scope, Stopwatch timer) async {
     final failed = await database.customSelect('''
       SELECT asset_id FROM backend_media_state
       WHERE scope_id=? AND state='download_failed'
@@ -318,12 +343,13 @@ class BackendProcessingService {
         await _state(id, scope, 'deleted');
         continue;
       }
+      if (timer.elapsed >= mediaDownloadBudget) return true;
       try {
-        final row = await _fetchMedia(api, id);
+        final row = await _fetchMedia(api, id, timer);
         if (row['id'] != id || row['entity_type'] != 'product') {
           throw const FormatException('后端图片关联不匹配。');
         }
-        await _applyProductMedia(api, scope, row, locals[id], includesContent: true);
+        await _applyProductMedia(api, scope, row, locals[id], timer, includesContent: true);
       } catch (_) {
         api.assertCurrentSession();
         hasFailures = true;
@@ -341,10 +367,11 @@ class BackendProcessingService {
     final saved = await (database.select(database.appSettings)..where((row) => row.key.equals(key)))
         .getSingleOrNull();
     var after = int.tryParse(saved?.value ?? '') ?? 0;
-    var hadFailures = await _retryMediaDownloads(api, scope);
+    final timer = Stopwatch()..start();
+    var hadFailures = await _retryMediaDownloads(api, scope, timer);
     for (var page = 0; page < _mediaPageBudget; page++) {
       final response = await api.processingRequest('/media/changes', method: 'GET',
-        queryParameters: {'after': '$after'}, timeout: _mediaReadTimeout);
+        queryParameters: {'after': '$after'}, timeout: _metadataTimeout);
       final rows = (response['assets'] as List).cast<Map<String, dynamic>>();
       final next = response['next_cursor'] as int;
       final hasMore = response['has_more'] as bool;
@@ -366,13 +393,15 @@ class BackendProcessingService {
       if (ids.isNotEmpty) {
         final batch = ids.toList();
         final locals = await repository.loadActiveByIds(batch);
-        final blocked = await repository.loadBlockedSyncIds(scope, batch);
+        final blocked = await repository.loadBlockedSyncIds(scope, batch, tombstones: {
+          for (final row in rows) if (row['deleted_at'] != null) row['id'] as String,
+        });
         for (final row in rows) {
           api.assertCurrentSession();
           final id = row['id'] as String;
           if (blocked.contains(id)) continue;
           try {
-            await _applyProductMedia(api, scope, row, locals[id]);
+            await _applyProductMedia(api, scope, row, locals[id], timer);
           } catch (_) {
             api.assertCurrentSession();
             hadFailures = true;
@@ -392,6 +421,7 @@ class BackendProcessingService {
         if (hadFailures) throw StateError('部分图片尚未恢复，请稍后重试。');
         return;
       }
+      if (timer.elapsed >= mediaDownloadBudget) break;
     }
     throw StateError('图片同步尚未完成，下次从已保存的进度继续。');
   }
