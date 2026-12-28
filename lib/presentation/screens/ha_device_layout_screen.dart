@@ -103,10 +103,12 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
     try {
       await ref.read(smartHomeControllerProvider.notifier)
           .changeLayout(action, items, named ? name : '');
-      if (mounted) setState(() {
-        _selected.clear();
-        _feedback = '已保存设备组合。';
-      });
+      if (mounted) {
+        setState(() {
+          _selected.clear();
+          _feedback = '已保存设备组合。';
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _feedback = '未能确认保存结果，请刷新目录并检查权限和选择。');
     }

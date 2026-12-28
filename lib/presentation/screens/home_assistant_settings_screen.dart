@@ -153,7 +153,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     try {
       final plan = await controller.previewDiscovery();
       if (!mounted || !_canManageIntegration ||
-          !identical(controller, ref.read(smartHomeControllerProvider.notifier))) return;
+          !identical(controller, ref.read(smartHomeControllerProvider.notifier))) {
+        return;
+      }
       setState(() => _changes = plan.changes.length);
       if (automatic) return;
       final apply = await showDialog<bool>(

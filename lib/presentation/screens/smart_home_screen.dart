@@ -32,7 +32,9 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
     super.initState();
     _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-          (!_sheetOpen && ModalRoute.of(context)?.isCurrent != true)) return;
+          (!_sheetOpen && ModalRoute.of(context)?.isCurrent != true)) {
+        return;
+      }
       final home = ref.read(smartHomeControllerProvider);
       if (home.isLoading || home.isCommandLoading || home.integrations.isEmpty) return;
       unawaited(ref.read(smartHomeControllerProvider.notifier).refresh());
