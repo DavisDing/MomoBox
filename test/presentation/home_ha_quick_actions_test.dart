@@ -780,7 +780,35 @@ void main() {
       expect(controller.state.commandError, contains('权限'));
     });
 
-    for (final domain in ['scene', 'script', 'lock', 'cover', 'alarm_control_panel']) {
+    for (final (domain, value) in [('lock', 'locked'), ('cover', 'closed')]) {
+      test('$domain 已授权状态可见，上游误报开关能力也不允许控制', () async {
+        final entityId = '$domain.test';
+        final id = 'ha::$entityId';
+        final entity = _entity(entityId: entityId, domain: domain);
+        final repository = _FakeHaRepository()
+          ..entities = [entity]
+          ..permissions = [_permission(entityId: entityId)]
+          ..remoteState = _state(entityId: entityId, value: value);
+        final controller = await _controller(repository);
+        addTearDown(controller.dispose);
+
+        final card = controller.state.devices.single;
+        expect(card.id, id);
+        expect(card.hasPower, isFalse);
+        expect(card.functions.single.hasPower, isFalse);
+        expect(controller.state.entityStates[id]?.state, value);
+        expect(controller.grantableCommands(entity), isEmpty);
+        for (final turnOn in [true, false]) {
+          expect(controller.powerUnavailableReason(id, turnOn: turnOn), contains('不支持'));
+          await controller.setDevicePower(id, turnOn);
+        }
+        await controller.toggleDevice(id);
+        expect(repository.commands, isEmpty);
+        expect(controller.state.commandError, contains('不支持'));
+      });
+    }
+
+    for (final domain in ['scene', 'script', 'alarm_control_panel']) {
       test('$domain 即使上游标记可控也不扩展为 toggle', () async {
         final entityId = '$domain.test';
         final repository = _FakeHaRepository()
