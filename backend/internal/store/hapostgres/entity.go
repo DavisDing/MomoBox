@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/momobox/backend/internal/homeassistant"
 )
@@ -21,6 +22,8 @@ func NewEntityRepository(db DB) *EntityRepository {
 var _ homeassistant.EntityRepository = (*EntityRepository)(nil)
 
 type persistedEntityAttributes struct {
+	Source         homeassistant.SourceMetadata `json:"source"`
+	Layout         homeassistant.DeviceLayout   `json:"layout"`
 	HVACModes      []string `json:"hvac_modes,omitempty"`
 	FanModes       []string `json:"fan_modes,omitempty"`
 	TemperatureMin *float64 `json:"temperature_min,omitempty"`
@@ -28,6 +31,14 @@ type persistedEntityAttributes struct {
 }
 
 func (r *EntityRepository) ReplaceForIntegration(ctx context.Context, familyID, integrationID string, entities []homeassistant.HAEntity) error {
+	return r.replace(ctx, familyID, integrationID, nil, entities, nil, "")
+}
+
+func (r *EntityRepository) ReplaceDiscovery(ctx context.Context, integration homeassistant.Integration, devices []homeassistant.HADevice, entities []homeassistant.HAEntity, revision string) error {
+	return r.replace(ctx, integration.FamilyID, integration.ID, devices, entities, &integration, revision)
+}
+
+func (r *EntityRepository) replace(ctx context.Context, familyID, integrationID string, devices []homeassistant.HADevice, entities []homeassistant.HAEntity, expected *homeassistant.Integration, revision string) error {
 	if err := requireDB(r.db); err != nil {
 		return err
 	}
@@ -48,33 +59,62 @@ WHERE id = $1 AND family_id = $2 AND deleted_at IS NULL FOR UPDATE`, integration
 		return fmt.Errorf("lock Home Assistant discovery: %w", err)
 	}
 
-	seen := make([]string, 0, len(entities))
+	if expected != nil {
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT enabled AND base_url = $2 AND access_token_ciphertext = $3
+FROM ha_integrations WHERE id = $1`, integrationID, expected.BaseURL, expected.AccessTokenCiphertext).Scan(&current); err != nil {
+			return fmt.Errorf("review Home Assistant discovery connection: %w", err)
+		}
+		if !current {
+			return &homeassistant.BusinessError{Code: homeassistant.CodeInvalidArgument, Message: "connection changed, preview again"}
+		}
+		oldDevices, err := listDevices(ctx, tx, familyID, integrationID)
+		if err != nil {
+			return err
+		}
+		oldEntities, err := listEntities(ctx, tx, familyID, integrationID)
+		if err != nil {
+			return err
+		}
+		if revision == "" || homeassistant.DiscoveryPlan(*expected, oldDevices, devices, oldEntities, entities).Revision != revision {
+			return &homeassistant.BusinessError{Code: homeassistant.CodeInvalidArgument, Message: "catalog changed, preview again"}
+		}
+	}
+	if devices != nil {
+		ids := make([]string, len(devices))
+		for i := range devices {
+			ids[i] = devices[i].ID
+		}
+		if err := replaceDevices(ctx, tx, familyID, integrationID, devices); err != nil {
+			return err
+		}
+		stable := make(map[string]string, len(devices))
+		for i := range devices {
+			stable[ids[i]] = devices[i].ID
+		}
+		for i := range entities {
+			if entities[i].DeviceID != "" {
+				id, ok := stable[entities[i].DeviceID]
+				if !ok {
+					return errors.New("missing device in discovery snapshot")
+				}
+				entities[i].DeviceID = id
+			}
+		}
+	}
+	// Free the partial unique index inside the transaction so two registered
+	// entities can exchange addresses. Grants remain keyed by the original row.
+	_, err = tx.ExecContext(ctx, `
+UPDATE ha_entities SET deleted_at = CURRENT_TIMESTAMP, is_visible = FALSE,
+    is_controllable = FALSE, updated_at = CURRENT_TIMESTAMP
+WHERE family_id = $1 AND integration_id = $2 AND deleted_at IS NULL`, familyID, integrationID)
+	if err != nil {
+		return fmt.Errorf("stage Home Assistant discovery: %w", err)
+	}
 	for _, entity := range entities {
-		seen = append(seen, entity.EntityID)
 		if err := upsertEntity(ctx, tx, familyID, integrationID, entity); err != nil {
 			return err
 		}
-	}
-	seenJSON, err := marshalJSON(seen)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `
-UPDATE ha_entities AS e
-SET deleted_at = CURRENT_TIMESTAMP,
-    is_visible = FALSE,
-    is_controllable = FALSE,
-    updated_at = CURRENT_TIMESTAMP
-WHERE e.family_id = $1
-  AND e.integration_id = $2
-  AND e.deleted_at IS NULL
-  AND NOT EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements_text($3::jsonb) AS incoming(entity_id)
-      WHERE incoming.entity_id = e.entity_id
-  )`, familyID, integrationID, seenJSON)
-	if err != nil {
-		return fmt.Errorf("soft-delete missing Home Assistant entities: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit Home Assistant entity replacement: %w", err)
@@ -83,14 +123,27 @@ WHERE e.family_id = $1
 }
 
 func upsertEntity(ctx context.Context, tx *sql.Tx, familyID, integrationID string, entity homeassistant.HAEntity) error {
-	// Reuse the persisted identity even when the previous discovery hid the row.
-	// Prefer the active row on legacy databases that already contain duplicates;
-	// do not silently combine potentially different historical grants.
+	// Never transfer a grant from a different registry entry at the same address.
+	if strings.TrimSpace(entity.Source.RegistryID) == "" {
+		return errors.New("cannot persist an unregistered Home Assistant entity")
+	}
 	var existingID string
-	err := tx.QueryRowContext(ctx, `SELECT id::text FROM ha_entities
-WHERE family_id = $1 AND integration_id = $2 AND entity_id = $3
-ORDER BY (deleted_at IS NULL) DESC, created_at, id LIMIT 1 FOR UPDATE`, familyID, integrationID, entity.EntityID).Scan(&existingID)
+	var saved []byte
+	err := tx.QueryRowContext(ctx, `SELECT id::text, current_attributes
+FROM ha_entities WHERE family_id = $1 AND integration_id = $2 AND domain = $3
+AND COALESCE(current_attributes #>> '{source,registry_id}', '') = $4
+AND COALESCE(current_attributes #>> '{source,platform}', '') = $5
+AND COALESCE(current_attributes #>> '{source,config_entry}', '') = $6
+AND ha_device_id IS NOT DISTINCT FROM $7::uuid
+ORDER BY updated_at DESC, id LIMIT 1 FOR UPDATE`, familyID, integrationID, entity.Domain,
+		entity.Source.RegistryID, entity.Source.Platform, entity.Source.ConfigEntry,
+		nullableText(entity.DeviceID)).Scan(&existingID, &saved)
 	if err == nil {
+		var previous persistedEntityAttributes
+		if err := json.Unmarshal(saved, &previous); err != nil {
+			return fmt.Errorf("read Home Assistant layout: %w", err)
+		}
+		entity.Layout = previous.Layout
 		entity.ID = existingID
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("lock Home Assistant entity identity: %w", err)
@@ -110,11 +163,16 @@ SELECT EXISTS (
 			return notFound("Home Assistant device", sql.ErrNoRows)
 		}
 	}
+	if entity.Capabilities == nil {
+		entity.Capabilities = []string{}
+	}
 	capabilities, err := marshalJSON(entity.Capabilities)
 	if err != nil {
 		return err
 	}
 	attributes, err := marshalJSON(persistedEntityAttributes{
+		Source:         entity.Source,
+		Layout:         entity.Layout,
 		HVACModes:      entity.HVACModes,
 		FanModes:       entity.FanModes,
 		TemperatureMin: entity.TemperatureMin,
@@ -123,7 +181,8 @@ SELECT EXISTS (
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
+	// A primary-key collision alone is never proof of a source match.
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO ha_entities (
     id, family_id, integration_id, ha_device_id, entity_id, domain, name,
     area_name, capabilities, current_state, current_attributes, is_visible,
@@ -135,6 +194,7 @@ INSERT INTO ha_entities (
 )
 ON CONFLICT (id)
 DO UPDATE SET
+    entity_id = EXCLUDED.entity_id,
     ha_device_id = EXCLUDED.ha_device_id,
     domain = EXCLUDED.domain,
     name = EXCLUDED.name,
@@ -145,11 +205,12 @@ DO UPDATE SET
     is_visible = EXCLUDED.is_visible,
     is_controllable = EXCLUDED.is_controllable,
     last_state_at = EXCLUDED.last_state_at,
-    updated_at = EXCLUDED.updated_at,
+    updated_at = clock_timestamp(),
     deleted_at = NULL
 WHERE ha_entities.family_id = EXCLUDED.family_id
   AND ha_entities.integration_id = EXCLUDED.integration_id
-  AND ha_entities.entity_id = EXCLUDED.entity_id`,
+  AND ha_entities.domain = EXCLUDED.domain
+  AND ha_entities.id = $17::uuid`,
 		entity.ID,
 		familyID,
 		integrationID,
@@ -166,11 +227,12 @@ WHERE ha_entities.family_id = EXCLUDED.family_id
 		entity.LastStateAt,
 		entity.CreatedAt,
 		entity.UpdatedAt,
+		nullableText(existingID),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert Home Assistant entity: %w", err)
 	}
-	return nil
+	return requireAffected(result, "Home Assistant entity identity")
 }
 
 func (r *EntityRepository) Get(ctx context.Context, familyID, integrationID, entityID string) (homeassistant.HAEntity, error) {
@@ -195,6 +257,10 @@ func (r *EntityRepository) List(ctx context.Context, familyID, integrationID str
 	if err := requireDB(r.db); err != nil {
 		return nil, err
 	}
+	return listEntities(ctx, r.db, familyID, integrationID)
+}
+
+func listEntities(ctx context.Context, db querier, familyID, integrationID string) ([]homeassistant.HAEntity, error) {
 	query := entitySelect + `
 WHERE family_id = $1 AND deleted_at IS NULL`
 	args := []any{familyID}
@@ -203,7 +269,7 @@ WHERE family_id = $1 AND deleted_at IS NULL`
 		args = append(args, integrationID)
 	}
 	query += ` ORDER BY lower(name), entity_id`
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Home Assistant entities: %w", err)
 	}
@@ -265,6 +331,8 @@ func scanEntity(row scanner) (homeassistant.HAEntity, error) {
 			return homeassistant.HAEntity{}, fmt.Errorf("decode Home Assistant entity attributes: %w", err)
 		}
 	}
+	entity.Source = attributes.Source
+	entity.Layout = attributes.Layout
 	entity.HVACModes = attributes.HVACModes
 	entity.FanModes = attributes.FanModes
 	entity.TemperatureMin = attributes.TemperatureMin

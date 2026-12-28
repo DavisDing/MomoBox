@@ -72,6 +72,8 @@ type HADevice struct {
 }
 
 type HAEntity struct {
+	Source         SourceMetadata
+	Layout         DeviceLayout
 	ID             string
 	FamilyID       string
 	IntegrationID  string
@@ -94,6 +96,7 @@ type HAEntity struct {
 }
 
 type EntityPermission struct {
+	EntityRowID     string
 	FamilyID        string
 	IntegrationID   string
 	EntityID        string
@@ -148,6 +151,7 @@ type CommandParameters struct {
 }
 
 type CommandRequest struct {
+	ExpectedEntityID string
 	Command    Command
 	Parameters CommandParameters
 	RequestID  string
@@ -189,6 +193,7 @@ type DiscoveredDevice struct {
 }
 
 type DiscoveredEntity struct {
+	Source         SourceMetadata
 	EntityID       string
 	HADeviceID     string
 	Domain         string

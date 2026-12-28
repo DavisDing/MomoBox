@@ -11,6 +11,7 @@ import '../widgets/momo_floating_dock.dart';
 import '../controllers/smart_home_controller.dart';
 import '../controllers/nas_account_controller.dart';
 import 'ha_linkage_settings_screen.dart';
+import 'ha_device_layout_screen.dart';
 import 'nas_settings_screen.dart';
 
 class HomeAssistantSettingsScreen extends ConsumerStatefulWidget {
@@ -64,7 +65,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   }
 
   void _hydrateFromState(SmartHomeState homeState) {
-    final integration = homeState.integrations.firstOrNull;
+    final integration = homeState.activeIntegration;
     if (integration == null || _formDirty || _hydratedIntegrationId == integration.id) return;
 
     _nameController.text = integration.name;
@@ -108,7 +109,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     if (saved.commandError != null || saved.integrations.isEmpty) return;
     setState(() {
       _formDirty = false;
-      _hydratedIntegrationId = ref.read(smartHomeControllerProvider).integrations.firstOrNull?.id;
+      _hydratedIntegrationId = ref.read(smartHomeControllerProvider).activeIntegration?.id;
     });
   }
 
@@ -141,8 +142,63 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     await ref.read(smartHomeControllerProvider.notifier).refresh();
   }
 
-  Future<void> _discoverEntities() async {
-    await ref.read(smartHomeControllerProvider.notifier).discoverEntities();
+  bool _searching = false;
+  SmartHomeController? _scanned;
+  int _changes = 0;
+
+  Future<void> _discoverEntities({bool automatic = false}) async {
+    if (!mounted || !_canManageIntegration || _searching) return;
+    final controller = ref.read(smartHomeControllerProvider.notifier);
+    setState(() => _searching = true);
+    try {
+      final plan = await controller.previewDiscovery();
+      if (!mounted || !_canManageIntegration ||
+          !identical(controller, ref.read(smartHomeControllerProvider.notifier))) return;
+      setState(() => _changes = plan.changes.length);
+      if (automatic) return;
+      final apply = await showDialog<bool>(
+        context: context,
+        builder: (context) => Consumer(builder: (context, ref, _) {
+          ref.watch(nasAccountProvider);
+          if (!_canManageIntegration ||
+              !identical(controller, ref.watch(smartHomeControllerProvider.notifier))) {
+            return const AlertDialog(content: Text('账号已变化，请返回。'));
+          }
+          return AlertDialog(
+            title: Text('${plan.devices} 台设备 · ${plan.entities} 个实体'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: plan.changes.isEmpty ? const Text('没有目录变动。') : ListView.builder(
+                shrinkWrap: true,
+                itemCount: plan.changes.length,
+                itemBuilder: (_, i) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(plan.changes[i]),
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('返回')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('更新目录')),
+            ],
+          );
+        }),
+      );
+      if (apply == true && mounted && _canManageIntegration &&
+          identical(controller, ref.read(smartHomeControllerProvider.notifier))) {
+        final applied = await controller.discoverEntities(plan: plan);
+        if (applied && mounted &&
+            identical(controller, ref.read(smartHomeControllerProvider.notifier))) {
+          setState(() => _changes = 0);
+        }
+      }
+    } catch (_) {
+      if (!automatic && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法预览，请检查 HA 连接并重试。')));
+      }
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
   }
 
   NasHaEntityPermission? _permissionFor(SmartHomeState state, NasHaEntity entity) {
@@ -231,6 +287,17 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final account = ref.watch(nasAccountProvider);
     final setupRequirement = _setupRequirement(account);
     _hydrateFromState(homeState);
+    final controller = ref.watch(smartHomeControllerProvider.notifier);
+    if (setupRequirement == null && homeState.integrations.isNotEmpty &&
+        !homeState.isLoading && !_searching && !identical(_scanned, controller)) {
+      _scanned = controller;
+      _changes = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(controller, ref.read(smartHomeControllerProvider.notifier))) {
+          _discoverEntities(automatic: true);
+        }
+      });
+    }
 
     return Scaffold(
       appBar: MomoAppBar.adaptive(
@@ -291,6 +358,17 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                   )),
                 ),
               ),
+            if (_canManageIntegration && homeState.integrations.isNotEmpty)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.devices_other_rounded),
+                  title: const Text('设备组合'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const HaDeviceLayoutScreen(),
+                  )),
+                ),
+              ),
             _buildEntitiesCard(homeState),
             const SizedBox(height: 12),
             _buildSecurityCard(),
@@ -302,7 +380,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
 
   Widget _buildStatusCard(SmartHomeState state, NasConnectionState nasState) {
     final status = _statusPresentation(state, nasState);
-    final integration = state.integrations.firstOrNull;
+    final integration = state.activeIntegration;
 
     return MomoCard(
       key: const ValueKey('ha-status'),
@@ -548,9 +626,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
             const Divider(height: 20),
             if (_canManageIntegration && state.integrations.isNotEmpty) ...[
               OutlinedButton.icon(
-                onPressed: state.isLoading || state.isCommandLoading ? null : _discoverEntities,
+                onPressed: state.isLoading || state.isCommandLoading || _searching ? null : () => _discoverEntities(),
                 icon: const Icon(Icons.search_rounded),
-                label: const Text('发现实体'),
+                label: Text(_changes > 0 ? '发现实体（$_changes 项变动）' : '发现实体'),
               ),
               SizedBox(height: 12 + MediaQuery.textScalerOf(context).scale(MomoTextSize.caption)),
               DropdownButtonFormField<String>(

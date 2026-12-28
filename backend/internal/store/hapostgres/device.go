@@ -28,9 +28,16 @@ func (r *DeviceRepository) ReplaceForIntegration(ctx context.Context, familyID, 
 		return fmt.Errorf("begin Home Assistant device replacement: %w", err)
 	}
 	defer rollback(tx)
+	if err := replaceDevices(ctx, tx, familyID, integrationID, devices); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func replaceDevices(ctx context.Context, tx *sql.Tx, familyID, integrationID string, devices []homeassistant.HADevice) error {
 	seen := make([]string, 0, len(devices))
-	for _, device := range devices {
+	for i := range devices {
+		device := &devices[i]
 		seen = append(seen, device.HADeviceID)
 		if err := upsertDevice(ctx, tx, familyID, integrationID, device); err != nil {
 			return err
@@ -55,13 +62,10 @@ WHERE d.family_id = $1
 	if err != nil {
 		return fmt.Errorf("soft-delete missing Home Assistant devices: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit Home Assistant device replacement: %w", err)
-	}
 	return nil
 }
 
-func upsertDevice(ctx context.Context, tx *sql.Tx, familyID, integrationID string, device homeassistant.HADevice) error {
+func upsertDevice(ctx context.Context, tx *sql.Tx, familyID, integrationID string, device *homeassistant.HADevice) error {
 	var existingID string
 	err := tx.QueryRowContext(ctx, `
 SELECT id::text
@@ -96,28 +100,17 @@ INSERT INTO ha_devices (
 		return nil
 	}
 
-	// Discovery currently assigns fresh IDs. Detach child rows inside this
-	// transaction before moving the device PK, then EntityRepository reconnects
-	// them using the same incoming IDs. No sync_devices row is ever involved.
-	if existingID != device.ID {
-		if _, err := tx.ExecContext(ctx, `
-UPDATE ha_entities
-SET ha_device_id = NULL, updated_at = CURRENT_TIMESTAMP
-WHERE family_id = $1 AND integration_id = $2 AND ha_device_id = $3`, familyID, integrationID, existingID); err != nil {
-			return fmt.Errorf("detach Home Assistant entities from replaced device: %w", err)
-		}
-	}
+	device.ID = existingID
 	_, err = tx.ExecContext(ctx, `
 UPDATE ha_devices
-SET id = $4,
-    name = $5,
+SET name = $5,
     manufacturer = $6,
     model = $7,
     area_name = $8,
     last_seen_at = $9,
     updated_at = $10,
     deleted_at = NULL
-WHERE family_id = $1 AND integration_id = $2 AND ha_device_id = $3`,
+WHERE family_id = $1 AND integration_id = $2 AND ha_device_id = $3 AND id = $4`,
 		familyID,
 		integrationID,
 		device.HADeviceID,
@@ -139,7 +132,11 @@ func (r *DeviceRepository) List(ctx context.Context, familyID, integrationID str
 	if err := requireDB(r.db); err != nil {
 		return nil, err
 	}
-	rows, err := r.db.QueryContext(ctx, `
+	return listDevices(ctx, r.db, familyID, integrationID)
+}
+
+func listDevices(ctx context.Context, db querier, familyID, integrationID string) ([]homeassistant.HADevice, error) {
+	rows, err := db.QueryContext(ctx, `
 SELECT id::text, family_id::text, integration_id::text, ha_device_id, name,
        COALESCE(area_name, ''), COALESCE(manufacturer, ''), COALESCE(model, ''),
        created_at, updated_at

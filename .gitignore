@@ -19,3 +19,9 @@ ios/
 
 # Coverage and test output
 coverage/
+
+# HomeKit Fusion runtime and local Python caches
+.storage/
+__pycache__/
+*.pyc
+homekit_fusion-*.zip

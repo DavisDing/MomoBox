@@ -14,6 +14,10 @@ const _unset = Object();
 const _permissionNotice = '部分设备当前没有控制权限，控制请求仍以 NAS 服务端授权为准。';
 const _staleNotice = '部分设备状态已过期，当前仅展示最近已知状态。';
 
+NasHaIntegration _selectIntegration(List<NasHaIntegration> integrations) =>
+    integrations.where((item) => item.status == NasHaIntegrationStatus.healthy).firstOrNull ??
+    integrations.first;
+
 /// The HA controller deliberately owns the remote-to-UI mapping.
 ///
 /// No device is created until it has come from the NAS entity endpoint. An
@@ -75,6 +79,9 @@ class SmartHomeState {
   final String? message;
   final String? commandError;
   final DateTime? lastRefreshedAt;
+
+  NasHaIntegration? get activeIntegration =>
+      integrations.isEmpty ? null : _selectIntegration(integrations);
 
   bool get hasPermissionError => accessDeniedEntityIds.isNotEmpty;
   bool get isPermissionNotice => message == _permissionNotice;
@@ -168,7 +175,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   final String? _role;
   final void Function()? assertWritable;
   bool get _canManageIntegration => _role == 'owner' || _role == 'admin';
-  Future<void>? _refreshInFlight;
+  Future<bool>? _refreshInFlight;
+  bool _discoveryInFlight = false;
   bool _permissionNoticeDismissed = false;
   final Map<String, NasHaEntity> _entitiesByKey = <String, NasHaEntity>{};
   final Map<String, NasHaEntityState> _statesByKey = <String, NasHaEntityState>{};
@@ -203,9 +211,13 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     super.dispose();
   }
 
-  Future<void> refresh() {
+  Future<void> refresh() async {
+    if (!_discoveryInFlight) await _refreshChecked();
+  }
+
+  Future<bool> _refreshChecked() {
     // Do not replace the entity/state maps while a command is in flight.
-    if (state.isCommandLoading) return Future<void>.value();
+    if (state.isCommandLoading) return Future<bool>.value(false);
     final current = _refreshInFlight;
     if (current != null) return current;
     final next = _refreshInternal();
@@ -215,10 +227,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     });
   }
 
-  Future<void> _refreshInternal() async {
+  Future<bool> _refreshInternal() async {
     if (!_repository.isConfigured) {
       _setUnconfigured('尚未配置 NAS 地址，无法读取 Home Assistant。');
-      return;
+      return false;
     }
 
     if (mounted) {
@@ -235,11 +247,11 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       final hasCredentials = await _repository.restoreCredentials();
       if (!hasCredentials) {
         _setUnconfigured('尚未登录 NAS，无法读取 Home Assistant 集成。');
-        return;
+        return false;
       }
 
       final integrations = await _repository.listIntegrations();
-      if (!mounted) return;
+      if (!mounted) return false;
       if (integrations.isEmpty) {
         state = state.copyWith(
           isLoading: false,
@@ -258,7 +270,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
           message: 'NAS 已连接，但尚未配置 Home Assistant 集成。',
           lastRefreshedAt: DateTime.now().toUtc(),
         );
-        return;
+        return false;
       }
 
       final integration = _selectIntegration(integrations);
@@ -270,14 +282,14 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       // a persisted failed/unknown management test may already be out of date.
       if (_canManageIntegration) {
         final connection = await _repository.testIntegration(integration.id);
-        if (!mounted) return;
+        if (!mounted) return false;
         if (!connection.connected) {
           _setOffline(
             'Home Assistant 当前不可用${connection.errorCode == null ? '' : '（${connection.errorCode}）'}。',
             integrations: integrations,
             integration: integration,
           );
-          return;
+          return false;
         }
       } else if (integration.status == NasHaIntegrationStatus.disabled) {
         _setOffline(
@@ -285,14 +297,14 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
           integrations: integrations,
           integration: integration,
         );
-        return;
+        return false;
       }
 
       final results = await Future.wait<Object>(<Future<Object>>[
         _repository.listEntities(integrationId: integration.id),
         _repository.listPermissions(),
       ]);
-      if (!mounted) return;
+      if (!mounted) return false;
       final entities = (results[0] as List<NasHaEntity>)
           .where((entity) => entity.isVisible)
           .toList(growable: false);
@@ -308,7 +320,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
               : '读取实体授权目录失败，请检查 NAS 连接后刷新。';
         }
       }
-      if (!mounted) return;
+      if (!mounted) return false;
 
       _entitiesByKey
         ..clear()
@@ -320,7 +332,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       _stateFetchDenied.clear();
 
       await Future.wait<void>(entities.map(_fetchState));
-      if (!mounted) return;
+      if (!mounted) return false;
 
       final staleEntityIds = <String>{};
       for (final entity in entities) {
@@ -339,7 +351,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       };
       final nextStates = Map<String, NasHaEntityState>.unmodifiable(_statesByKey);
       await _refreshLinkageData(entities: entities);
-      if (!mounted) return;
+      if (!mounted) return false;
       state = state.copyWith(
         isLoading: false,
         haStatus: staleEntityIds.isEmpty && (entities.isNotEmpty || _canManageIntegration)
@@ -364,9 +376,11 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
               ),
         lastRefreshedAt: DateTime.now().toUtc(),
       );
+      return catalogError == null && staleEntityIds.isEmpty && _stateFetchDenied.isEmpty;
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) return false;
       _setFailure(error);
+      return false;
     } finally {
       if (mounted && state.isLoading) {
         state = state.copyWith(isLoading: false);
@@ -501,13 +515,6 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
   }
 
-  NasHaIntegration _selectIntegration(List<NasHaIntegration> integrations) {
-    for (final integration in integrations) {
-      if (integration.status == NasHaIntegrationStatus.healthy) return integration;
-    }
-    return integrations.first;
-  }
-
   bool _isStale(DateTime fetchedAt) =>
       DateTime.now().toUtc().difference(fetchedAt.toUtc()) > _staleAfter;
 
@@ -515,14 +522,23 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     List<NasHaEntity> entities,
     Set<String> staleEntityIds,
   ) {
-    return List<SmartDevice>.unmodifiable(
-      entities.where((entity) => const {
-        'light', 'switch', 'climate', 'media_player', 'washer',
-      }.contains(entity.domain.toLowerCase())).map((entity) {
+    final grouped = <String, List<SmartDevice>>{};
+    final sources = <String, NasHaEntity>{};
+    for (final entity in entities) {
+        if (!entity.isDailyVisible ||
+            _stateFetchDenied[entity.target] == true ||
+            !const {'light', 'switch', 'climate', 'media_player', 'washer',
+              'fan', 'input_boolean', 'sensor', 'binary_sensor', 'number',
+              'select', 'camera', 'cover', 'humidifier', 'water_heater',
+              'vacuum', 'valve', 'lock', 'event', 'device_tracker',
+            }.contains(entity.domain.toLowerCase())) {
+          continue;
+        }
         final key = _key(entity.integrationId, entity.entityId);
         final remoteState = _statesByKey[key];
         final rawState = remoteState?.state ?? entity.currentState;
         final attributes = remoteState?.attributes ?? const <String, dynamic>{};
+        final numericState = rawState != null && num.tryParse(rawState) != null;
         final isUnavailable = rawState == null ||
             rawState == 'unknown' ||
             rawState == 'unavailable';
@@ -535,8 +551,24 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
           stale: stale,
           denied: _stateFetchDenied[key] == true,
         );
-        return SmartDevice(
+        final unit = _stringAttribute(attributes, 'unit_of_measurement') ?? entity.unit;
+        final power = _supportsCommand(entity, NasHaCommand.turnOn) ||
+            _supportsCommand(entity, NasHaCommand.turnOff);
+        final hasTarget = _numberAttribute(attributes, 'temperature') != null;
+        final hasBrightnessReading = _numberAttribute(attributes, 'brightness_pct') != null ||
+            _numberAttribute(attributes, 'brightness') != null;
+        sources[key] = entity;
+        grouped.putIfAbsent(entity.cardKey, () => []).add(SmartDevice(
           id: key,
+          domain: entity.domain,
+          deviceClass: entity.deviceClass,
+          hasPower: power,
+          hasBrightness: entity.domain == 'light' &&
+              (hasBrightnessReading || _supportsCommand(entity, NasHaCommand.setBrightness)),
+          hasBrightnessReading: hasBrightnessReading,
+          hasTarget: entity.domain == 'climate' && hasTarget,
+          modes: entity.hvacModes.where((mode) => mode != 'off')
+              .map((mode) => _displayHvacMode(mode, const {})).toList(growable: false),
           name: entity.name,
           room: entity.areaName?.trim().isNotEmpty == true ? entity.areaName! : '未分区',
           type: type,
@@ -545,12 +577,44 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
           temperature: _temperature(attributes),
           mode: _displayHvacMode(rawState, attributes),
           windSpeed: _stringAttribute(attributes, 'fan_mode') ?? '未知',
-          statusText: status,
+          statusText: !stale && !isUnavailable && unit != null && numericState
+              ? '$status $unit' : status,
           washerState: _washerState(rawState),
-          isReachable: !isUnavailable && !stale && _stateFetchDenied[key] != true,
-        );
-      }),
-    );
+          isReachable: !isUnavailable && !stale,
+        ));
+    }
+    return List.unmodifiable(grouped.entries.map((group) {
+      final features = group.value;
+      final powers = features.where((item) => item.hasPower).toList();
+      final main = powers.length == 1 ? powers.single : features.first;
+      final source = sources[main.id]!;
+      final rooms = features.map((item) => item.room).where((r) => r != '未分区').toSet();
+      final summary = features.where((item) => item.isReachable).take(3).map((item) {
+        if (features.length == 1) return item.statusText;
+        final short = item.name.startsWith(source.cardName)
+            ? item.name.substring(source.cardName.length).trim() : item.name;
+        return short.isEmpty ? item.statusText : '$short ${item.statusText}';
+      }).toList();
+      final unavailable = features.where((item) => !item.isReachable);
+      if (unavailable.isNotEmpty) {
+        summary.add(features.length == 1 ? main.statusText
+            : unavailable.length == features.length ? '暂无可用状态' : '部分功能不可用');
+      }
+      final hardware = <String>{
+        for (final item in features)
+          [sources[item.id]?.manufacturer, sources[item.id]?.model].whereType<String>().join(' '),
+      }..remove('');
+      return main.copyWith(
+        cardId: group.key,
+        features: List.unmodifiable(features),
+        name: source.cardName,
+        room: rooms.length > 1 ? '多个房间' : rooms.firstOrNull ?? main.room,
+        hardware: hardware.join(' · '),
+        hasPower: powers.length == 1,
+        isOn: powers.length == 1 && main.isOn,
+        statusText: summary.join(' · '),
+      );
+    }));
   }
 
   DeviceType _deviceType(String domain) {
@@ -615,14 +679,14 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     final percentage = _numberAttribute(attributes, 'brightness_pct');
     if (percentage != null) return percentage.round().clamp(0, 100);
     final raw = _numberAttribute(attributes, 'brightness');
-    if (raw == null) return 80;
-    return raw <= 100 ? raw.round().clamp(0, 100) : (raw / 255 * 100).round().clamp(0, 100);
+    if (raw == null) return 0;
+    return (raw / 255 * 100).round().clamp(0, 100);
   }
 
   double _temperature(Map<String, dynamic> attributes) {
     final value = _numberAttribute(attributes, 'temperature') ??
         _numberAttribute(attributes, 'current_temperature');
-    return (value ?? 25).clamp(-100, 200).toDouble();
+    return (value ?? 0).clamp(-100, 200).toDouble();
   }
 
   String _displayHvacMode(String? state, Map<String, dynamic> attributes) {
@@ -660,7 +724,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   num? _numberAttribute(Map<String, dynamic> attributes, String key) {
     final value = attributes[key];
     if (value is num && value.isFinite) return value;
-    return value is String ? num.tryParse(value) : null;
+    final parsed = value is String ? num.tryParse(value) : null;
+    return parsed != null && parsed.isFinite ? parsed : null;
   }
 
   NasHaEntity? _entityFor(String id) => _entitiesByKey[id];
@@ -687,7 +752,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
     final entity = _entityFor(id);
     if (entity == null || !entity.isVisible) return '未找到对应的远程实体。';
-    if (!entity.isControllable || state.accessDeniedEntityIds.contains(id)) {
+    if (entity.hidden || entity.managementOnly || !entity.isControllable || state.accessDeniedEntityIds.contains(id)) {
       return '当前账号没有该设备的控制权限。';
     }
     final permission = _permissionFor(entity);
@@ -707,8 +772,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         remoteState.attributes['is_volume_muted'] is! bool) {
       return '设备尚未报告静音状态。';
     }
-    if ((remoteState.state == 'unknown' && !_isRoutine(command)) ||
-        remoteState.state == 'unavailable') {
+    final value = remoteState.state.trim().toLowerCase();
+    if ((value == 'unknown' && command != NasHaCommand.activateScene) ||
+        value.isEmpty || value == 'unavailable' || value == 'restored' ||
+        (remoteState.attributes.containsKey('restored') && remoteState.attributes['restored'] != false)) {
       return '设备当前离线或状态未知，未发送控制请求。';
     }
     return null;
@@ -718,7 +785,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     if (_isRoutine(command)) {
       return _routineCommand(entity) == command;
     }
-    if (!const {'light', 'switch', 'climate', 'media_player'}.contains(entity.domain)) {
+    if (!const {'light', 'switch', 'climate', 'media_player', 'fan', 'input_boolean'}.contains(entity.domain)) {
       return false;
     }
     final caps = entity.capabilities.map((value) => value.trim().toLowerCase()).toSet();
@@ -767,7 +834,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   get homeRoutines => [
     for (final entity in state.entities)
       if (_routineCommand(entity) case final command?)
-        if (entity.isVisible && entity.isControllable)
+        if (entity.isDailyVisible && entity.isControllable)
           if (_permissionFor(entity) case NasHaEntityPermission(
               canView: true, canControl: true, :final allowedCommands,
             ) when allowedCommands.contains(nasHaCommandValue(command)))
@@ -791,7 +858,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   Future<String> assistantContext() async {
     await refresh();
     return '【当前已授权设备；只能使用列出的命令】\n${jsonEncode([
-      for (final device in state.devices)
+      for (final card in state.devices)
+        for (final device in card.functions)
         {
           'id': device.id, 'name': device.name, 'room': device.room,
           'state': device.statusText,
@@ -1048,8 +1116,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       _commandFailure('未找到对应的远程实体。');
       return;
     }
-    final device = state.devices.where((item) => item.id == id).firstOrNull;
-    if (device == null) {
+    final device = state.devices.expand((card) => card.functions).where((item) => item.id == id).firstOrNull;
+    if (device == null || !device.hasTarget) {
       _commandFailure('未找到对应的设备状态。');
       return;
     }
@@ -1091,6 +1159,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     );
     try {
       final result = await _repository.sendCommand(
+        expectedEntityId: entity.id,
         integrationId: entity.integrationId,
         entityId: entity.entityId,
         command: command,
@@ -1272,13 +1341,9 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
 
   void _setFailure(Object error) {
     if (!mounted) return;
-    if (error is NasApiError && error.kind == NasApiErrorKind.forbidden) {
-      state = state.copyWith(
-        isLoading: false,
-        haStatus: HaConnectionStatus.offline,
-        nasOnline: true,
-        message: 'NAS 拒绝读取 Home Assistant 数据：当前账号没有权限。',
-      );
+    if (error is NasApiError && (error.kind == NasApiErrorKind.forbidden ||
+        error.kind == NasApiErrorKind.unauthorized)) {
+      _setUnconfigured('NAS 拒绝读取 Home Assistant 数据：当前账号没有权限。');
       return;
     }
     state = state.copyWith(
@@ -1305,7 +1370,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         _setUnconfigured('尚未登录 NAS，无法保存 Home Assistant 集成。');
         return;
       }
-      final current = state.integrations.firstOrNull;
+      final current = state.activeIntegration;
       final NasHaIntegration saved;
       if (current == null) {
         saved = await _repository.addIntegration(
@@ -1323,8 +1388,21 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         );
       }
       if (!mounted) return;
-      state = state.copyWith(integrations: [saved], isLoading: false);
-      await discoverEntities();
+      if (current == null) {
+        state = state.copyWith(integrations: [saved], isLoading: false);
+        await discoverEntities();
+      } else {
+        state = state.copyWith(integrations: [
+          for (final item in state.integrations) item.id == current.id ? saved : item,
+        ]);
+        final refreshed = await _refreshChecked();
+        if (!mounted) return;
+        if (refreshed && state.activeIntegration?.id == saved.id) {
+          state = state.copyWith(message: '连接已保存。请点击“发现实体”预览并确认目录变动。');
+        } else {
+          state = state.copyWith(commandError: '连接已保存，目录刷新失败，请重新发现实体。');
+        }
+      }
     } catch (error) {
       if (mounted) {
         state = state.copyWith(commandError: error is NasApiError
@@ -1335,24 +1413,76 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
   }
 
-  Future<void> discoverEntities() async {
-    if (!_canManageIntegration || state.isLoading || state.isCommandLoading) return;
-    final integration = state.integrations.firstOrNull;
-    if (integration == null) return;
+  Future<void> changeLayout(String action, List<NasHaEntity> members, String name) async {
+    if (!_canManageIntegration || state.isLoading || state.isCommandLoading || members.isEmpty) {
+      throw StateError('请刷新设备目录后重试。');
+    }
+    assertWritable?.call();
+    final integrationId = members.first.integrationId;
+    if (members.any((e) => e.integrationId != integrationId || !state.entityCatalog.contains(e))) {
+      throw StateError('设备目录已变化，请重新选择。');
+    }
+    state = state.copyWith(isLoading: true, commandError: null);
+    try {
+      await _repository.changeLayout(integrationId, action, members, name.trim());
+      if (mounted) await refresh();
+    } finally {
+      if (mounted) state = state.copyWith(isLoading: false);
+    }
+  }
+
+  Future<NasHaDiscoverResult> previewDiscovery() async {
+    if (!_canManageIntegration || state.integrations.isEmpty || state.isLoading || state.isCommandLoading) {
+      throw StateError('无法读取当前集成。');
+    }
+    final id = _selectIntegration(state.integrations).id;
+    final plan = await _repository.discover(id, preview: true);
+    if (!mounted || state.activeIntegration?.id != id ||
+        plan.integrationId != id || !plan.hasValidRevision) {
+      throw StateError('发现结果无效。');
+    }
+    return plan;
+  }
+
+  Future<bool> discoverEntities({NasHaDiscoverResult? plan}) async {
+    final integration = state.activeIntegration;
+    if (!_canManageIntegration || integration == null || state.isLoading ||
+        state.isCommandLoading || _discoveryInFlight || _refreshInFlight != null) {
+      return false;
+    }
+    if (plan != null && (plan.integrationId != integration.id ||
+        !plan.hasValidRevision)) {
+      state = state.copyWith(message: null, commandError: '预览无效，请重新发现实体。');
+      return false;
+    }
+    _discoveryInFlight = true;
     state = state.copyWith(isLoading: true, message: null, commandError: null);
     try {
-      final result = await _repository.discover(integration.id);
-      if (!mounted) return;
-      await refresh();
-      if (!mounted) return;
+      final result = await _repository.discover(integration.id, revision: plan?.revision);
+      if (!mounted) return false;
+      if (result.integrationId != integration.id || result.revision != null) {
+        state = state.copyWith(commandError: '无法确认目录更新结果，请重新发现实体。');
+        return false;
+      }
+      final refreshed = await _refreshChecked();
+      if (!mounted) return false;
+      if (!refreshed || state.activeIntegration?.id != integration.id ||
+          state.entityCatalog.length != result.entities ||
+          state.entityCatalog.any((item) => item.integrationId != integration.id)) {
+        state = state.copyWith(commandError: '目录已提交，但刷新失败，请重新刷新后核对。');
+        return false;
+      }
       state = state.copyWith(message: '实体发现完成：${result.entities} 个实体。请在下方按角色授权后使用。');
+      return true;
     } catch (error) {
       if (mounted) {
         state = state.copyWith(commandError: error is NasApiError
-            ? '配置已保存，但实体发现失败：${error.message}'
-            : '配置已保存，但实体发现失败。请检查 HA 连接后点击“发现实体”重试。');
+            ? '实体发现失败：${error.message}'
+            : '实体发现失败。请检查 HA 连接后点击“发现实体”重试。');
       }
+      return false;
     } finally {
+      _discoveryInFlight = false;
       if (mounted) state = state.copyWith(isLoading: false);
     }
   }
@@ -1364,7 +1494,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       : const [];
 
   Future<void> testIntegration() async {
-    final integration = state.integrations.firstOrNull;
+    final integration = state.activeIntegration;
     if (integration == null) {
       _commandFailure('尚未保存 Home Assistant 集成。');
       return;

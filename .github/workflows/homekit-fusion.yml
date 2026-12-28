@@ -1,0 +1,109 @@
+name: HomeKit Fusion / HA latest and MomoBox verification
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - custom_components/homekit_fusion/**
+      - tests/homekit_fusion/**
+      - .github/workflows/homekit-fusion.yml
+  pull_request:
+    paths:
+      - custom_components/homekit_fusion/**
+      - tests/homekit_fusion/**
+      - .github/workflows/homekit-fusion.yml
+
+permissions:
+  contents: read
+
+jobs:
+  fusion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: ghcr.io/home-assistant/home-assistant:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            custom_components/homekit_fusion
+            tests/homekit_fusion
+      - name: Check panel and unpack an allowlisted temporary ZIP
+        run: |
+          node --check custom_components/homekit_fusion/panel.js
+          python3 tests/homekit_fusion/package_check.py "$RUNNER_TEMP/fusion"
+      - name: Resolve the current official stable image
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Exercise the unpacked integration and native baseline with no external network
+        run: |
+          set -eo pipefail
+          fusion_python() {
+            docker run --rm --network none --entrypoint python3 \
+              -v "$RUNNER_TEMP/fusion/unpacked:/fusion:ro" \
+              -v "$GITHUB_WORKSPACE/tests/homekit_fusion:/tests:ro" \
+              -e PYTHONPATH=/fusion:/usr/src/homeassistant -w /fusion \
+              "$IMAGE" -B "$@"
+          }
+          fusion_python -c 'import sys, homeassistant.const as core, importlib.metadata as md
+          print("Python", sys.version.split()[0], "HA Core", core.__version__, "HAP-python", md.version("HAP-python"))' | tee -a "$GITHUB_STEP_SUMMARY"
+          fusion_python -m unittest discover -s /tests -p 'test_*.py' -v
+
+  # A manual run checks all three components at the selected ref. Ordinary
+  # pushes and PRs already run these suites in pipeline.yml.
+  backend:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:latest
+        env:
+          POSTGRES_USER: momobox_test
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: momobox_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U momobox_test -d momobox_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MOMO_TEST_DATABASE_URL: postgres://momobox_test:ci_test_only@127.0.0.1:5432/momobox_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.8'
+          cache-dependency-path: backend/go.sum
+      - run: ruby scripts/ci/test-nas-api-contract.rb
+      - working-directory: backend
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go build -o "$RUNNER_TEMP/momo-backend" ./cmd/momo-backend
+
+  mobile:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.9
+          cache: true
+      - name: Prepare the same Flutter sources as the main pipeline
+        run: |
+          scripts/ci/prepare-flutter-platforms.sh
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+      - run: flutter analyze
+      - run: flutter test --reporter expanded
+      - name: Compile the application without signing or publishing
+        run: flutter build bundle --debug --no-pub

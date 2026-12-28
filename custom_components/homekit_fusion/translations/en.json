@@ -1,0 +1,122 @@
+{
+  "title": "HomeKit Fusion",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose bridge sources",
+        "description": "Select an HA device or paste a mobile draft for suggestions. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. Outlet needs power and both thresholds. Energy stays in HA. Only Celsius cooling is supported.",
+        "data": {
+          "device": "Suggest from HA device",
+          "import_json": "Mobile draft or mapping backup JSON",
+          "light": "Light",
+          "template": "Template",
+          "name": "Accessory name (single group)",
+          "exclude": "Excluded entities",
+          "address": "LAN IPv4",
+          "port": "TCP port",
+          "temperature": "Temperature",
+          "humidity": "Humidity",
+          "channels": "Independent switches",
+          "outlet": "Outlet switch",
+          "power": "Power",
+          "energy": "Energy (optional)",
+          "climate": "Air conditioner",
+          "idle_w": "Idle at or below (W)",
+          "active_w": "In use at or above (W)"
+        }
+      },
+      "confirm": {
+        "title": "Review publication",
+        "description": "Added (+), retained (=), removed (−). Changing sources may replace an accessory. Saving restarts this bridge.\n\n{plan}",
+        "data": {
+          "approved": "I approve these safe sources for Apple Home members independently of NAS permissions",
+          "exclusive": "I checked device ownership, aliases, other bridges and direct pairings for duplicates"
+        }
+      }
+    },
+    "error": {
+      "approval": "Both checks are required.",
+      "network": "Use a private IPv4 address and port 1024–65535.",
+      "source_changed": "A source is missing, hidden, unsafe or changed. Review the selection.",
+      "unsupported": "Check availability, units and supported features.",
+      "channels": "Select two to eight channels.",
+      "incomplete": "Keep at least one complete device. Check template and sources. Omit the name when adding multiple groups.",
+      "mismatch": "These sensors belong to different devices.",
+      "threshold": "Provide both thresholds with 0 ≤ idle < active.",
+      "duplicate": "An entity can only be used once.",
+      "conflict": "Check native HomeKit filters, linked entities, bridge name and port.",
+      "excluded": "A selected source is excluded."
+    },
+    "abort": {
+      "already_configured": "Only one Fusion bridge is supported.",
+      "changed": "Configuration changed. Reopen the options."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Choose bridge sources",
+        "description": "Select ＋ to add, submit an existing device to load it, or select IP / Port / ⊘ for bridge settings. Select an HA device or paste a mobile draft for suggestions. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. Outlet needs power and both thresholds. Energy stays in HA. Only Celsius cooling is supported.",
+        "data": {
+          "target": "Target",
+          "remove": "Remove this accessory",
+          "device": "Suggest from HA device",
+          "import_json": "Mobile draft or mapping backup JSON",
+          "light": "Light",
+          "template": "Template",
+          "name": "Accessory name (single group)",
+          "exclude": "Excluded entities",
+          "address": "LAN IPv4",
+          "port": "TCP port",
+          "temperature": "Temperature",
+          "humidity": "Humidity",
+          "channels": "Independent switches",
+          "outlet": "Outlet switch",
+          "power": "Power",
+          "energy": "Energy (optional)",
+          "climate": "Air conditioner",
+          "idle_w": "Idle at or below (W)",
+          "active_w": "In use at or above (W)"
+        }
+      },
+      "confirm": {
+        "title": "Review publication",
+        "description": "Added (+), retained (=), removed (−). Changing sources may replace an accessory. Saving restarts this bridge.\n\n{plan}",
+        "data": {
+          "approved": "I approve these safe sources for Apple Home members independently of NAS permissions",
+          "exclusive": "I checked device ownership, aliases, other bridges and direct pairings for duplicates"
+        }
+      }
+    },
+    "error": {
+      "approval": "Both checks are required.",
+      "network": "Use a private IPv4 address and port 1024–65535.",
+      "source_changed": "A source is missing, hidden, unsafe or changed. Review the selection.",
+      "unsupported": "Check availability, units and supported features.",
+      "channels": "Select two to eight channels.",
+      "incomplete": "Keep at least one complete device. Check template and sources. Omit the name when adding multiple groups.",
+      "mismatch": "These sensors belong to different devices.",
+      "threshold": "Provide both thresholds with 0 ≤ idle < active.",
+      "duplicate": "An entity can only be used once.",
+      "conflict": "Check native HomeKit filters, linked entities, bridge name and port.",
+      "excluded": "A selected source is excluded."
+    },
+    "abort": {
+      "already_configured": "Only one Fusion bridge is supported.",
+      "changed": "Configuration changed. Reopen the options."
+    }
+  },
+  "selector": {
+    "template": {
+      "options": {
+        "auto": "Separate by type",
+        "light": "Light",
+        "environment": "Temperature and humidity",
+        "channels": "Switches",
+        "outlet": "Outlet and load",
+        "climate": "Cooling",
+        "mixed": "Custom light, switches and sensors"
+      }
+    }
+  }
+}

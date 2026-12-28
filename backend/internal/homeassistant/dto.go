@@ -36,7 +36,17 @@ type ConnectionTestDTO struct {
 	ErrorCode     string
 }
 
+type DiscoveryChange struct {
+	Action   string `json:"action"`
+	EntityID string `json:"entity_id"`
+	Name     string `json:"name"`
+	Device   string `json:"device,omitempty"`
+	Area     string `json:"area,omitempty"`
+}
+
 type DiscoveryDTO struct {
+	Revision      string
+	Changes       []DiscoveryChange
 	IntegrationID string
 	Devices       int
 	Entities      int
@@ -53,6 +63,9 @@ type DeviceDTO struct {
 }
 
 type EntityDTO struct {
+	BindingProof   string
+	Source         SourceMetadata
+	Layout         DeviceLayout
 	ID             string
 	IntegrationID  string
 	DeviceID       string
@@ -123,7 +136,7 @@ func entityDTO(e HAEntity) EntityDTO {
 		value := e.CurrentState
 		state = &value
 	}
-	return EntityDTO{ID: e.ID, IntegrationID: e.IntegrationID, DeviceID: e.DeviceID,
+	return EntityDTO{Source: e.Source, Layout: e.Layout, ID: e.ID, IntegrationID: e.IntegrationID, DeviceID: e.DeviceID,
 		EntityID: e.EntityID, Domain: e.Domain, Name: e.Name, AreaName: e.AreaName,
 		Capabilities: append([]string(nil), e.Capabilities...), HVACModes: append([]string(nil), e.HVACModes...), FanModes: append([]string(nil), e.FanModes...), TemperatureMin: cloneFloat(e.TemperatureMin), TemperatureMax: cloneFloat(e.TemperatureMax), CurrentState: state,
 		IsVisible: e.IsVisible, IsControllable: e.IsControllable,

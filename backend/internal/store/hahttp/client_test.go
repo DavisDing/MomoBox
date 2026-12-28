@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/momobox/backend/internal/homeassistant"
 )
 
@@ -208,15 +211,51 @@ func TestClientDoesNotFollowRedirectWithAuthorization(t *testing.T) {
 func TestDiscoverBuildsSafeTypedEntities(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/states" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+		if r.URL.Path != "/api/websocket" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[
-  {"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen","brightness":128,"device_id":"device-1","device_name":"Ceiling Light"}},
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		var auth map[string]string
+		if wsjson.Write(ctx, conn, map[string]string{"type": "auth_required"}) != nil ||
+			wsjson.Read(ctx, conn, &auth) != nil || auth["type"] != "auth" || auth["access_token"] != testToken ||
+			wsjson.Write(ctx, conn, map[string]string{"type": "auth_ok"}) != nil {
+			t.Error("discovery authentication failed")
+			return
+		}
+		for i, reply := range []struct{ kind, body string }{
+			{"config/entity_registry/list", `[{"id":"room-ac","entity_id":"climate.room"},{"id":"stable","entity_id":"light.kitchen","device_id":"device-1","platform":"test","config_entry_id":"cfg"}]`},
+			{"config/device_registry/list", `[{"id":"device-1","name":"Ceiling Light","area_id":"room","manufacturer":"Acme","model":"One"}]`},
+			{"config/area_registry/list", `[{"area_id":"room","name":"Kitchen"}]`},
+			{"get_states", `[
+  {"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen","brightness":128,"device_id":"wrong","device_name":"wrong"}},
   {"entity_id":"climate.room","state":"heat","attributes":{"friendly_name":"Room","min_temp":16,"max_temp":30,"hvac_modes":["off","heat"],"supported_features":8,"fan_modes":["auto","Low Noise"]}},
+  {"entity_id":"switch.unregistered","state":"off","attributes":{}},
   {"entity_id":"bad entity","state":"unknown","attributes":{}}
-]`))
+]`},
+		} {
+			var request struct {
+				ID   int    `json:"id"`
+				Type string `json:"type"`
+			}
+			if wsjson.Read(ctx, conn, &request) != nil || request.ID != i+1 || request.Type != reply.kind {
+				t.Errorf("unexpected discovery request: %+v", request)
+				return
+			}
+			if err := wsjson.Write(ctx, conn, map[string]any{
+				"id": request.ID, "type": "result", "success": true, "result": json.RawMessage(reply.body),
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
 	}))
 	defer server.Close()
 
@@ -228,6 +267,12 @@ func TestDiscoverBuildsSafeTypedEntities(t *testing.T) {
 	}
 	if len(discovery.Devices) != 1 || len(discovery.Entities) != 2 {
 		t.Fatalf("unexpected discovery: %+v", discovery)
+	}
+	light := discovery.Entities[0]
+	if light.Source.RegistryID != "stable" || light.Source.DeviceName != "Ceiling Light" ||
+		light.Source.Manufacturer != "Acme" || light.Source.Model != "One" ||
+		light.HADeviceID != "device-1" || light.AreaName != "Kitchen" || discovery.Entities[1].HADeviceID != "" {
+		t.Fatalf("wrong registry association: %+v", discovery)
 	}
 	if !contains(discovery.Entities[0].Capabilities, "brightness") {
 		t.Fatalf("light capabilities missing brightness: %#v", discovery.Entities[0].Capabilities)
@@ -266,4 +311,107 @@ func contains(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestDiscoveryRejectsAmbiguousRegistryAndExcludesMaintenance(t *testing.T) {
+	entries := []registeredEntity{{ID: "one", EntityID: "switch.reset"}, {ID: "one", EntityID: "switch.safe"}}
+	states := []stateResponse{{EntityID: "switch.reset", State: "on"}, {EntityID: "switch.safe", State: "off"}}
+	if _, err := joinRegistry(entries, nil, nil, states); err == nil {
+		t.Fatal("ambiguous identity accepted")
+	}
+	entries[1].ID = "two"
+	joined, err := joinRegistry(entries, nil, nil, states)
+	if err != nil || len(joined.Entities) != 2 || !joined.Entities[0].Source.ManagementOnly || joined.Entities[1].Source.ManagementOnly {
+		t.Fatalf("maintenance filtering: %#v, %v", joined, err)
+	}
+	state := toHAState(stateResponse{EntityID: "camera.test", Attributes: map[string]any{
+		"access_token": "private", "entity_picture": "private", "unknown": "private",
+	}}, time.Now())
+	if len(state.Attributes) != 0 {
+		t.Fatal("camera attributes leaked")
+	}
+}
+
+func TestHouseholdDiscoveryFixture(t *testing.T) {
+	data, err := os.ReadFile("../../../../tests/homekit_fusion/household.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample []struct {
+		Name string
+		Entities []string
+	}
+	if err := json.Unmarshal(data, &sample); err != nil {
+		t.Fatal(err)
+	}
+	var entries []registeredEntity
+	var devices []registeredDevice
+	var states []stateResponse
+	for _, group := range sample {
+		devices = append(devices, registeredDevice{ID: group.Name, Name: group.Name})
+		for _, address := range group.Entities {
+			entries = append(entries, registeredEntity{ID: "registry-" + address, EntityID: address, DeviceID: group.Name})
+			states = append(states, stateResponse{EntityID: address, State: "off"})
+		}
+	}
+	result, err := joinRegistry(entries, devices, nil, states)
+	if err != nil || len(result.Devices) != 9 || len(result.Entities) != 29 {
+		t.Fatalf("invalid fixture discovery: %v", err)
+	}
+	for _, row := range result.Entities {
+		if row.HADeviceID != row.Source.DeviceName || row.Source.ManagementOnly != (row.EntityID == "button.factory_reset") {
+			t.Fatalf("bad association: %+v", row)
+		}
+		if (row.HADeviceID == "摄像头" || strings.Contains(row.HADeviceID, "壶")) && len(row.Capabilities) != 0 {
+			t.Fatalf("sensitive source was writable: %+v", row)
+		}
+	}
+}
+func TestWriteSnapshotRechecksIdentityDeviceAndCurrentNames(t *testing.T) {
+	entity := homeassistant.HAEntity{EntityID: "switch.safe", Domain: "switch",
+		Source: homeassistant.SourceMetadata{RegistryID: "reg", DeviceRegistryID: "dev", Platform: "demo", ConfigEntry: "cfg"}}
+	entry := registeredEntity{ID: "reg", EntityID: entity.EntityID, DeviceID: "dev", Platform: "demo", ConfigEntry: "cfg"}
+	device := registeredDevice{ID: "dev", Name: "Desk"}
+	state := homeassistant.HAState{EntityID: entity.EntityID, State: "off", FetchedAt: time.Now()}
+	if _, err := verifyWriteSnapshot(entity, []registeredEntity{entry}, []registeredDevice{device}, state); err != nil {
+		t.Fatal(err)
+	}
+	if sameRegistration(homeassistant.HAEntity{}, registeredEntity{}) {
+		t.Fatal("two missing identities compared equal")
+	}
+	for _, scenario := range []string{"missing", "replaced", "disabled", "hidden", "device disabled",
+		"device missing", "device renamed", "friendly name", "registry name", "platform", "config", "management"} {
+		t.Run(scenario, func(t *testing.T) {
+			row, dev, live := entry, device, state
+			switch scenario {
+			case "missing":
+				row.EntityID = "switch.other"
+			case "replaced":
+				row.ID = "new"
+			case "disabled":
+				row.Disabled = "user"
+			case "hidden":
+				row.Hidden = "user"
+			case "device disabled":
+				dev.Disabled = "user"
+			case "device missing":
+				dev.ID = "other"
+			case "device renamed":
+				dev.UserName = "燃气阀"
+			case "friendly name":
+				live.Attributes = map[string]any{"friendly_name": "恢复出厂设置"}
+			case "registry name":
+				row.Name = "Restart"
+			case "platform":
+				row.Platform = "other"
+			case "config":
+				row.ConfigEntry = "other"
+			case "management":
+				row.Category = "diagnostic"
+			}
+			if _, err := verifyWriteSnapshot(entity, []registeredEntity{row}, []registeredDevice{dev}, live); err == nil {
+				t.Fatal("changed source accepted")
+			}
+		})
+	}
 }

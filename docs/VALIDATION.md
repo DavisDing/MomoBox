@@ -4,6 +4,8 @@
 
 按提交、设备、制品和执行环境记录验证。历史工作区、CI 和真机记录各有适用范围。正式安装验收使用对应提交的发布制品。
 
+设备聚合与 HomeKit Fusion 的[验证计划与证据边界](homekit-fusion/VALIDATION.md)单独维护。三端同批自动验证仅在 GitHub Actions 执行，HA 和 iPhone 实机另行记证。
+
 ## 2026-12-09 文档同步（源码 `295b646`）
 
 - `PASSED`：核对源码、迁移、Compose、工作流和文档入口。`git diff --check` 及新增 Markdown 相对链接和锚点检查通过。

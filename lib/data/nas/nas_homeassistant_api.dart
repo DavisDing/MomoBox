@@ -68,12 +68,32 @@ class NasHomeAssistantApi {
     return NasHaConnectionTestResult.fromJson(json);
   }
 
-  Future<NasHaDiscoverResult> discover(String integrationId) async {
+  Future<NasHaDiscoverResult> discover(String integrationId, {bool preview = false, String? revision}) async {
+    if (revision != null && (preview || revision.isEmpty || revision.trim() != revision)) {
+      throw ArgumentError('发现预览和有效的确认版本只能选择一项。');
+    }
     final json = await _requestJson(
       method: 'POST',
       path: '/home-assistant/integrations/${_pathSegment(integrationId)}/discover',
+      queryParameters: preview ? {'preview': 'true'} : revision == null ? null : {'revision': revision},
     );
     return NasHaDiscoverResult.fromJson(json);
+  }
+
+  Future<void> changeLayout(String integrationId, String action,
+      List<NasHaEntity> members, String name) async {
+    await _requestJson(
+      method: 'PUT',
+      path: '/home-assistant/integrations/${_pathSegment(integrationId)}/layout',
+      expectBody: false,
+      body: {
+        'action': action,
+        'name': name,
+        'members': [
+          for (final member in members) {'id': member.id, 'revision': member.revision},
+        ],
+      },
+    );
   }
 
   Future<List<NasHaEntity>> listEntityCatalog(String integrationId) async {
@@ -117,6 +137,7 @@ class NasHomeAssistantApi {
     required String entityId,
     required NasHaCommand command,
     required String requestId,
+    String? expectedEntityId,
     NasHaCommandParameters? parameters,
   }) async {
     final json = await _requestJson(
@@ -124,6 +145,7 @@ class NasHomeAssistantApi {
       path: '/home-assistant/entities/${_pathSegment(entityId)}/commands',
       queryParameters: {'integration_id': integrationId},
       body: {
+        if (expectedEntityId != null) 'expected_entity_id': expectedEntityId,
         'command': nasHaCommandValue(command),
         if (parameters != null) 'parameters': parameters.toJson(),
         'request_id': requestId,

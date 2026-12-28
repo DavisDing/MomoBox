@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../widgets/momo_mobile_layout.dart';
 import '../widgets/momo_floating_dock.dart';
 import '../widgets/momo_components.dart';
@@ -22,6 +24,26 @@ class SmartHomeScreen extends ConsumerStatefulWidget {
 
 class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
   String? _selectedRoom;
+  Timer? _refreshTimer;
+  bool _sheetOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          (!_sheetOpen && ModalRoute.of(context)?.isCurrent != true)) return;
+      final home = ref.read(smartHomeControllerProvider);
+      if (home.isLoading || home.isCommandLoading || home.integrations.isEmpty) return;
+      unawaited(ref.read(smartHomeControllerProvider.notifier).refresh());
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -480,13 +502,19 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
     final theme = Theme.of(context);
     final controller = ref.read(smartHomeControllerProvider.notifier);
 
-    final icon = switch (device.type) {
+    final icon = switch (device.domain) {
+      'sensor' => device.deviceClass == 'humidity' ? Icons.water_drop_outlined : Icons.sensors,
+      'binary_sensor' => Icons.sensors,
+      'camera' => Icons.videocam_outlined,
+      'fan' => Icons.air_rounded,
+      _ => switch (device.type) {
       DeviceType.tv => Icons.tv_rounded,
       DeviceType.light => Icons.lightbulb_outline_rounded,
       DeviceType.climate => Icons.ac_unit_rounded,
       DeviceType.iceMaker => Icons.kitchen_rounded,
       DeviceType.washer => Icons.local_laundry_service_rounded,
       DeviceType.switchDevice => Icons.power_settings_new_rounded,
+      },
     };
 
     return MomoCard(
@@ -497,7 +525,7 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
       child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,children:[
           Flexible(child: Icon(icon,size:24,color:theme.colorScheme.primary)),
-          Switch.adaptive(value:device.isOn,
+          if (device.hasPower && device.isReachable) Switch.adaptive(value:device.isOn,
             key:ValueKey('smart-home-power-${device.id}'),
             onChanged:controller.powerUnavailableReason(device.id,turnOn:!device.isOn)!=null ? null :
               (value)=>controller.setDevicePower(device.id,value)),
@@ -506,9 +534,9 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
         Text(device.name,style:theme.textTheme.titleSmall),
         const SizedBox(height:4),
         Text(device.statusText,style:theme.textTheme.bodySmall?.copyWith(color:theme.colorScheme.onSurfaceVariant)),
-        if(device.type==DeviceType.climate && device.isOn)
-          Text('设定 ${device.temperature.toStringAsFixed(0)}° · ${device.mode}',style:theme.textTheme.bodySmall),
-        if(device.type==DeviceType.light && device.isOn)
+        if(device.hasTarget && device.isReachable && device.isOn)
+          Text('设定 ${device.temperature}° · ${device.mode}',style:theme.textTheme.bodySmall),
+        if(device.hasBrightness && device.hasBrightnessReading && device.isReachable && device.isOn)
           Text('亮度 ${device.brightness}%',style:theme.textTheme.bodySmall),
       ]),
     );
@@ -521,6 +549,7 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
   ) {
     final theme = Theme.of(context);
 
+    _sheetOpen = true;
     var closeScheduled = false;
     showModalBottomSheet<void>(
       context: context,
@@ -532,7 +561,7 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
         return Consumer(
           builder: (sheetCtx, modalRef, _) {
             final homeState = modalRef.watch(smartHomeControllerProvider);
-            final matchingDevices = homeState.devices.where((d) => d.id == device.id);
+            final matchingDevices = homeState.devices.where((d) => d.cardKey == device.cardKey);
             if (matchingDevices.isEmpty) {
               // Do not keep presenting the snapshot captured when the sheet
               // opened after a refresh, logout, or permission change removed
@@ -547,73 +576,32 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
               }
               return const SizedBox.shrink();
             }
-            final latestDevice = matchingDevices.first;
+            final card = matchingDevices.first;
             final controller = modalRef.read(smartHomeControllerProvider.notifier);
-            final remote = homeState.entityStates[latestDevice.id];
-            final muted = remote?.attributes['is_volume_muted'];
-            final volume = remote?.attributes['volume_level'];
-            final fanModes = controller.climateFanModes(latestDevice.id);
-            bool canUse(NasHaCommand command) =>
-                latestDevice.isOn &&
-                controller.commandUnavailableReason(
-                  latestDevice.id,
-                  command: command,
-                ) == null;
-
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+            Widget featureControls(SmartDevice latestDevice) {
+              final remote = homeState.entityStates[latestDevice.id];
+              final muted = remote?.attributes['is_volume_muted'];
+              final volume = remote?.attributes['volume_level'];
+              final fanModes = controller.climateFanModes(latestDevice.id);
+              bool canUse(NasHaCommand command) =>
+                  latestDevice.isReachable &&
+                  (latestDevice.isOn || command == NasHaCommand.setBrightness) &&
+                  controller.commandUnavailableReason(
+                    latestDevice.id,
+                    command: command,
+                  ) == null;
+              return Column(
+                key: ValueKey('smart-home-function-${latestDevice.id}'),
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 顶部拖拽手柄与标题
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.grey.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              latestDevice.name,
-                              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              '${latestDevice.room} · ${latestDevice.statusText}',
-                              style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.of(modalCtx).pop(),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-
-                  // 电源开关
+                  if (latestDevice.hasPower && latestDevice.isReachable)
                   SwitchListTile(
-                    title: const Text('设备电源', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    // A scaffold SnackBar can sit behind this modal. Keep the
-                    // actual failure visible in the existing power subtitle.
+                    title: Text(card.features.length > 1 ? latestDevice.name : '设备电源', style: const TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
                     subtitle: Text(
-                      '${latestDevice.isOn ? '已开启' : '已关闭'}'
-                      '${homeState.commandError == null ? '' : '\n${homeState.commandError}'}',
-                      style: const TextStyle(fontSize: MomoTextSize.caption),
+                      '${latestDevice.statusText}'
+                      '${card.features.length > 1 || homeState.commandError == null ? '' : '\n${homeState.commandError}'}',
                     ),
-                    isThreeLine: homeState.commandError != null,
+                    isThreeLine: card.features.length <= 1 && homeState.commandError != null,
                     value: latestDevice.isOn,
                     activeTrackColor: Theme.of(context).colorScheme.primary,
                     key: ValueKey('smart-home-sheet-power-${latestDevice.id}'),
@@ -635,22 +623,28 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                               showAppSnackBar(sheetCtx, SnackBar(content: Text(error)));
                             }
                           },
-                  ),
-
+                  )
+                  else
+                    ListTile(
+                      title: Text(latestDevice.name),
+                      subtitle: Text(latestDevice.statusText),
+                      trailing: latestDevice.isReachable ? null : const Icon(Icons.cloud_off_outlined),
+                    ),
+                  if (latestDevice.isReachable) ...[
                   // 空调高级操作面板
                   if (latestDevice.type == DeviceType.climate) ...[
                     const SizedBox(height: 12),
-                    const Text('运行模式', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+                    if (latestDevice.modes.isNotEmpty) const Text('运行模式', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: ['制冷', '制热', '送风', '除湿'].map((m) {
+                      children: latestDevice.modes.map((m) {
                         final isSelected = latestDevice.mode == m;
                         return ChoiceChip(
                           label: Text(m),
                           selected: isSelected,
                           selectedColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.18),
-                          onSelected: latestDevice.isOn
+                          onSelected: canUse(NasHaCommand.setHvacMode)
                               ? (sel) {
                                   if (sel) {
                                           controller.setClimateMode(latestDevice.id, m);
@@ -692,7 +686,7 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                         }).toList(),
                       ),
                     const SizedBox(height: 16),
-                    Wrap(
+                    if (latestDevice.hasTarget) Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       spacing: 12,
@@ -704,18 +698,18 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                           children: [
                             IconButton(
                               icon: const Icon(Icons.remove_circle_outline),
-                              onPressed: latestDevice.isOn
+                              onPressed: canUse(NasHaCommand.setTemperature)
                                   ? () => controller.updateClimateTemperature(latestDevice.id, -1.0)
                                   : null,
                             ),
                             Flexible(child: Text(
-                              '${latestDevice.temperature.toStringAsFixed(0)}°C',
+                              '${latestDevice.temperature}°C',
                               style: const TextStyle(fontSize: MomoTextSize.section, fontWeight: FontWeight.bold),
                               textAlign: TextAlign.center,
                             )),
                             IconButton(
                               icon: const Icon(Icons.add_circle_outline),
-                              onPressed: latestDevice.isOn
+                              onPressed: canUse(NasHaCommand.setTemperature)
                                   ? () => controller.updateClimateTemperature(latestDevice.id, 1.0)
                                   : null,
                             ),
@@ -726,24 +720,22 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                   ],
 
                   // 灯光高级操作面板
-                  if (latestDevice.type == DeviceType.light) ...[
+                  if (latestDevice.type == DeviceType.light && latestDevice.hasBrightness) ...[
                     const SizedBox(height: 12),
                     const Text('亮度调节', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    Slider(
-                      // HA can legitimately report zero brightness while the
-                      // light is off; keep the real display value but satisfy
-                      // this existing 1..100 slider contract.
-                      value: latestDevice.brightness.clamp(1, 100).toDouble(),
-                      min: 1,
-                      max: 100,
-                      activeColor: Theme.of(context).colorScheme.primary,
-                      onChanged: latestDevice.isOn
-                          ? (val) => controller.updateLightBrightness(latestDevice.id, val.toInt())
+                    _BrightnessControl(
+                      key: ValueKey(latestDevice.id),
+                      value: latestDevice.isOn && latestDevice.hasBrightnessReading
+                          ? latestDevice.brightness : null,
+                      onSubmit: canUse(NasHaCommand.setBrightness)
+                          ? (value) => controller.updateLightBrightness(latestDevice.id, value)
                           : null,
                     ),
                     Center(
                       child: Text(
-                        '当前亮度: ${latestDevice.brightness}%',
+                        latestDevice.hasBrightnessReading
+                            ? '当前亮度: ${latestDevice.brightness}%'
+                            : '亮度未上报',
                         style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
                       ),
                     ),
@@ -814,12 +806,90 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                       ),
                     ),
                   ],
+                  ],
+                ],
+              );
+            }
+
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 顶部拖拽手柄与标题
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              card.name,
+                              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                            ),
+                            Text(
+                              '${card.room} · ${card.hardware.isEmpty ? card.statusText : card.hardware}',
+                              style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => Navigator.of(modalCtx).pop(),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 24),
+
+                  if (homeState.commandError != null && (card.features.length > 1 || !card.hasPower || !card.isReachable))
+                    Text(homeState.commandError!, style: TextStyle(color: theme.colorScheme.error)),
+                  for (final feature in card.functions) featureControls(feature),
                 ],
               ),
             );
           },
         );
       },
-    );
+    ).whenComplete(() => _sheetOpen = false);
   }
+}
+
+class _BrightnessControl extends StatefulWidget {
+  const _BrightnessControl({super.key, required this.value, this.onSubmit});
+  final int? value;
+  final ValueChanged<int>? onSubmit;
+
+  @override
+  State<_BrightnessControl> createState() => _BrightnessControlState();
+}
+
+class _BrightnessControlState extends State<_BrightnessControl> {
+  double? _draft;
+
+  @override
+  Widget build(BuildContext context) => Slider(
+    value: _draft ?? (widget.value ?? 1).clamp(1, 100).toDouble(),
+    min: 1,
+    max: 100,
+    divisions: 99,
+    label: _draft == null ? null : '${_draft!.round()}%',
+    onChanged: widget.onSubmit == null ? null : (v) => setState(() => _draft = v),
+    onChangeEnd: (v) {
+      setState(() => _draft = null);
+      if (v.round() != widget.value) widget.onSubmit?.call(v.round());
+    },
+  );
 }

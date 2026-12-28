@@ -1,0 +1,19 @@
+{
+  "domain": "homekit_fusion",
+  "name": "HomeKit Fusion",
+  "after_dependencies": [
+    "homekit"
+  ],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "http",
+    "network",
+    "panel_custom",
+    "zeroconf"
+  ],
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

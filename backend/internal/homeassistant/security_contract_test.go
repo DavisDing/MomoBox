@@ -147,6 +147,7 @@ func (c *contractCipher) Decrypt(_ context.Context, ciphertext []byte, version s
 }
 
 type contractHAClient struct {
+	verify func(HAEntity) (HAState, error)
 	testCalls, discoverCalls, stateCalls, executeCalls int
 	lastToken string
 	lastInvocation CommandInvocation
@@ -159,6 +160,12 @@ func (c *contractHAClient) GetState(_ context.Context, _ string, token string, _
 	c.stateCalls++; c.lastToken = token
 	if c.stateErr != nil { return HAState{}, c.stateErr }
 	return HAState{EntityID: "light.kitchen", State: "on", FetchedAt: time.Now().UTC()}, nil
+}
+func (c *contractHAClient) VerifySource(_ context.Context, _, _ string, entity HAEntity) (HAState, error) {
+	if c.verify != nil {
+		return c.verify(entity)
+	}
+	return HAState{EntityID: entity.EntityID, State: "on", FetchedAt: time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)}, nil
 }
 func (c *contractHAClient) Execute(_ context.Context, _ string, token string, invocation CommandInvocation) (CommandResult, error) {
 	c.executeCalls++; c.lastToken = token; c.lastInvocation = invocation
@@ -183,7 +190,7 @@ func contractIntegration(familyID, id string) Integration {
 	return Integration{ID: id, FamilyID: familyID, Name: "Home", BaseURL: "http://ha.local", AccessTokenCiphertext: []byte("ciphertext"), KeyVersion: "v1", Status: IntegrationHealthy, Enabled: true}
 }
 func contractEntity(familyID, integrationID, entityID string) HAEntity {
-	return HAEntity{ID: "row-" + entityID, FamilyID: familyID, IntegrationID: integrationID, EntityID: entityID, Domain: "light", Capabilities: []string{"on_off", "brightness"}, IsVisible: true, IsControllable: true}
+	return HAEntity{Source: SourceMetadata{RegistryID: "registered-" + entityID}, ID: "row-" + entityID, FamilyID: familyID, IntegrationID: integrationID, EntityID: entityID, Domain: "light", Capabilities: []string{"on_off", "brightness"}, IsVisible: true, IsControllable: true}
 }
 func contractPermission(familyID, integrationID, entityID string, role Role, commands ...Command) EntityPermission {
 	return EntityPermission{FamilyID: familyID, IntegrationID: integrationID, EntityID: entityID, Role: role, CanView: true, CanControl: true, AllowedCommands: commands}
@@ -408,4 +415,107 @@ func TestRequestIDIsValidatedAndPreservedInAuditForSuccessAndDenied(t *testing.T
 	if client.executeCalls != 1 { t.Fatalf("denied command called HA client; calls = %d", client.executeCalls) }
 	if len(audit.logs) != 2 || audit.logs[0].RequestID != contractRequestID || audit.logs[1].RequestID != contractRequestID || audit.logs[0].Result != AuditSucceeded || audit.logs[1].Result != AuditDenied { t.Fatalf("audit logs = %#v", audit.logs) }
 	if !reflect.DeepEqual(audit.logs[0].SafeParametersSummary, map[string]any{}) || audit.logs[0].SafeParametersSummary == nil { t.Fatalf("safe parameter summary = %#v", audit.logs[0].SafeParametersSummary) }
+}
+func TestCommandRejectsInvalidLiveStateAndConcurrentChangesBeforeLedger(t *testing.T) {
+	for _, scenario := range []string{
+		"unknown", "unavailable", "restored", "empty", "restored flag", "invalid flag",
+		"stale", "future", "no timestamp", "other entity", "read failed", "no registration",
+		"revoked", "replaced", "reconnected", "expired during authorization",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			entity := contractEntity("f", "i", "light.kitchen")
+			if scenario == "no registration" {
+				entity.Source.RegistryID = ""
+			}
+			actor := Actor{FamilyID: "f", UserID: "u", Role: RoleMember}
+			grant := contractPermission("f", "i", entity.EntityID, actor.Role, CommandTurnOn)
+			service, integrations, entities, permissions, audit, _, client := contractService(
+				contractIntegration("f", "i"), entity, grant)
+			ledger := &memoryExecutionRepo{}
+			service.Executions = ledger
+			client.verify = func(current HAEntity) (HAState, error) {
+				live := HAState{EntityID: current.EntityID, State: "off", FetchedAt: service.Now()}
+				switch scenario {
+				case "unknown", "unavailable", "restored":
+					live.State = scenario
+				case "empty":
+					live.State = " "
+				case "restored flag":
+					live.Attributes = map[string]any{"restored": true}
+				case "invalid flag":
+					live.Attributes = map[string]any{"restored": "false"}
+				case "stale":
+					live.FetchedAt = live.FetchedAt.Add(-6 * time.Minute)
+				case "future":
+					live.FetchedAt = live.FetchedAt.Add(time.Second)
+				case "no timestamp":
+					live.FetchedAt = time.Time{}
+				case "other entity":
+					live.EntityID = "light.other"
+				case "read failed":
+					return HAState{}, errors.New("registry unavailable")
+				case "no registration":
+					t.Fatal("unregistered source reached HA")
+				case "revoked":
+					delete(permissions.items, permissionKey("f", "i", current.EntityID, actor.Role))
+				case "replaced":
+					current.ID = "replacement"
+					entities.items[entityKey("i", current.EntityID)] = current
+				case "reconnected":
+					connection := integrations.items["i"]
+					connection.BaseURL = "http://other.local"
+					integrations.items["i"] = connection
+				case "expired during authorization":
+					reads := 0
+					service.Now = func() time.Time {
+						reads++
+						if reads == 1 {
+							return live.FetchedAt
+						}
+						return live.FetchedAt.Add(6 * time.Minute)
+					}
+				}
+				return live, nil
+			}
+			req := CommandRequest{RequestID: contractRequestID, Command: CommandTurnOn}
+			_, err := service.ExecuteCommand(context.Background(), actor, "i", entity.EntityID, req)
+			if err == nil || client.executeCalls != 0 || ledger.exists ||
+				len(audit.logs) != 1 || audit.logs[0].Result != AuditDenied ||
+				audit.logs[0].RequestID != contractRequestID {
+				t.Fatalf("denial failed: %v, calls %d, ledger %v, audit %+v", err, client.executeCalls, ledger.exists, audit.logs)
+			}
+		})
+	}
+}
+
+func TestLiveStateFreshnessUsesReadTimeAndOnlyExemptsScenesFromUnknown(t *testing.T) {
+	now := time.Now()
+	live := HAState{EntityID: "light.lamp", State: "off", FetchedAt: now,
+		LastUpdated: now.Add(-24 * time.Hour), Attributes: map[string]any{"restored": false}}
+	if !validCommandState(live, HAEntity{EntityID: live.EntityID, Domain: "light"}, now) {
+		t.Fatal("fresh read of unchanged light rejected")
+	}
+	live.State = "unknown"
+	for _, domain := range []string{"scene", "script"} {
+		live.EntityID = domain + ".night"
+		if validCommandState(live, HAEntity{EntityID: live.EntityID, Domain: domain}, now) != (domain == "scene") {
+			t.Fatalf("incorrect unknown policy for %s", domain)
+		}
+	}
+}
+
+func TestUnregisteredSourceCannotReceivePermission(t *testing.T) {
+	entity := contractEntity("f", "i", "light.lamp")
+	entity.Source = SourceMetadata{}
+	service, _, _, _, _, _, _ := contractService(contractIntegration("f", "i"), entity)
+	actor := Actor{FamilyID: "f", UserID: "admin", Role: RoleAdmin}
+	for _, control := range []bool{false, true} {
+		req := PermissionRequest{IntegrationID: "i", EntityID: entity.EntityID, Role: RoleMember, CanView: true, CanControl: control}
+		if control {
+			req.AllowedCommands = []Command{CommandTurnOn}
+		}
+		if _, err := service.UpdatePermission(context.Background(), actor, req); businessCode(t, err) != CodeForbidden {
+			t.Fatalf("unregistered grant accepted: %v", err)
+		}
+	}
 }

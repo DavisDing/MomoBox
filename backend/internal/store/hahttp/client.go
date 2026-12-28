@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/momobox/backend/internal/homeassistant"
@@ -24,6 +25,8 @@ const (
 // or service_data map; Execute translates the domain's typed invocation into a
 // fixed endpoint and fixed payload fields.
 type Client struct {
+	registryMu       sync.Mutex
+	reads            map[[32]byte]*registryRead
 	httpClient       *http.Client
 	maxResponseBytes int64
 	now              func() time.Time
@@ -51,6 +54,7 @@ func New(client *http.Client) *Client {
 		return http.ErrUseLastResponse
 	}
 	return &Client{
+		reads:            make(map[[32]byte]*registryRead),
 		httpClient:       &cloned,
 		maxResponseBytes: defaultMaxResponseBytes,
 		now:              func() time.Time { return time.Now().UTC() },
@@ -75,57 +79,21 @@ func (c *Client) Test(ctx context.Context, baseURL, accessToken string) (homeass
 	}
 }
 
-func (c *Client) Discover(ctx context.Context, baseURL, accessToken string) (homeassistant.Discovery, error) {
-	var states []stateResponse
-	status, err := c.request(ctx, http.MethodGet, baseURL, accessToken, []string{"api", "states"}, nil, &states)
+func (c *Client) GetState(ctx context.Context, baseURL, accessToken string, entity homeassistant.HAEntity) (homeassistant.HAState, error) {
+	state, err := c.readState(ctx, baseURL, accessToken, entity)
 	if err != nil {
-		return homeassistant.Discovery{}, err
+		return homeassistant.HAState{}, err
 	}
-	if status < 200 || status >= 300 {
-		return homeassistant.Discovery{}, statusError(status)
-	}
-
-	devicesByID := make(map[string]homeassistant.DiscoveredDevice)
-	entities := make([]homeassistant.DiscoveredEntity, 0, len(states))
-	for _, state := range states {
-		domain, ok := entityDomain(state.EntityID)
-		if !ok {
-			continue
+	if entity.ID != "" {
+		entries, err := c.registry(ctx, baseURL, accessToken)
+		if err != nil || !sameRegistration(entity, entries[entity.EntityID]) {
+			return homeassistant.HAState{}, errors.New("HA source missing or changed")
 		}
-		deviceID := attributeString(state.Attributes, "device_id")
-		if deviceID != "" {
-			if _, exists := devicesByID[deviceID]; !exists {
-				devicesByID[deviceID] = homeassistant.DiscoveredDevice{
-					HADeviceID:   deviceID,
-					Name:         firstNonEmpty(attributeString(state.Attributes, "device_name"), attributeString(state.Attributes, "friendly_name"), deviceID),
-					AreaName:     firstNonEmpty(attributeString(state.Attributes, "area_name"), attributeString(state.Attributes, "area_id")),
-					Manufacturer: attributeString(state.Attributes, "manufacturer"),
-					Model:        attributeString(state.Attributes, "model"),
-				}
-			}
-		}
-		entities = append(entities, homeassistant.DiscoveredEntity{
-			EntityID:       state.EntityID,
-			HADeviceID:     deviceID,
-			Domain:         domain,
-			Name:           firstNonEmpty(attributeString(state.Attributes, "friendly_name"), state.EntityID),
-			AreaName:       firstNonEmpty(attributeString(state.Attributes, "area_name"), attributeString(state.Attributes, "area_id")),
-			Capabilities:   deriveCapabilities(domain, state.Attributes),
-			HVACModes:      attributeStrings(state.Attributes, "hvac_modes"),
-			FanModes:       attributeStrings(state.Attributes, "fan_modes"),
-			TemperatureMin: attributeFloat(state.Attributes, "min_temp"),
-			TemperatureMax: attributeFloat(state.Attributes, "max_temp"),
-			CurrentState:   state.State,
-		})
 	}
-	devices := make([]homeassistant.DiscoveredDevice, 0, len(devicesByID))
-	for _, device := range devicesByID {
-		devices = append(devices, device)
-	}
-	return homeassistant.Discovery{Devices: devices, Entities: entities}, nil
+	return state, nil
 }
 
-func (c *Client) GetState(ctx context.Context, baseURL, accessToken string, entity homeassistant.HAEntity) (homeassistant.HAState, error) {
+func (c *Client) readState(ctx context.Context, baseURL, accessToken string, entity homeassistant.HAEntity) (homeassistant.HAState, error) {
 	if _, ok := entityDomain(entity.EntityID); !ok {
 		return homeassistant.HAState{}, errors.New("invalid Home Assistant entity ID")
 	}
@@ -136,6 +104,9 @@ func (c *Client) GetState(ctx context.Context, baseURL, accessToken string, enti
 	}
 	if status < 200 || status >= 300 {
 		return homeassistant.HAState{}, statusError(status)
+	}
+	if state.EntityID != entity.EntityID {
+		return homeassistant.HAState{}, errors.New("unexpected Home Assistant state identity")
 	}
 	return toHAState(state, c.now()), nil
 }

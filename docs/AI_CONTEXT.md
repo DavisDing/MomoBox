@@ -27,6 +27,8 @@
 
 ## 3. 当前结构
 
+智能家居设备聚合与 HomeKit Fusion 见[专项需求](homekit-fusion/REQUIREMENT.md)。NAS 基于 HA 注册表保存归属与家庭布局，App 按可见功能分卡并生成需审核的草稿。自用桥位于 [custom_components/homekit_fusion](../custom_components/homekit_fusion/)，使用 HA 进程内 API，独立于 NAS 与移动端。[专项 Actions](../.github/workflows/homekit-fusion.yml) 跟随 HA latest，自动检查、测试与打包仅在 GitHub Actions 执行。现场与 iPhone 结果见[专项验证](homekit-fusion/VALIDATION.md)。
+
 ```text
 lib/
 ├── app/                       # App、路由、主题

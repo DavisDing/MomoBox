@@ -95,11 +95,17 @@ class NasHaDiscoverResult {
     required this.integrationId,
     required this.devices,
     required this.entities,
+    this.revision,
+    this.changes = const [],
   });
 
   final String integrationId;
   final int devices;
   final int entities;
+  final String? revision;
+  final List<String> changes;
+
+  bool get hasValidRevision => revision?.isNotEmpty == true && revision!.trim() == revision;
 
   factory NasHaDiscoverResult.fromJson(Object? value) {
     final json = _asObject(value, 'discover');
@@ -107,8 +113,26 @@ class NasHaDiscoverResult {
       integrationId: _requiredString(json, 'integration_id'),
       devices: _requiredInt(json, 'devices'),
       entities: _requiredInt(json, 'entities'),
+      revision: _nullableString(json['revision']),
+      changes: [
+        for (final item in json['changes'] as List? ?? const [])
+          _changeDescription(_asObject(item, 'change')),
+      ],
     );
   }
+}
+
+String _changeDescription(Map<String, dynamic> json) {
+  final action = switch (json['action']) {
+    'add' => '新增',
+    'remove' => '移出',
+    'update' => '更新',
+    _ => throw const FormatException('Invalid discovery action'),
+  };
+  final id = json['entity_id'];
+  return [action, if (id == '') '设备', json['area'], json['device'],
+    _requiredString(json, 'name'), if (id != '') _requiredString(json, 'entity_id')]
+      .whereType<String>().join(' · ');
 }
 
 class NasHaEntity {
@@ -121,6 +145,18 @@ class NasHaEntity {
     required this.isVisible,
     required this.isControllable,
     this.areaName,
+    this.deviceId,
+    this.deviceName,
+    this.manufacturer,
+    this.model,
+    this.deviceClass,
+    this.unit,
+    this.bindingProof,
+    this.groupId,
+    this.groupName,
+    this.revision = '',
+    this.managementOnly = false,
+    this.hidden = false,
     this.capabilities = const <String>[],
     this.hvacModes = const <String>[],
     this.fanModes = const <String>[],
@@ -136,6 +172,28 @@ class NasHaEntity {
   final String domain;
   final String name;
   final String? areaName;
+  final String? deviceId;
+  final String? deviceName;
+  final String? manufacturer;
+  final String? model;
+  final String? deviceClass;
+  final String? unit;
+  final String? bindingProof;
+  final String? groupId;
+  final String? groupName;
+  final String revision;
+  final bool managementOnly;
+  final bool hidden;
+  bool get isDailyVisible => isVisible && !hidden && !managementOnly;
+
+  String get target => '$integrationId::$entityId';
+  String get cardKey => groupId != null
+      ? '$integrationId/group/$groupId'
+      : deviceId != null
+          ? '$integrationId/device/$deviceId'
+          : '$integrationId/entity/$id';
+  String get cardName => groupName ?? deviceName ?? name;
+
   final List<String> capabilities;
   final List<String> hvacModes;
   final List<String> fanModes;
@@ -148,6 +206,7 @@ class NasHaEntity {
 
   factory NasHaEntity.fromJson(Object? value) {
     final json = _asObject(value, 'entity');
+    final layout = _asObject(json['layout'] ?? const <String, dynamic>{}, 'layout');
     return NasHaEntity(
       id: _requiredString(json, 'id'),
       integrationId: _requiredString(json, 'integration_id'),
@@ -155,6 +214,18 @@ class NasHaEntity {
       domain: _requiredString(json, 'domain'),
       name: _requiredString(json, 'name'),
       areaName: _nullableString(json['area_name']),
+      deviceId: _nullableString(json['device_id']),
+      deviceName: _nullableString(json['device_name']),
+      manufacturer: _nullableString(json['manufacturer']),
+      model: _nullableString(json['model']),
+      deviceClass: _nullableString(json['device_class']),
+      unit: _nullableString(json['unit']),
+      bindingProof: _nullableString(json['binding_proof']),
+      groupId: _nullableString(layout['group']),
+      groupName: _nullableString(layout['name']),
+      revision: _nullableString(layout['revision']) ?? '',
+      hidden: layout['hidden'] == true,
+      managementOnly: json['management_only'] == true,
       capabilities: _stringList(json['capabilities']),
       hvacModes: _stringList(json['hvac_modes']),
       fanModes: _stringList(json['fan_modes']),

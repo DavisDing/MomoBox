@@ -625,21 +625,72 @@ paths:
   /home-assistant/integrations/{integration_id}/discover:
     post:
       tags: [home-assistant]
+      description: 仅允许单个 preview=true 或单个非空 revision。前者只预览，后者重读设备和实体并在事务内核对版本。无参数仅初始化空目录。
       parameters:
+        - name: preview
+          in: query
+          schema: {type: string, enum: ['true']}
+        - name: revision
+          in: query
+          schema: {type: string, minLength: 1, pattern: '^\S(?:.*\S)?$'}
         - $ref: '#/components/parameters/IntegrationId'
       responses:
         '200':
-          description: 发现并缓存 HA 设备和实体
+          description: 返回预览及版本，或返回已更新目录的设备和实体数
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiscoverHAResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+
+  /home-assistant/integrations/{integration_id}/layout:
+    put:
+      tags: [home-assistant]
+      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，首次编辑传空版本。group 需要非空名称，其他动作传空名称。权限独立保存。
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, members]
+              additionalProperties: false
+              properties:
+                action:
+                  type: string
+                  enum: [group, split, hide, show, reset]
+                name:
+                  type: string
+                  maxLength: 64
+                members:
+                  type: array
+                  minItems: 1
+                  maxItems: 150
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, revision]
+                    properties:
+                      id: {type: string, format: uuid}
+                      revision: {type: string}
+      responses:
+        '204':
+          description: 已保存，请重新读取实体目录
+        '400':
+          description: 成员、版本或操作无效
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /home-assistant/integrations/{integration_id}/catalog:
     get:
@@ -2479,6 +2530,18 @@ components:
       type: object
       required: [integration_id, devices, entities]
       properties:
+        revision: {type: string, minLength: 1, description: 仅在预览时返回}
+        changes:
+          type: array
+          items:
+            type: object
+            required: [action, entity_id, name]
+            properties:
+              action: {type: string, enum: [add, update, remove]}
+              entity_id: {type: string, description: 设备级变动使用空字符串}
+              name: {type: string}
+              device: {type: string}
+              area: {type: string}
         integration_id:
           type: string
           format: uuid
@@ -2491,8 +2554,24 @@ components:
 
     HAEntity:
       type: object
-      required: [id, integration_id, entity_id, domain, name, is_visible, is_controllable]
+      required: [id, integration_id, entity_id, domain, name, is_visible, is_controllable, layout]
       properties:
+        binding_proof:
+          type: string
+          description: 仅管理目录返回，用于 HA 核对草稿来源，不作为授权凭据
+        device_name: {type: string}
+        manufacturer: {type: string}
+        model: {type: string}
+        device_class: {type: string}
+        unit: {type: string}
+        management_only: {type: boolean}
+        layout:
+          type: object
+          properties:
+            group: {type: string, format: uuid}
+            name: {type: string}
+            hidden: {type: boolean}
+            revision: {type: string}
         id:
           type: string
           format: uuid
@@ -2555,6 +2634,10 @@ components:
       type: object
       required: [command, request_id]
       properties:
+        expected_entity_id:
+          type: string
+          format: uuid
+          description: 手机卡片读取到的 NAS 实体主键，地址换源后拒绝旧请求
         command:
           type: string
           enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, set_fan_mode, volume_up, volume_down, volume_mute, play, pause, activate_scene, run_script]

@@ -46,6 +46,9 @@ type HAClient interface {
 	Test(ctx context.Context, baseURL, accessToken string) (ConnectionResult, error)
 	Discover(ctx context.Context, baseURL, accessToken string) (Discovery, error)
 	GetState(ctx context.Context, baseURL, accessToken string, entity HAEntity) (HAState, error)
+	// VerifySource reads fresh HA state and both registries for each write.
+	// It must reject replaced, disabled, maintenance and unsafe targets.
+	VerifySource(ctx context.Context, baseURL, accessToken string, entity HAEntity) (HAState, error)
 	Execute(ctx context.Context, baseURL, accessToken string, invocation CommandInvocation) (CommandResult, error)
 }
 

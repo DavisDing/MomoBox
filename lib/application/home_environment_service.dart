@@ -100,7 +100,7 @@ class PublicWeatherService {
 /// Temperature units are unambiguous even for template sensors without a
 /// device class. Percent alone is ambiguous (for example battery percentage).
 bool isEnvironmentSensor(NasHaEntity entity, NasHaEntityState? state, String kind) {
-  if (!entity.isVisible || entity.domain != 'sensor' || state?.entityId != entity.entityId) return false;
+  if (!entity.isDailyVisible || entity.domain != 'sensor' || state?.entityId != entity.entityId) return false;
   final attrs = state!.attributes;
   final deviceClass = attrs['device_class'];
   if (kind == 'humidity') return deviceClass == 'humidity' && attrs['unit_of_measurement'] == '%';
@@ -115,7 +115,7 @@ HomeEnvironment environmentFromHa(HomeEnvironmentConfig config,
   final instant = (now ?? DateTime.now()).toUtc();
   EnvironmentReading? read(String? key, String kind) {
     if (key == null) return null;
-    final matches = entities.where((e) => '${e.integrationId}::${e.entityId}' == key && e.isVisible);
+    final matches = entities.where((e) => '${e.integrationId}::${e.entityId}' == key && e.isDailyVisible);
     if (matches.length != 1) return null;
     final entity = matches.single, remote = states[key];
     if (remote == null || remote.entityId != entity.entityId ||

@@ -1,0 +1,11 @@
+[
+  {"name":"床头灯","entities":["light.bedside"]},
+  {"name":"空调","entities":["climate.bedroom"]},
+  {"name":"插座","entities":["switch.plug","sensor.watts","sensor.total"]},
+  {"name":"温湿度计","entities":["sensor.indoor","sensor.relative"]},
+  {"name":"路由器","entities":["sensor.download","sensor.upload","sensor.clients"]},
+  {"name":"养生壶","entities":["sensor.cooking","sensor.remaining","sensor.water","switch.keep_warm","button.stop_cooking"]},
+  {"name":"摄像头","entities":["switch.camera_power","switch.detection","switch.tracking","select.night","number.sensitivity","sensor.storage","sensor.space"]},
+  {"name":"恒温电水壶","entities":["sensor.kettle","sensor.kettle_water","number.boil","number.target","switch.maintain","number.duration"]},
+  {"name":"充电器","entities":["button.factory_reset"]}
+]

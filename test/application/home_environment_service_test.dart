@@ -8,10 +8,36 @@ import 'package:momo_box/domain/models/nas_homeassistant_models.dart';
 
 void main() {
   final now = DateTime.utc(2026,11,9,8);
-  NasHaEntity entity(String id,String domain,{bool visible=true}) => NasHaEntity(
-    id:id,integrationId:'ha',entityId:id,domain:domain,name:id,isVisible:visible,isControllable:false);
+  NasHaEntity entity(String id,String domain,{bool visible=true, bool hidden=false, bool managementOnly=false}) => NasHaEntity(
+    id:id,integrationId:'ha',entityId:id,domain:domain,name:id,isVisible:visible,isControllable:false,
+    hidden:hidden,managementOnly:managementOnly);
   NasHaEntityState state(String id,String value,Map<String,dynamic> attrs,{DateTime? at}) => NasHaEntityState(
     entityId:id,state:value,attributes:attrs,fetchedAt:at??now);
+  for (final hidden in [true, false]) {
+    test('环境来源排除隐藏和仅管理实体 hidden=$hidden', () {
+      final sources = [
+        for (final id in ['sensor.temp', 'sensor.hum', 'weather.local'])
+          entity(id, id.split('.').first, hidden: hidden, managementOnly: !hidden),
+      ];
+      final readings = {
+        'ha::sensor.temp': state('sensor.temp','21',{'unit_of_measurement':'°C'}),
+        'ha::sensor.hum': state('sensor.hum','50',{'unit_of_measurement':'%','device_class':'humidity'}),
+        'ha::weather.local': state('weather.local','sunny',{
+          'temperature_unit':'°C','temperature':20,'apparent_temperature':22,
+        }),
+      };
+      expect(isEnvironmentSensor(sources[0], readings['ha::sensor.temp'], 'temperature'), isFalse);
+      expect(isEnvironmentSensor(sources[1], readings['ha::sensor.hum'], 'humidity'), isFalse);
+      final result = environmentFromHa(const HomeEnvironmentConfig(
+        temperatureEntity:'ha::sensor.temp',humidityEntity:'ha::sensor.hum',
+        outdoorEntity:'ha::sensor.temp',weatherEntity:'ha::weather.local',
+      ), sources, readings, now:now);
+      expect(result.indoorTemperature, isNull);
+      expect(result.indoorHumidity, isNull);
+      expect(result.outdoorTemperature, isNull);
+      expect(result.apparentTemperature, isNull);
+    });
+  }
   test('template temperature sensors are selectable by Celsius/Fahrenheit units without guessing names', () {
     final sensor = entity('sensor.template','sensor');
     final remote = state('sensor.template','21.5',{'unit_of_measurement':'°C'});

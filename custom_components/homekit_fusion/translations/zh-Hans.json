@@ -1,0 +1,122 @@
+{
+  "title": "HomeKit Fusion",
+  "config": {
+    "step": {
+      "user": {
+        "title": "选择桥接来源",
+        "description": "可选择 HA 设备或粘贴手机草稿预填。导入备份会替换全部映射。填写 HA 实际持有的局域网 IP。按需选择完整组合。多路开关选 2–8 个安全通道。插座须选功率并填写两个阈值，电量仅留在 HA。空调仅支持摄氏制冷。",
+        "data": {
+          "device": "从 HA 设备预填",
+          "import_json": "手机草稿或映射备份 JSON",
+          "light": "灯光",
+          "template": "模板",
+          "name": "配件名称（单个组合）",
+          "exclude": "排除实体",
+          "address": "局域网 IPv4",
+          "port": "独立 TCP 端口",
+          "temperature": "温度",
+          "humidity": "湿度",
+          "channels": "独立开关",
+          "outlet": "插座开关",
+          "power": "实时功率",
+          "energy": "累计电量（可选）",
+          "climate": "空调",
+          "idle_w": "空载上限（W）",
+          "active_w": "工作下限（W）"
+        }
+      },
+      "confirm": {
+        "title": "核对发布范围",
+        "description": "新增（+）、保留（=）、移除（−）。换源可能更换配件身份。保存将加载或重启本桥。\n\n{plan}",
+        "data": {
+          "approved": "已确认这些低风险功能可共享给 Apple 家庭成员，权限独立于 NAS",
+          "exclusive": "已核实设备归属、模板别名、其他桥和直连配件，无重复发布"
+        }
+      }
+    },
+    "error": {
+      "approval": "请确认两项核对结果。",
+      "network": "请使用私网 IPv4 和 1024–65535 端口。",
+      "source_changed": "来源缺失、隐藏、受限或已改变，请重新选择。",
+      "unsupported": "请核对在线状态、单位与支持的功能。",
+      "channels": "请选择 2–8 路开关。",
+      "incomplete": "请保留至少一台设备，核对模板和来源。多组同时新增请留空名称。",
+      "mismatch": "传感器与目标设备归属不一致。",
+      "threshold": "请填写两个阈值，满足 0 ≤ 空载上限 < 工作下限。",
+      "duplicate": "每个实体只能使用一次。",
+      "conflict": "请检查原生桥过滤条件、关联实体、桥名称及端口。",
+      "excluded": "选中了排除清单中的实体。"
+    },
+    "abort": {
+      "already_configured": "仅支持一座 Fusion 桥。",
+      "changed": "配置已变化，请重新打开选项。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "选择桥接来源",
+        "description": "选择 ＋ 新增，选择已有设备后提交一次载入编辑，IP / Port / ⊘ 仅更新桥与排除项。可选择 HA 设备或粘贴手机草稿预填。导入备份会替换全部映射。填写 HA 实际持有的局域网 IP。按需选择完整组合。多路开关选 2–8 个安全通道。插座须选功率并填写两个阈值，电量仅留在 HA。空调仅支持摄氏制冷。",
+        "data": {
+          "target": "操作对象",
+          "remove": "移除所选配件",
+          "device": "从 HA 设备预填",
+          "import_json": "手机草稿或映射备份 JSON",
+          "light": "灯光",
+          "template": "模板",
+          "name": "配件名称（单个组合）",
+          "exclude": "排除实体",
+          "address": "局域网 IPv4",
+          "port": "独立 TCP 端口",
+          "temperature": "温度",
+          "humidity": "湿度",
+          "channels": "独立开关",
+          "outlet": "插座开关",
+          "power": "实时功率",
+          "energy": "累计电量（可选）",
+          "climate": "空调",
+          "idle_w": "空载上限（W）",
+          "active_w": "工作下限（W）"
+        }
+      },
+      "confirm": {
+        "title": "核对发布范围",
+        "description": "新增（+）、保留（=）、移除（−）。换源可能更换配件身份。保存将加载或重启本桥。\n\n{plan}",
+        "data": {
+          "approved": "已确认这些低风险功能可共享给 Apple 家庭成员，权限独立于 NAS",
+          "exclusive": "已核实设备归属、模板别名、其他桥和直连配件，无重复发布"
+        }
+      }
+    },
+    "error": {
+      "approval": "请确认两项核对结果。",
+      "network": "请使用私网 IPv4 和 1024–65535 端口。",
+      "source_changed": "来源缺失、隐藏、受限或已改变，请重新选择。",
+      "unsupported": "请核对在线状态、单位与支持的功能。",
+      "channels": "请选择 2–8 路开关。",
+      "incomplete": "请保留至少一台设备，核对模板和来源。多组同时新增请留空名称。",
+      "mismatch": "传感器与目标设备归属不一致。",
+      "threshold": "请填写两个阈值，满足 0 ≤ 空载上限 < 工作下限。",
+      "duplicate": "每个实体只能使用一次。",
+      "conflict": "请检查原生桥过滤条件、关联实体、桥名称及端口。",
+      "excluded": "选中了排除清单中的实体。"
+    },
+    "abort": {
+      "already_configured": "仅支持一座 Fusion 桥。",
+      "changed": "配置已变化，请重新打开选项。"
+    }
+  },
+  "selector": {
+    "template": {
+      "options": {
+        "auto": "按类型分开",
+        "light": "灯光",
+        "environment": "温湿度",
+        "channels": "多路开关",
+        "outlet": "插座和负载",
+        "climate": "制冷空调",
+        "mixed": "自定义灯光、开关和环境传感器"
+      }
+    }
+  }
+}

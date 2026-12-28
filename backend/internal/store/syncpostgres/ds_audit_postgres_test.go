@@ -45,12 +45,12 @@ func TestPostgresHADiscoveryRestoresIdentityAndPermissions(t *testing.T) {
 	f := newImportPostgresFixture(t)
 	f.exec(t, `INSERT INTO ha_integrations(id,family_id,name,base_url,access_token_ciphertext,key_version,created_by_user_id) VALUES($1::uuid,$2::uuid,'HA','http://ha.local','ciphertext','1',$3::uuid)`, importPlan, importFamily, importUser)
 	repo := hapostgres.NewEntityRepository(f.db)
-	entity := homeassistant.HAEntity{ID: importProduct, EntityID: "light.kitchen", Domain: "light", Name: "Kitchen", Capabilities: []string{}, IsVisible: true, IsControllable: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	entity := homeassistant.HAEntity{Source: homeassistant.SourceMetadata{RegistryID: "kitchen"}, ID: importProduct, EntityID: "light.kitchen", Domain: "light", Name: "Kitchen", Capabilities: []string{}, IsVisible: true, IsControllable: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	if err := repo.ReplaceForIntegration(f.ctx, importFamily, importPlan, []homeassistant.HAEntity{entity}); err != nil {
 		t.Fatal(err)
 	}
 	permissions := hapostgres.NewPermissionRepository(f.db)
-	grant := homeassistant.EntityPermission{FamilyID: importFamily, IntegrationID: importPlan, EntityID: entity.EntityID, Role: homeassistant.RoleMember, CanView: true, CanControl: true, AllowedCommands: []homeassistant.Command{homeassistant.CommandTurnOn}}
+	grant := homeassistant.EntityPermission{EntityRowID: importProduct, FamilyID: importFamily, IntegrationID: importPlan, EntityID: entity.EntityID, Role: homeassistant.RoleMember, CanView: true, CanControl: true, AllowedCommands: []homeassistant.Command{homeassistant.CommandTurnOn}}
 	if err := permissions.Upsert(f.ctx, grant); err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +134,95 @@ func TestPostgresConflictResolutionReceiptsReplayWithoutDuplicateWrites(t *testi
 				t.Fatal("resolution duplicated change log")
 			}
 		})
+	}
+}
+
+func TestPostgresHARegisteredRenameRetainsGroupWithoutTransferringGrant(t *testing.T) {
+	f := newImportPostgresFixture(t)
+	f.exec(t, `INSERT INTO ha_integrations(id,family_id,name,base_url,access_token_ciphertext,key_version,created_by_user_id) VALUES($1::uuid,$2::uuid,'HA','http://ha.local','ciphertext','1',$3::uuid)`, importPlan, importFamily, importUser)
+	repo := hapostgres.NewEntityRepository(f.db)
+	permissions := hapostgres.NewPermissionRepository(f.db)
+	now := time.Now()
+	device := homeassistant.HADevice{ID: importCategory, HADeviceID: "physical", Name: "Panel", CreatedAt: now, UpdatedAt: now}
+	item := homeassistant.HAEntity{
+		ID: importProduct, DeviceID: device.ID, EntityID: "switch.one", Domain: "switch",
+		Name: "Channel", IsVisible: true, Capabilities: []string{"turn_on"}, CreatedAt: now, UpdatedAt: now,
+		Source: homeassistant.SourceMetadata{RegistryID: "original", DeviceRegistryID: "physical", Platform: "sample"},
+	}
+	connection := homeassistant.Integration{
+		FamilyID: importFamily, ID: importPlan, BaseURL: "http://ha.local", AccessTokenCiphertext: []byte("ciphertext"),
+	}
+	preview := func(items ...homeassistant.HAEntity) string {
+		t.Helper()
+		before, err := repo.List(f.ctx, importFamily, importPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		devices, err := hapostgres.NewDeviceRepository(f.db).List(f.ctx, importFamily, importPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return homeassistant.DiscoveryPlan(connection, devices, []homeassistant.HADevice{device}, before, items).Revision
+	}
+	save := func(items ...homeassistant.HAEntity) {
+		t.Helper()
+		if err := repo.ReplaceDiscovery(f.ctx, connection, []homeassistant.HADevice{device}, items, preview(items...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(item)
+	unregistered := item
+	unregistered.Source = homeassistant.SourceMetadata{}
+	if err := repo.ReplaceForIntegration(f.ctx, importFamily, importPlan, []homeassistant.HAEntity{unregistered}); err == nil {
+		t.Fatal("unregistered replacement inherited an existing identity")
+	}
+	grant := homeassistant.EntityPermission{EntityRowID: item.ID, FamilyID: importFamily, IntegrationID: importPlan,
+		EntityID: item.EntityID, Role: homeassistant.RoleMember, CanView: true}
+	if err := permissions.Upsert(f.ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	collision := item
+	collision.Source.RegistryID = "different"
+	if err := repo.ReplaceForIntegration(f.ctx, importFamily, importPlan, []homeassistant.HAEntity{collision}); err == nil {
+		t.Fatal("replacement reused the granted primary key")
+	}
+	layout := homeassistant.DeviceLayout{Group: "custom", Name: "Panel", Revision: "new"}
+	updates := map[string]homeassistant.DeviceLayout{item.ID: layout}
+	if err := repo.SaveLayouts(f.ctx, importFamily, importPlan, updates, map[string]string{item.ID: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveLayouts(f.ctx, importFamily, importPlan, updates, map[string]string{item.ID: ""}); err == nil {
+		t.Fatal("stale layout accepted")
+	}
+	device.ID, item.DeviceID = importDevice, importDevice
+	replacement := item
+	replacement.ID, replacement.Source.RegistryID = importBatch, "different"
+	item.ID, item.EntityID = importUser, "switch.renamed"
+	// Independent connections confirming the same preview must have one winner.
+	revision := preview(replacement, item)
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			results <- repo.ReplaceDiscovery(f.ctx, connection, []homeassistant.HADevice{device},
+				[]homeassistant.HAEntity{replacement, item}, revision)
+		}()
+	}
+	first, second := <-results, <-results
+	if first == nil {
+		first, second = second, first
+	}
+	var conflict *homeassistant.BusinessError
+	if second != nil || !errors.As(first, &conflict) || conflict.Code != homeassistant.CodeInvalidArgument {
+		t.Fatalf("expected one stale preview and one success: %v, %v", first, second)
+	}
+	got, err := repo.Get(f.ctx, importFamily, importPlan, item.EntityID)
+	if err != nil || got.ID != importProduct || got.DeviceID != importCategory || got.Layout != layout {
+		t.Fatalf("lost registered identity: %+v, %v", got, err)
+	}
+	if _, err := permissions.Get(f.ctx, importFamily, importPlan, item.EntityID, grant.Role); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := permissions.Get(f.ctx, importFamily, importPlan, replacement.EntityID, grant.Role); err == nil {
+		t.Fatal("reused address inherited previous grant")
 	}
 }

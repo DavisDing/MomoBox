@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ type commandParametersJSON struct {
 }
 
 type commandJSON struct {
+	ExpectedEntityID string `json:"expected_entity_id"`
 	Command    homeassistant.Command `json:"command"`
 	Parameters commandParametersJSON `json:"parameters"`
 	RequestID  string                `json:"request_id"`
@@ -64,12 +66,22 @@ type connectionTestJSON struct {
 }
 
 type discoveryJSON struct {
+	Revision string `json:"revision,omitempty"`
+	Changes []homeassistant.DiscoveryChange `json:"changes,omitempty"`
 	IntegrationID string `json:"integration_id"`
 	Devices       int    `json:"devices"`
 	Entities      int    `json:"entities"`
 }
 
 type entityJSON struct {
+	BindingProof   string `json:"binding_proof,omitempty"`
+	DeviceName     string `json:"device_name,omitempty"`
+	Manufacturer   string `json:"manufacturer,omitempty"`
+	Model          string `json:"model,omitempty"`
+	DeviceClass    string `json:"device_class,omitempty"`
+	Unit           string `json:"unit,omitempty"`
+	ManagementOnly bool   `json:"management_only,omitempty"`
+	Layout         homeassistant.DeviceLayout `json:"layout"`
 	ID             string     `json:"id"`
 	IntegrationID  string     `json:"integration_id"`
 	DeviceID       string     `json:"device_id,omitempty"`
@@ -124,7 +136,11 @@ func stateResponse(value *homeassistant.StateDTO) *stateJSON {
 }
 
 func entityResponse(value homeassistant.EntityDTO) entityJSON {
-	return entityJSON{ID: value.ID, IntegrationID: value.IntegrationID, DeviceID: value.DeviceID, EntityID: value.EntityID, Domain: value.Domain, Name: value.Name, AreaName: value.AreaName, Capabilities: value.Capabilities, HVACModes: value.HVACModes, FanModes: value.FanModes, TemperatureMin: value.TemperatureMin, TemperatureMax: value.TemperatureMax, CurrentState: value.CurrentState, IsVisible: value.IsVisible, IsControllable: value.IsControllable, LastStateAt: value.LastStateAt}
+	return entityJSON{
+		BindingProof: value.BindingProof, DeviceName: value.Source.DeviceName, Manufacturer: value.Source.Manufacturer,
+		Model: value.Source.Model, DeviceClass: value.Source.DeviceClass, Unit: value.Source.Unit,
+		ManagementOnly: value.Source.ManagementOnly, Layout: value.Layout,
+		ID: value.ID, IntegrationID: value.IntegrationID, DeviceID: value.DeviceID, EntityID: value.EntityID, Domain: value.Domain, Name: value.Name, AreaName: value.AreaName, Capabilities: value.Capabilities, HVACModes: value.HVACModes, FanModes: value.FanModes, TemperatureMin: value.TemperatureMin, TemperatureMax: value.TemperatureMax, CurrentState: value.CurrentState, IsVisible: value.IsVisible, IsControllable: value.IsControllable, LastStateAt: value.LastStateAt}
 }
 
 func permissionResponse(value homeassistant.PermissionDTO) permissionResponseJSON {
@@ -268,12 +284,48 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "integration_id is required", nil)
 		return
 	}
-	value, err := h.deps.HomeAssistant.Discover(r.Context(), actor, id)
+	var value homeassistant.DiscoveryDTO
+	var err error
+	query, parseErr := url.ParseQuery(r.URL.RawQuery)
+	revision := query.Get("revision")
+	switch {
+	case parseErr != nil || len(query) > 1:
+		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "invalid discovery options", nil)
+		return
+	case len(query["preview"]) == 1 && query.Get("preview") == "true":
+		value, err = h.deps.HomeAssistant.ReviewDiscovery(r.Context(), actor, id, nil)
+	case len(query["revision"]) == 1 && revision != "" && strings.TrimSpace(revision) == revision:
+		value, err = h.deps.HomeAssistant.ReviewDiscovery(r.Context(), actor, id, &revision)
+	case r.URL.RawQuery == "":
+		value, err = h.deps.HomeAssistant.Discover(r.Context(), actor, id)
+	default:
+		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "invalid discovery options", nil)
+		return
+	}
 	if err != nil {
 		h.serviceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, discoveryJSON{IntegrationID: value.IntegrationID, Devices: value.Devices, Entities: value.Entities})
+	writeJSON(w, http.StatusOK, discoveryJSON{Revision: value.Revision, Changes: value.Changes, IntegrationID: value.IntegrationID, Devices: value.Devices, Entities: value.Entities})
+}
+
+func (h *Handler) changeDeviceLayout(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPut) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	if !ok {
+		return
+	}
+	var input homeassistant.LayoutRequest
+	if !h.decodeJSON(w, r, &input) {
+		return
+	}
+	if err := h.deps.HomeAssistant.ChangeLayout(r.Context(), actor, r.PathValue("integration_id"), input); err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) listEntityCatalog(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +427,7 @@ func (h *Handler) executeCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request_id is required", nil)
 		return
 	}
-	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{Command: input.Command, Parameters: homeassistant.CommandParameters{Brightness: input.Parameters.Brightness, Temperature: input.Parameters.Temperature, HVACMode: input.Parameters.HVACMode, FanMode: input.Parameters.FanMode, Muted: input.Parameters.Muted}, RequestID: input.RequestID})
+	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{ExpectedEntityID: input.ExpectedEntityID, Command: input.Command, Parameters: homeassistant.CommandParameters{Brightness: input.Parameters.Brightness, Temperature: input.Parameters.Temperature, HVACMode: input.Parameters.HVACMode, FanMode: input.Parameters.FanMode, Muted: input.Parameters.Muted}, RequestID: input.RequestID})
 	if err != nil {
 		h.serviceError(w, r, err)
 		return

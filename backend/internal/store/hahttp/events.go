@@ -83,6 +83,20 @@ func (c *Client) SubscribeStateChanges(ctx context.Context, baseURL, token strin
 }
 
 func (c *Client) connectStateTrigger(ctx context.Context, baseURL, token string, entityIDs []string) (*websocket.Conn, error) {
+	handshake, cancel := context.WithTimeout(ctx, defaultTimeout)
+	defer cancel()
+	conn, err := c.openSession(handshake, baseURL, token)
+	if err != nil {
+		return nil, err
+	}
+	if err := subscribeTrigger(handshake, conn, entityIDs); err != nil {
+		conn.CloseNow()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (c *Client) openSession(ctx context.Context, baseURL, token string) (*websocket.Conn, error) {
 	if err := homeassistant.ValidateBaseURL(baseURL); err != nil {
 		return nil, err
 	}
@@ -104,14 +118,14 @@ func (c *Client) connectStateTrigger(ctx context.Context, baseURL, token string,
 		return nil, errors.New("connect HA event endpoint")
 	}
 	conn.SetReadLimit(c.maxResponseBytes)
-	if err := authenticateStateTrigger(handshake, conn, strings.TrimSpace(token), entityIDs); err != nil {
+	if err := authenticateSession(handshake, conn, strings.TrimSpace(token)); err != nil {
 		conn.CloseNow()
 		return nil, err
 	}
 	return conn, nil
 }
 
-func authenticateStateTrigger(ctx context.Context, conn *websocket.Conn, token string, entities []string) error {
+func authenticateSession(ctx context.Context, conn *websocket.Conn, token string) error {
 	var message eventMessage
 	if err := wsjson.Read(ctx, conn, &message); err != nil || message.Type != "auth_required" {
 		return errors.New("HA event endpoint did not request authentication")
@@ -122,6 +136,10 @@ func authenticateStateTrigger(ctx context.Context, conn *websocket.Conn, token s
 	if err := wsjson.Read(ctx, conn, &message); err != nil || message.Type != "auth_ok" {
 		return errors.New("HA event authentication failed")
 	}
+	return nil
+}
+
+func subscribeTrigger(ctx context.Context, conn *websocket.Conn, entities []string) error {
 	command := map[string]any{
 		"id": 1, "type": "subscribe_trigger",
 		"trigger": map[string]any{"platform": "state", "entity_id": entities, "to": nil},
@@ -129,7 +147,7 @@ func authenticateStateTrigger(ctx context.Context, conn *websocket.Conn, token s
 	if err := wsjson.Write(ctx, conn, command); err != nil {
 		return errors.New("send HA state trigger subscription")
 	}
-	message = eventMessage{}
+	var message eventMessage
 	if err := wsjson.Read(ctx, conn, &message); err != nil || message.ID != 1 || message.Type != "result" || !message.Success {
 		return errors.New("HA state trigger subscription was rejected")
 	}

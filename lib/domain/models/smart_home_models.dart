@@ -1,6 +1,4 @@
-/// Smart Home & Home Assistant 领域与展示模型 (Mock / Contract)
-/// 等待 Full-stack Agent 接入真实 NAS HA WebSocket / REST API。
-
+/// Grouped household cards and individually addressed Home Assistant functions.
 library;
 
 enum HaConnectionStatus {
@@ -40,6 +38,16 @@ class SmartDevice {
     this.statusText = '已就绪',
     this.washerState = WasherState.idle,
     this.isReachable = true,
+    this.cardId,
+    this.features = const [],
+    this.hasPower = true,
+    this.hasBrightness = false,
+    this.hasBrightnessReading = true,
+    this.hasTarget = false,
+    this.hardware = '',
+    this.domain = '',
+    this.deviceClass,
+    this.modes = const [],
   });
 
   final String id;
@@ -54,6 +62,19 @@ class SmartDevice {
   final String statusText;
   final WasherState washerState;
   final bool isReachable;
+  final String? cardId;
+  final List<SmartDevice> features;
+  final bool hasPower;
+  final bool hasBrightness;
+  final bool hasBrightnessReading;
+  final bool hasTarget;
+  final String hardware;
+  final String domain;
+  final String? deviceClass;
+  final List<String> modes;
+
+  String get cardKey => cardId ?? id;
+  Iterable<SmartDevice> get functions => features.isEmpty ? [this] : features;
 
   SmartDevice copyWith({
     String? id,
@@ -68,6 +89,10 @@ class SmartDevice {
     String? statusText,
     WasherState? washerState,
     bool? isReachable,
+    String? cardId,
+    List<SmartDevice>? features,
+    bool? hasPower,
+    String? hardware,
   }) {
     return SmartDevice(
       id: id ?? this.id,
@@ -82,6 +107,16 @@ class SmartDevice {
       statusText: statusText ?? this.statusText,
       washerState: washerState ?? this.washerState,
       isReachable: isReachable ?? this.isReachable,
+      cardId: cardId ?? this.cardId,
+      features: features ?? this.features,
+      hasPower: hasPower ?? this.hasPower,
+      hasBrightness: hasBrightness,
+      hasBrightnessReading: hasBrightnessReading,
+      hasTarget: hasTarget,
+      hardware: hardware ?? this.hardware,
+      domain: domain,
+      deviceClass: deviceClass,
+      modes: modes,
     );
   }
 }

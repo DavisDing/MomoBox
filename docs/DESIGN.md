@@ -41,6 +41,7 @@
 | docs/nas/01-domain-sync-model.md、03-security.md、04-deployment.md | NAS领域、安全及部署契约 | 与源码有差异时记录，需求变化先确认 |
 | APP_NAS_HARDENING_2026-10-07.md、NAS_OPERATIONS_REVIEW_2026-10-07.md | 加强批次及剩余运维风险 | 源码检查不是事故复现或部署验收 |
 | NAS_RECOVERY_PLAN_2026-10-07.md | DR提案、恢复/回滚与epoch | 仅设计，不是现有可执行流程 |
+| [设备聚合与 HomeKit Fusion](homekit-fusion/DESIGN.md) | [源码调研](homekit-fusion/RESEARCH.md)、[设备映射](homekit-fusion/DEVICE_MAPPING.md)与独立桥接 | [三端实现边界和待验证事项](homekit-fusion/MVP.md) |
 | VALIDATION、具体CI/设备记录 | 执行证据 | 按commit/run/环境记录PASS、FAIL、SKIPPED、NOT_EXECUTED |
 
 待决建议集中在REQUIREMENT第13节，本设计不另设相互矛盾的默认选择。

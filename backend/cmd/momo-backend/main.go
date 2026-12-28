@@ -84,7 +84,9 @@ type homeAssistantApplication interface {
 	DeleteIntegration(context.Context, homeassistant.Actor, string) error
 	TestIntegration(context.Context, homeassistant.Actor, string) (homeassistant.ConnectionTestDTO, error)
 	Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error)
+	ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error)
 	ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error)
+	ChangeLayout(context.Context, homeassistant.Actor, string, homeassistant.LayoutRequest) error
 	ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error)
 	GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error)
 	ExecuteCommand(context.Context, homeassistant.Actor, string, string, homeassistant.CommandRequest) (homeassistant.CommandDTO, error)
@@ -129,12 +131,20 @@ func (s *attributedHomeAssistantService) TestIntegration(ctx context.Context, ac
 	return s.service.TestIntegration(contextWithHomeAssistantActor(ctx, actor), actor, integrationID)
 }
 
+func (s *attributedHomeAssistantService) ReviewDiscovery(ctx context.Context, actor homeassistant.Actor, integrationID string, revision *string) (homeassistant.DiscoveryDTO, error) {
+	return s.service.ReviewDiscovery(contextWithHomeAssistantActor(ctx, actor), actor, integrationID, revision)
+}
+
 func (s *attributedHomeAssistantService) Discover(ctx context.Context, actor homeassistant.Actor, integrationID string) (homeassistant.DiscoveryDTO, error) {
 	return s.service.Discover(contextWithHomeAssistantActor(ctx, actor), actor, integrationID)
 }
 
 func (s *attributedHomeAssistantService) ListEntities(ctx context.Context, actor homeassistant.Actor, integrationID string, visibleOnly bool) ([]homeassistant.EntityDTO, error) {
 	return s.service.ListEntities(contextWithHomeAssistantActor(ctx, actor), actor, integrationID, visibleOnly)
+}
+
+func (s *attributedHomeAssistantService) ChangeLayout(ctx context.Context, actor homeassistant.Actor, integrationID string, req homeassistant.LayoutRequest) error {
+	return s.service.ChangeLayout(contextWithHomeAssistantActor(ctx, actor), actor, integrationID, req)
 }
 
 func (s *attributedHomeAssistantService) ListEntityCatalog(ctx context.Context, actor homeassistant.Actor, integrationID string) ([]homeassistant.EntityDTO, error) {

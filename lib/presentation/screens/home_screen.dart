@@ -260,7 +260,7 @@ class HomeScreen extends ConsumerWidget {
         .map((entity) => '${entity.integrationId}::${entity.entityId}')
         .toSet();
     final quickDevices = homeState.devices
-        .where((device) => !sceneEntityIds.contains(device.id))
+        .where((device) => device.hasPower && !sceneEntityIds.contains(device.id))
         .take(2)
         .toList();
     final controller = ref.read(smartHomeControllerProvider.notifier);

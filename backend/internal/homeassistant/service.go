@@ -1,6 +1,7 @@
 package homeassistant
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -8,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Service contains Home Assistant business rules only. HTTP routing, JWT
 // parsing, SQL, encryption implementation, and network I/O belong elsewhere.
 type Service struct {
+	discoveryLocks [32]sync.Mutex
 	Executions   CommandExecutionRepository
 	Integrations IntegrationRepository
 	Devices      DeviceRepository
@@ -256,6 +259,22 @@ func (s *Service) TestIntegration(ctx context.Context, actor Actor, integrationI
 }
 
 func (s *Service) Discover(ctx context.Context, actor Actor, integrationID string) (DiscoveryDTO, error) {
+	return s.discover(ctx, actor, integrationID, false, "")
+}
+
+// A nil revision requests a preview. A supplied, empty version must never
+// silently switch an attempted confirmation into a preview or initial import.
+func (s *Service) ReviewDiscovery(ctx context.Context, actor Actor, integrationID string, revision *string) (DiscoveryDTO, error) {
+	if revision == nil {
+		return s.discover(ctx, actor, integrationID, true, "")
+	}
+	if *revision == "" || strings.TrimSpace(*revision) != *revision {
+		return DiscoveryDTO{}, businessError(CodeInvalidArgument, "invalid discovery revision", nil)
+	}
+	return s.discover(ctx, actor, integrationID, false, *revision)
+}
+
+func (s *Service) discover(ctx context.Context, actor Actor, integrationID string, preview bool, revision string) (DiscoveryDTO, error) {
 	if err := s.readyFor(true, true, true, false, false, true, true); err != nil {
 		return DiscoveryDTO{}, err
 	}
@@ -265,6 +284,12 @@ func (s *Service) Discover(ctx context.Context, actor Actor, integrationID strin
 	if !actor.Role.CanManageIntegration() {
 		return DiscoveryDTO{}, businessError(CodeForbidden, "only owner or admin can discover Home Assistant", nil)
 	}
+	bucket := sha256.Sum256([]byte(integrationID))
+	lock := &s.discoveryLocks[int(bucket[0])%len(s.discoveryLocks)]
+	if !lock.TryLock() {
+		return DiscoveryDTO{}, businessError(CodeIntegrationUnavailable, "discovery already running", nil)
+	}
+	defer lock.Unlock()
 	integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, integrationID)
 	if err != nil {
 		return DiscoveryDTO{}, err
@@ -286,7 +311,7 @@ func (s *Service) Discover(ctx context.Context, actor Actor, integrationID strin
 	}
 	entities := make([]HAEntity, 0, len(discovery.Entities))
 	for _, item := range discovery.Entities {
-		if validateEntityID(item.EntityID) != nil || strings.TrimSpace(item.Domain) == "" {
+		if strings.TrimSpace(item.Source.RegistryID) == "" || validateEntityID(item.EntityID) != nil || strings.TrimSpace(item.Domain) == "" {
 			continue
 		}
 		deviceID := ""
@@ -299,12 +324,37 @@ func (s *Service) Discover(ctx context.Context, actor Actor, integrationID strin
 		// HA scenes and scripts commonly have no device_id. They remain valid
 		// entities and must be discoverable so owner/admin can explicitly
 		// whitelist activate_scene/run_script for them.
-		entities = append(entities, HAEntity{ID: newID(), FamilyID: actor.FamilyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), FanModes: append([]string(nil), item.FanModes...), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
+		entities = append(entities, HAEntity{Source: item.Source, ID: newID(), FamilyID: actor.FamilyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), FanModes: append([]string(nil), item.FanModes...), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: !item.Source.ManagementOnly && discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
 	}
-	if err := s.Devices.ReplaceForIntegration(ctx, actor.FamilyID, integration.ID, devices); err != nil {
+	if len(entities) == 0 {
+		return DiscoveryDTO{}, businessError(CodeIntegrationUnavailable, "no valid sources returned", nil)
+	}
+	previousDevices, err := s.Devices.List(ctx, actor.FamilyID, integrationID)
+	if err != nil {
 		return DiscoveryDTO{}, err
 	}
-	if err := s.Entities.ReplaceForIntegration(ctx, actor.FamilyID, integration.ID, entities); err != nil {
+	current, err := s.Entities.List(ctx, actor.FamilyID, integrationID)
+	if err != nil {
+		return DiscoveryDTO{}, err
+	}
+	plan := DiscoveryPlan(integration, previousDevices, devices, current, entities)
+	if plan.Revision == "" {
+		return DiscoveryDTO{}, businessError(CodeIntegrationUnavailable, "invalid discovery snapshot", nil)
+	}
+	if preview {
+		return plan, nil
+	}
+	if revision == "" && (len(current) != 0 || len(previousDevices) != 0) {
+		return DiscoveryDTO{}, businessError(CodeInvalidArgument, "preview the existing catalog before replacing it", nil)
+	}
+	if revision != "" && plan.Revision != revision {
+		return DiscoveryDTO{}, businessError(CodeInvalidArgument, "discovery changed, preview again", nil)
+	}
+	store, ok := s.Entities.(DiscoveryStore)
+	if !ok {
+		return DiscoveryDTO{}, businessError(CodeNotConfigured, "atomic discovery unavailable", nil)
+	}
+	if err = store.ReplaceDiscovery(ctx, integration, devices, entities, plan.Revision); err != nil {
 		return DiscoveryDTO{}, err
 	}
 	return DiscoveryDTO{IntegrationID: integration.ID, Devices: len(devices), Entities: len(entities)}, nil
@@ -342,6 +392,13 @@ func (s *Service) ListEntityCatalog(ctx context.Context, actor Actor, integratio
 			continue
 		}
 		value := entityDTO(entity)
+		if src := entity.Source; src.RegistryID != "" {
+			// Only the management catalog carries this non-secret consistency check.
+			digest := sha256.Sum256([]byte(strings.Join([]string{
+				entity.EntityID, src.RegistryID, src.DeviceRegistryID, src.Platform, src.ConfigEntry,
+			}, "\x00")))
+			value.BindingProof = hex.EncodeToString(digest[:])
+		}
 		value.CurrentState = nil
 		value.LastStateAt = nil
 		result = append(result, value)
@@ -384,7 +441,7 @@ func (s *Service) ListEntities(ctx context.Context, actor Actor, integrationID s
 			}
 			return nil, permissionErr
 		}
-		if !permission.CanView || !entity.IsVisible || (controllableOnly && (!permission.CanControl || !entity.IsControllable)) {
+		if (permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || !permission.CanView || !entity.IsVisible || (controllableOnly && (!permission.CanControl || !entity.IsControllable)) {
 			continue
 		}
 		result = append(result, entityDTO(entity))
@@ -420,7 +477,7 @@ func (s *Service) GetState(ctx context.Context, actor Actor, integrationID, enti
 	if err != nil {
 		return StateDTO{}, err
 	}
-	if !permission.CanView || !entity.IsVisible {
+	if (permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || !permission.CanView || !entity.IsVisible {
 		return StateDTO{}, businessError(CodeForbidden, "entity is not visible to this member", nil)
 	}
 	integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, entity.IntegrationID)
@@ -473,9 +530,9 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		}
 		return CommandDTO{}, permissionErr
 	}
-	isRoutine := req.Command == CommandActivateScene || req.Command == CommandRunScript
-	if !permission.CanControl || !entity.IsControllable || !commandInPermission(req.Command, permission.AllowedCommands) ||
-		(isRoutine && (!permission.CanView || !entity.IsVisible)) {
+	if strings.TrimSpace(entity.Source.RegistryID) == "" || (req.ExpectedEntityID != "" && req.ExpectedEntityID != entity.ID) ||
+		(permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || entity.Source.ManagementOnly || !permission.CanControl || !entity.IsControllable || !commandInPermission(req.Command, permission.AllowedCommands) ||
+		!permission.CanView || !entity.IsVisible {
 		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeForbidden)); auditErr != nil {
 			return CommandDTO{}, auditErr
 		}
@@ -494,12 +551,40 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		}
 		return CommandDTO{}, integrationErr
 	}
+	live, checkErr := s.Client.VerifySource(ctx, integration.BaseURL, token, entity)
+	if checkErr != nil || !validCommandState(live, entity, s.now()) {
+		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeIntegrationUnavailable)); auditErr != nil {
+			return CommandDTO{}, auditErr
+		}
+		return CommandDTO{}, businessError(CodeIntegrationUnavailable, "Home Assistant source or current state unavailable", checkErr)
+	}
+	// The network round trip can overlap rediscovery, revocation or reconnect.
+	current, rowErr := s.Entities.Get(ctx, actor.FamilyID, integrationID, entityID)
+	grant, grantErr := s.Permissions.Get(ctx, actor.FamilyID, integrationID, entityID, actor.Role)
+	connection, connErr := s.Integrations.Get(ctx, actor.FamilyID, integrationID)
+	if rowErr != nil || grantErr != nil || connErr != nil || current.ID != entity.ID ||
+		current.FamilyID != actor.FamilyID || current.IntegrationID != integrationID ||
+		current.EntityID != entityID || current.Domain != entity.Domain ||
+		current.Source != entity.Source || !current.IsVisible || !current.IsControllable ||
+		!commandAllowedForEntity(current, req.Command, req.Parameters) ||
+		!grant.CanView || !grant.CanControl || !commandInPermission(req.Command, grant.AllowedCommands) ||
+		(grant.EntityRowID != "" && grant.EntityRowID != entity.ID) ||
+		connection.ID != integration.ID || connection.FamilyID != actor.FamilyID ||
+		!connection.Enabled || connection.Status == IntegrationDisabled || connection.BaseURL != integration.BaseURL ||
+		connection.KeyVersion != integration.KeyVersion ||
+		!bytes.Equal(connection.AccessTokenCiphertext, integration.AccessTokenCiphertext) ||
+		!validCommandState(live, entity, s.now()) {
+		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeForbidden)); auditErr != nil {
+			return CommandDTO{}, auditErr
+		}
+		return CommandDTO{}, businessError(CodeForbidden, "Home Assistant target or authorization changed, refresh and retry", nil)
+	}
 	var executionFingerprint string
 	if s.Executions != nil {
 		encoded, err := json.Marshal(struct {
-			UserID, DeviceID, IntegrationID, EntityID string
+			UserID, DeviceID, IntegrationID, EntityID, RowID string
 			Request                                   CommandRequest
-		}{actor.UserID, actor.DeviceID, integrationID, entityID, req})
+		}{actor.UserID, actor.DeviceID, integrationID, entityID, entity.ID, req})
 		if err != nil {
 			return CommandDTO{}, err
 		}
@@ -582,7 +667,7 @@ func (s *Service) ListPermissions(ctx context.Context, actor Actor) ([]Permissio
 	}
 	result := make([]PermissionDTO, 0, len(items))
 	for _, item := range items {
-		if item.FamilyID == actor.FamilyID {
+		if item.FamilyID == actor.FamilyID && (actor.Role.CanManagePermissions() || (item.Role == actor.Role && item.CanView)) {
 			result = append(result, permissionDTO(item))
 		}
 	}
@@ -623,7 +708,13 @@ func (s *Service) UpdatePermission(ctx context.Context, actor Actor, req Permiss
 	if entity.FamilyID != actor.FamilyID || entity.IntegrationID != req.IntegrationID {
 		return PermissionDTO{}, businessError(CodeNotFound, "Home Assistant entity was not found", nil)
 	}
-	permission := EntityPermission{FamilyID: actor.FamilyID, IntegrationID: entity.IntegrationID, EntityID: entity.EntityID, Role: req.Role, CanView: req.CanView, CanControl: req.CanControl, AllowedCommands: append([]Command(nil), req.AllowedCommands...)}
+	if strings.TrimSpace(entity.Source.RegistryID) == "" && (req.CanView || req.CanControl) {
+		return PermissionDTO{}, businessError(CodeForbidden, "unregistered source cannot receive a grant", nil)
+	}
+	if entity.Source.ManagementOnly && req.CanControl {
+		return PermissionDTO{}, businessError(CodeForbidden, "management entities are read-only", nil)
+	}
+	permission := EntityPermission{EntityRowID: entity.ID, FamilyID: actor.FamilyID, IntegrationID: entity.IntegrationID, EntityID: entity.EntityID, Role: req.Role, CanView: req.CanView, CanControl: req.CanControl, AllowedCommands: append([]Command(nil), req.AllowedCommands...)}
 	if err := s.Permissions.Upsert(ctx, permission); err != nil {
 		return PermissionDTO{}, err
 	}
@@ -669,6 +760,28 @@ func newID() string {
 	bytes[6] = (bytes[6] & 0x0f) | 0x40
 	bytes[8] = (bytes[8] & 0x3f) | 0x80
 	return hex.EncodeToString(bytes[0:4]) + "-" + hex.EncodeToString(bytes[4:6]) + "-" + hex.EncodeToString(bytes[6:8]) + "-" + hex.EncodeToString(bytes[8:10]) + "-" + hex.EncodeToString(bytes[10:16])
+}
+
+// Freshness concerns the last successful read, not the last change of value.
+// A never-activated scene has no last-activation timestamp.
+func validCommandState(state HAState, entity HAEntity, now time.Time) bool {
+	age := now.Sub(state.FetchedAt)
+	if state.EntityID != entity.EntityID || state.FetchedAt.IsZero() || age < 0 || age > 5*time.Minute {
+		return false
+	}
+	if value, present := state.Attributes["restored"]; present {
+		if restored, ok := value.(bool); !ok || restored {
+			return false
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(state.State)) {
+	case "", "unavailable", "restored":
+		return false
+	case "unknown":
+		return entity.Domain == "scene"
+	default:
+		return true
+	}
 }
 
 func discoveredControllable(item DiscoveredEntity) bool {

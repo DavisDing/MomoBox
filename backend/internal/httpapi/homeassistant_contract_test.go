@@ -31,7 +31,13 @@ func (*contractHAHTTPService) UpdateIntegration(context.Context, homeassistant.A
 func (*contractHAHTTPService) DeleteIntegration(context.Context, homeassistant.Actor, string) error { return nil }
 func (*contractHAHTTPService) TestIntegration(context.Context, homeassistant.Actor, string) (homeassistant.ConnectionTestDTO, error) { return homeassistant.ConnectionTestDTO{}, nil }
 func (*contractHAHTTPService) Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error) { return homeassistant.DiscoveryDTO{}, nil }
+func (*contractHAHTTPService) ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error) { return homeassistant.DiscoveryDTO{}, nil }
 func (*contractHAHTTPService) ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error) { return nil, nil }
+func (s *contractHAHTTPService) ChangeLayout(_ context.Context, actor homeassistant.Actor, _ string, _ homeassistant.LayoutRequest) error {
+	s.lastActor = actor
+	return nil
+}
+
 func (s *contractHAHTTPService) ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error) { return s.catalog, nil }
 func (*contractHAHTTPService) GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error) { return homeassistant.StateDTO{}, nil }
 func (s *contractHAHTTPService) ExecuteCommand(_ context.Context, actor homeassistant.Actor, _ string, _ string, request homeassistant.CommandRequest) (homeassistant.CommandDTO, error) { s.commandCalls++; s.lastCommand = request; s.lastActor = actor; return homeassistant.CommandDTO{}, nil }
@@ -171,4 +177,54 @@ func TestHACommandPreservesAuthenticatedDeviceIdentity(t *testing.T){
  req.Header.Set("Authorization","Bearer token");req.Header.Set("Content-Type","application/json")
  resp:=httptest.NewRecorder();handler.ServeHTTP(resp,req)
  if resp.Code!=http.StatusOK||service.lastActor.DeviceID!="device-1"{t.Fatalf("HTTP command lost device identity: %#v %d",service.lastActor,resp.Code)}
+}
+
+func TestDeviceLayoutRouteRequiresAuthenticationAndRejectsPermissionFields(t *testing.T) {
+	service := &contractHAHTTPService{}
+	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	for _, tc := range []struct {
+		body string
+		auth bool
+		code int
+	}{
+		{`{"action":"hide","members":[{"id":"row","revision":""}]}`, false, 401},
+		{`{"action":"hide","members":[{"id":"row","revision":""}],"can_control":true}`, true, 400},
+		{`{"action":"hide","members":[{"id":"row","revision":""}]}`, true, 204},
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/home-assistant/integrations/integration-1/layout", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer token")
+		}
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.code {
+			t.Fatalf("layout status = %d, want %d: %s", resp.Code, tc.code, resp.Body.String())
+		}
+	}
+}
+func TestHADiscoveryQueryBoundaries(t *testing.T) {
+	handler := NewRouter(Dependencies{
+		HomeAssistant: &contractHAHTTPService{},
+		Verifier:      contractHAVerifier{claims: contractHAClaims()},
+	})
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"", 200}, {"preview=true", 200}, {"revision=snapshot", 200},
+		{"preview=false", 400}, {"preview=TRUE", 400}, {"preview=", 400},
+		{"preview=true&revision=snapshot", 400}, {"preview=true&preview=true", 400},
+		{"revision", 400}, {"revision=", 400}, {"revision=%20", 400},
+		{"revision=a&revision=b", 400}, {"revision=%zz", 400}, {"revison=abc", 400},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/integrations/ha/discover", nil)
+		req.URL.RawQuery = tc.query
+		req.Header.Set("Authorization", "Bearer token")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.want {
+			t.Errorf("query %q: status %d, want %d, body %s", tc.query, resp.Code, tc.want, resp.Body)
+		}
+	}
 }

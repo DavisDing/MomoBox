@@ -2,6 +2,7 @@ package hahttp
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/momobox/backend/internal/homeassistant"
@@ -18,6 +19,14 @@ type stateResponse struct {
 func toHAState(state stateResponse, fetchedAt time.Time) homeassistant.HAState {
 	attributes := make(map[string]any, len(state.Attributes))
 	for key, value := range state.Attributes {
+		// Camera credentials and signed resource URLs must never leave HA.
+		switch key {
+		case "access_token", "token", "entity_picture", "stream_source", "stream_url", "snapshot_url":
+			continue
+		}
+		if strings.HasPrefix(state.EntityID, "camera.") && key != "friendly_name" && key != "device_class" {
+			continue
+		}
 		attributes[key] = value
 	}
 	return homeassistant.HAState{
@@ -50,7 +59,13 @@ func deriveCapabilities(domain string, attributes map[string]any) []string {
 	switch domain {
 	case "light":
 		appendCapability("turn_on", "turn_off", "toggle")
-		if _, ok := attributes["brightness"]; ok || len(attributeStrings(attributes, "supported_color_modes")) > 0 {
+		dimmable := attributeFloat(attributes, "brightness") != nil
+		for _, mode := range attributeStrings(attributes, "supported_color_modes") {
+			if mode != "onoff" && mode != "unknown" {
+				dimmable = true
+			}
+		}
+		if dimmable {
 			appendCapability("brightness")
 		}
 	case "switch", "fan", "input_boolean":

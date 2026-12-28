@@ -100,8 +100,12 @@ class NasSmartHomeRepository {
   Future<NasHaConnectionTestResult> testIntegration(String integrationId) =>
       _withApi((api) => api.testIntegration(integrationId));
 
-  Future<NasHaDiscoverResult> discover(String integrationId) =>
-      _withApi((api) => api.discover(integrationId));
+  Future<NasHaDiscoverResult> discover(String integrationId, {bool preview = false, String? revision}) =>
+      _withApi((api) => api.discover(integrationId, preview: preview, revision: revision));
+
+  Future<void> changeLayout(String integrationId, String action,
+      List<NasHaEntity> members, String name) =>
+      _withApi((api) => api.changeLayout(integrationId, action, members, name));
 
   Future<List<NasHaEntity>> listEntityCatalog(String integrationId) =>
       _withApi((api) => api.listEntityCatalog(integrationId));
@@ -126,9 +130,11 @@ class NasSmartHomeRepository {
     required String entityId,
     required NasHaCommand command,
     required String requestId,
+    String? expectedEntityId,
     NasHaCommandParameters? parameters,
   }) =>
       _withApi((api) => api.sendCommand(
+        expectedEntityId: expectedEntityId,
         integrationId: integrationId,
         entityId: entityId,
         command: command,

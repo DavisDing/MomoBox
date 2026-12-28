@@ -397,6 +397,7 @@ class _VisualHaRepository extends NasSmartHomeRepository {
     required String entityId,
     required NasHaCommand command,
     required String requestId,
+    String? expectedEntityId,
     NasHaCommandParameters? parameters,
   }) => throw StateError('Rendering fixture does not execute commands');
 }

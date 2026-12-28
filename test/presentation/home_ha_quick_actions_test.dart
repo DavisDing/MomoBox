@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +28,96 @@ const _entityId = 'light.living_room';
 const _deviceId = 'ha::$_entityId';
 
 void main() {
+  test('家庭样本的 29 个实体按归属显示 8 张日常卡，复位专用设备无空卡', () async {
+    final groups = (jsonDecode(await File('tests/homekit_fusion/household.json')
+        .readAsString()) as List).cast<Map<String, dynamic>>();
+    final repository = _FakeHaRepository()
+      ..entities = [
+        for (final group in groups)
+          for (final address in (group['entities'] as List).cast<String>())
+            NasHaEntity.fromJson({
+              'id': 'row-$address', 'integration_id': 'ha', 'entity_id': address,
+              'name': address, 'device_id': group['name'], 'device_name': group['name'],
+              'domain': address.split('.').first, 'is_visible': true, 'is_controllable': false,
+              'management_only': address == 'button.factory_reset',
+            }),
+      ];
+    repository.permissions = [
+      for (final item in repository.entities)
+        _permission(entityId: item.entityId, canControl: false, commands: []),
+    ];
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    expect(repository.entities, hasLength(29));
+    expect(controller.state.devices, hasLength(8));
+    expect(controller.state.devices.singleWhere((d) => d.name == '路由器').features, hasLength(3));
+    expect(controller.state.devices.singleWhere((d) => d.name == '摄像头').features, hasLength(7));
+    expect(controller.state.devices.any((d) => d.name == '充电器'), isFalse);
+  });
+
+  test('设备归属仅使用实例内设备或显式组合，隐藏和未授权功能不进入摘要', () async {
+    NasHaEntity channel(String name, {String? device, String? group, bool hidden = false,
+        bool maintenance = false}) => NasHaEntity(
+      id: 'row-$name', integrationId: 'ha', entityId: 'switch.$name', domain: 'switch',
+      deviceId: device, deviceName: device == null ? null : '面板',
+      groupId: group, groupName: group == null ? null : '手动组合',
+      hidden: hidden, managementOnly: maintenance, name: name, isVisible: true,
+      isControllable: true, capabilities: const ['turn_on', 'turn_off'],
+    );
+    final repository = _FakeHaRepository()
+      ..entities = [
+        channel('east', device: 'panel'), channel('west', device: 'panel'),
+        channel('private', device: 'panel'), channel('hidden', device: 'panel', hidden: true),
+        channel('reset', device: 'panel', maintenance: true),
+        channel('detached', device: 'panel', group: 'override'),
+        channel('standalone'), channel('unbound'),
+      ];
+    repository.permissions = [
+      for (final entity in repository.entities)
+        if (entity.name != 'private') _permission(entityId: entity.entityId),
+    ];
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    final cards = controller.state.devices;
+    expect(cards, hasLength(4));
+    final panel = cards.singleWhere((item) => item.name == '面板');
+    expect(panel.hasPower, isFalse);
+    expect(panel.functions.map((e) => e.name), ['east', 'west']);
+    expect(cards.singleWhere((item) => item.name == '手动组合').hasPower, isTrue);
+    await controller.setDevicePower(panel.features.last.id, true);
+    expect(repository.commandTargets, ['ha::switch.west']);
+    expect(controller.state.devices.first.features.first.isOn, isFalse);
+    expect(controller.state.devices.first.features.last.isOn, isTrue);
+    final assistant = await controller.assistantContext();
+    for (final excluded in ['private', 'hidden', 'reset']) {
+      expect(assistant, isNot(contains('switch.$excluded')));
+    }
+  });
+
+  test('温湿度同卡只读，单项不可用时保留另一项和单位', () async {
+    final repository = _FakeHaRepository()
+      ..entities = [
+        for (final name in ['temperature', 'humidity'])
+          NasHaEntity(id: name, integrationId: 'ha', entityId: 'sensor.$name',
+            deviceId: 'env', deviceName: '温湿度计', name: name, domain: 'sensor',
+            unit: name == 'temperature' ? '°C' : '%', isVisible: true, isControllable: false),
+      ]
+      ..readings = {
+        'sensor.temperature': _state(entityId: 'sensor.temperature', value: '23.5'),
+        'sensor.humidity': _state(entityId: 'sensor.humidity', value: 'unavailable'),
+      };
+    repository.permissions = [
+      for (final entity in repository.entities) _permission(entityId: entity.entityId, canControl: false),
+    ];
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    final card = controller.state.devices.single;
+    expect(card.hasPower, isFalse);
+    expect(card.statusText, contains('23.5 °C'));
+    expect(card.statusText, contains('部分功能不可用'));
+    expect(card.features.last.isReachable, isFalse);
+  });
+
   test('风速保留 HA 档位原文，未授权或未发现的档位不发送', () async {
     const entityId = 'climate.room';
     const deviceId = 'ha::$entityId';
@@ -133,8 +225,18 @@ void main() {
       _FakeHaRepository repository() => _FakeHaRepository()
         ..entities = [_entity(entityId: entityId, domain: domain, name: '晚安')]
         ..permissions = [_permission(entityId: entityId, commands: [commandValue])]
-        ..remoteState = _state(entityId: entityId, value: 'unknown')
+        ..remoteState = _state(entityId: entityId, value: domain == 'scene' ? 'unknown' : 'off')
         ..result = _result(entityId: entityId, command: commandValue, withState: false);
+
+      if (domain == 'script') {
+        test('脚本状态未知时禁止执行', () async {
+          final remote = repository()..remoteState = _state(entityId: entityId, value: 'unknown');
+          final controller = await _controller(remote);
+          addTearDown(controller.dispose);
+          expect(controller.commandUnavailableReason('ha::$entityId', command: command), isNotNull);
+          expect(remote.commands, isEmpty);
+        });
+      }
 
       testWidgets('$label 先确认，再显示 HA 接受回执', (tester) async {
         final remote = repository();
@@ -646,6 +748,8 @@ void main() {
         ..entities = [_entity(capabilities: ['brightness'])],
       '状态过期': () => _FakeHaRepository()
         ..remoteState = _state(fetchedAt: DateTime.now().toUtc().subtract(const Duration(minutes: 6))),
+      '设备处于恢复状态': () => _FakeHaRepository()
+        ..remoteState = _state(attributes: {'restored': true}),
       '设备 unavailable': () => _FakeHaRepository()..remoteState = _state(value: 'unavailable'),
       '设备 unknown': () => _FakeHaRepository()..remoteState = _state(value: 'unknown'),
       '初次读取错配实体': () => _FakeHaRepository()..remoteState = _state(entityId: 'light.other'),
@@ -779,6 +883,36 @@ void main() {
       expect(tester.takeException(), isNull);
       await _unmountHome(tester);
     });
+
+    for (final allowed in [true, false]) {
+      testWidgets('关灯且亮度未上报时按能力保留滑杆，授权=$allowed', (tester) async {
+        await tester.binding.setSurfaceSize(const Size(420, 1000));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final repository = _FakeHaRepository()
+          ..entities = [_entity(capabilities: ['on_off', 'brightness'])]
+          ..permissions = [_permission(commands: ['turn_on', if (allowed) 'set_brightness'])]
+          ..remoteState = _state(attributes: {if (allowed) 'brightness': null})
+          ..result = _result(command: 'set_brightness', attributes: {'brightness_pct': 1});
+        final controller = await _controller(repository);
+        await _pumpHome(tester, controller, screen: const SmartHomeScreen());
+        await _openControlSheet(tester, _deviceId);
+        expect(find.text('亮度未上报'), findsOneWidget);
+        expect(find.text('当前亮度: 0%'), findsNothing);
+        final slider = tester.widget<Slider>(find.byType(Slider));
+        expect(slider.onChanged != null, allowed);
+        if (allowed) {
+          slider.onChanged!(1);
+          expect(repository.commands, isEmpty);
+          slider.onChangeEnd!(1);
+          await tester.pumpAndSettle();
+          expect(repository.commands, [NasHaCommand.setBrightness]);
+          expect(find.text('当前亮度: 1%'), findsOneWidget);
+        } else {
+          expect(repository.commands, isEmpty);
+        }
+        await _unmountHome(tester);
+      });
+    }
 
     for (final attribute in ['brightness', 'brightness_pct']) {
       testWidgets('关闭灯的 $attribute 为零时弹窗安全显示真实零亮度', (tester) async {
@@ -1288,6 +1422,7 @@ class _FakeHaRepository extends NasSmartHomeRepository {
   List<NasHaEntity> entities = [_entity()];
   List<NasHaEntityPermission> permissions = [_permission()];
   NasHaEntityState? remoteState;
+  Map<String, NasHaEntityState> readings = {};
   NasHaCommandResult? result;
   NasApiError? commandFailure;
   NasApiError? fetchFailure;
@@ -1364,7 +1499,7 @@ class _FakeHaRepository extends NasSmartHomeRepository {
       throw NasApiError(kind: NasApiErrorKind.server,
         message: 'Home Assistant state could not be read');
     }
-    return remoteState ?? _state(entityId: entityId);
+    return readings[entityId] ?? remoteState ?? _state(entityId: entityId);
   }
   @override
   Future<NasHaCommandResult> sendCommand({
@@ -1372,8 +1507,10 @@ class _FakeHaRepository extends NasSmartHomeRepository {
     required String entityId,
     required NasHaCommand command,
     required String requestId,
+    String? expectedEntityId,
     NasHaCommandParameters? parameters,
   }) async {
+    expect(expectedEntityId, entities.firstWhere((item) => item.entityId == entityId).id);
     commands.add(command);
     commandParameters.add(parameters?.toJson());
     commandTargets.add('$integrationId::$entityId');

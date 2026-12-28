@@ -3,11 +3,16 @@ package homeassistant_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/momobox/backend/internal/auth"
 	ha "github.com/momobox/backend/internal/homeassistant"
+	"github.com/momobox/backend/internal/httpapi"
 )
 
 type fakeIntegrations struct {
@@ -60,6 +65,12 @@ type fakeEntities struct {
 	replaced []ha.HAEntity
 }
 
+func (f *fakeEntities) ReplaceDiscovery(ctx context.Context, integration ha.Integration, _ []ha.HADevice, items []ha.HAEntity, revision string) error {
+	if revision == "" {
+		return errors.New("missing discovery revision")
+	}
+	return f.ReplaceForIntegration(ctx, integration.FamilyID, integration.ID, items)
+}
 func (f *fakeEntities) ReplaceForIntegration(_ context.Context, familyID, integrationID string, items []ha.HAEntity) error {
 	f.replaced = items
 	return nil
@@ -127,6 +138,7 @@ func (f *fakeCipher) Decrypt(_ context.Context, ciphertext []byte, keyVersion st
 }
 
 type fakeClient struct {
+	live         *ha.HAState
 	executeCalls int
 	invocation   ha.CommandInvocation
 	stateCalls   int
@@ -145,6 +157,12 @@ func (f *fakeClient) GetState(_ context.Context, _ string, _ string, entity ha.H
 	f.stateEntity = entity
 	return ha.HAState{EntityID: entity.EntityID, State: entity.CurrentState}, nil
 }
+func (f *fakeClient) VerifySource(_ context.Context, _, _ string, entity ha.HAEntity) (ha.HAState, error) {
+	if f.live != nil {
+		return *f.live, nil
+	}
+	return ha.HAState{EntityID: entity.EntityID, State: "off", FetchedAt: time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)}, nil
+}
 func (f *fakeClient) Execute(_ context.Context, _ string, _ string, invocation ha.CommandInvocation) (ha.CommandResult, error) {
 	f.executeCalls++
 	f.invocation = invocation
@@ -160,7 +178,7 @@ func (f *fakeAudit) Append(_ context.Context, log ha.CommandAuditLog) error {
 
 func testService(rolePermissions map[ha.Role]ha.EntityPermission) (*ha.Service, *fakeClient, *fakeAudit) {
 	integrations := &fakeIntegrations{item: ha.Integration{ID: "integration-1", FamilyID: "family-a", Name: "Home", BaseURL: "http://ha.local:8123", AccessTokenCiphertext: []byte("ciphertext"), KeyVersion: "v1", Enabled: true}}
-	entities := &fakeEntities{item: ha.HAEntity{ID: "row-1", FamilyID: "family-a", IntegrationID: "integration-1", EntityID: "light.kitchen", Domain: "light", Name: "Kitchen", Capabilities: []string{"on_off", "brightness"}, IsVisible: true, IsControllable: true}}
+	entities := &fakeEntities{item: ha.HAEntity{Source: ha.SourceMetadata{RegistryID: "reg-1"}, ID: "row-1", FamilyID: "family-a", IntegrationID: "integration-1", EntityID: "light.kitchen", Domain: "light", Name: "Kitchen", Capabilities: []string{"on_off", "brightness"}, IsVisible: true, IsControllable: true}}
 	permissions := &fakePermissions{byRole: rolePermissions}
 	cipher := &fakeCipher{encrypted: "long-lived-secret-token"}
 	client := &fakeClient{}
@@ -219,10 +237,11 @@ func TestDiscoveryKeepsDeviceLessScenesAndScripts(t *testing.T) {
 	client := &fakeClient{discovery: ha.Discovery{
 		Devices: []ha.DiscoveredDevice{{HADeviceID: "device-1", Name: "Lamp"}},
 		Entities: []ha.DiscoveredEntity{
-			{EntityID: "scene.movie", Domain: "scene"},
-			{EntityID: "script.goodnight", Domain: "script"},
-			{EntityID: "light.lamp", HADeviceID: "device-1", Domain: "light", Capabilities: []string{"on_off"}},
-			{EntityID: "light.orphan", HADeviceID: "unknown-device", Domain: "light", Capabilities: []string{"on_off"}},
+			{EntityID: "light.unregistered", Domain: "light", Capabilities: []string{"on_off"}},
+			{Source: ha.SourceMetadata{RegistryID: "reg-scene.movie"}, EntityID: "scene.movie", Domain: "scene"},
+			{Source: ha.SourceMetadata{RegistryID: "reg-script.goodnight"}, EntityID: "script.goodnight", Domain: "script"},
+			{Source: ha.SourceMetadata{RegistryID: "reg-light.lamp"}, EntityID: "light.lamp", HADeviceID: "device-1", Domain: "light", Capabilities: []string{"on_off"}},
+			{Source: ha.SourceMetadata{RegistryID: "reg-light.orphan"}, EntityID: "light.orphan", HADeviceID: "unknown-device", Domain: "light", Capabilities: []string{"on_off"}},
 		},
 	}}
 	service := &ha.Service{
@@ -245,6 +264,43 @@ func TestDiscoveryKeepsDeviceLessScenesAndScripts(t *testing.T) {
 				t.Fatalf("device-less scene/script was not preserved as controllable entity: %#v", entity)
 			}
 		}
+	}
+}
+
+func TestExistingCatalogRequiresPreviewAndMatchingDeviceSnapshot(t *testing.T) {
+	service, client, _ := testService(nil)
+	ctx, owner := context.Background(), actor(ha.RoleOwner)
+	client.discovery = ha.Discovery{
+		Devices: []ha.DiscoveredDevice{{HADeviceID: "desk", Name: "Desk"}},
+		Entities: []ha.DiscoveredEntity{{
+			Source: ha.SourceMetadata{RegistryID: "reg-1", DeviceRegistryID: "desk"},
+			HADeviceID: "desk", EntityID: "light.kitchen", Domain: "light",
+			Capabilities: []string{"turn_on"},
+		}},
+	}
+	if _, err := service.Discover(ctx, owner, "integration-1"); err == nil {
+		t.Fatal("direct rediscovery replaced existing catalog")
+	}
+	for _, empty := range []string{"", "  "} {
+		if _, err := service.ReviewDiscovery(ctx, owner, "integration-1", &empty); err == nil {
+			t.Fatal("empty confirmation returned a preview")
+		}
+	}
+	plan, err := service.ReviewDiscovery(ctx, owner, "integration-1", nil)
+	if err != nil || plan.Revision == "" {
+		t.Fatalf("preview failed: %v", err)
+	}
+	client.discovery.Devices[0].AreaName = "New area"
+	if _, err := service.ReviewDiscovery(ctx, owner, "integration-1", &plan.Revision); err == nil {
+		t.Fatal("device-only change bypassed preview")
+	}
+	if service.Entities.(*fakeEntities).replaced != nil {
+		t.Fatal("invalid confirmation wrote the catalog")
+	}
+	client.discovery.Devices[0].AreaName = ""
+	applied, err := service.ReviewDiscovery(ctx, owner, "integration-1", &plan.Revision)
+	if err != nil || applied.Entities != 1 || applied.Revision != "" {
+		t.Fatalf("unchanged confirmation failed: %+v %v", applied, err)
 	}
 }
 
@@ -364,7 +420,7 @@ func TestPermissionUpdateSelectsEntityByIntegrationAndReturnsIntegrationID(t *te
 	entities := service.Entities.(*fakeEntities)
 	entities.items = []ha.HAEntity{
 		entities.item,
-		{ID: "row-2", FamilyID: "family-a", IntegrationID: "integration-2", EntityID: "light.kitchen", Domain: "light", IsVisible: true, IsControllable: true},
+		{Source: ha.SourceMetadata{RegistryID: "reg-2"}, ID: "row-2", FamilyID: "family-a", IntegrationID: "integration-2", EntityID: "light.kitchen", Domain: "light", IsVisible: true, IsControllable: true},
 	}
 	permissions := service.Permissions.(*fakePermissions)
 
@@ -390,3 +446,44 @@ func TestMemberCannotChangeHAPermissions(t *testing.T) {
 
 func intPtr(value int) *int           { return &value }
 func floatPtr(value float64) *float64 { return &value }
+type memberVerifier struct{}
+
+func (memberVerifier) Verify(string, time.Time) (auth.AccessTokenClaims, error) {
+	return auth.AccessTokenClaims{
+		UserID: "user-1", FamilyID: "family-a", Role: string(ha.RoleMember), ExpiresAt: time.Now().Add(time.Hour),
+	}, nil
+}
+
+func TestDirectHTTPCommandChecksCurrentStateWithoutApp(t *testing.T) {
+	service, client, audit := testService(map[ha.Role]ha.EntityPermission{
+		ha.RoleMember: permission(ha.RoleMember, true, ha.CommandTurnOn),
+	})
+	router := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: memberVerifier{}})
+	for _, scenario := range []string{"unavailable", "unknown", "restored", "stale", "off"} {
+		client.live = &ha.HAState{EntityID: "light.kitchen", State: scenario, FetchedAt: service.Now()}
+		want := http.StatusServiceUnavailable
+		switch scenario {
+		case "restored":
+			client.live.State = "off"
+			client.live.Attributes = map[string]any{"restored": true}
+		case "stale":
+			client.live.State = "off"
+			client.live.FetchedAt = service.Now().Add(-6 * time.Minute)
+		case "off":
+			want = http.StatusOK
+		}
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/home-assistant/entities/light.kitchen/commands?integration_id=integration-1",
+			strings.NewReader(`{"command":"turn_on","request_id":"123e4567-e89b-12d3-a456-426614174002"}`))
+		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != want || (want != http.StatusOK && client.executeCalls != 0) {
+			t.Fatalf("%s: status %d calls %d, body %s", scenario, resp.Code, client.executeCalls, resp.Body)
+		}
+	}
+	if client.executeCalls != 1 || len(audit.logs) != 5 {
+		t.Fatalf("calls %d, audits %d", client.executeCalls, len(audit.logs))
+	}
+}

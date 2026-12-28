@@ -77,7 +77,9 @@ type HomeAssistantService interface {
 	DeleteIntegration(context.Context, homeassistant.Actor, string) error
 	TestIntegration(context.Context, homeassistant.Actor, string) (homeassistant.ConnectionTestDTO, error)
 	Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error)
+	ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error)
 	ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error)
+	ChangeLayout(context.Context, homeassistant.Actor, string, homeassistant.LayoutRequest) error
 	ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error)
 	GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error)
 	ExecuteCommand(context.Context, homeassistant.Actor, string, string, homeassistant.CommandRequest) (homeassistant.CommandDTO, error)

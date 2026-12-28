@@ -75,7 +75,7 @@ class _EnvironmentSettingsScreenState extends ConsumerState<EnvironmentSettingsS
     if (_draft == null && stored.hasValue) _draft = stored.value!;
     final config = _draft ?? const HomeEnvironmentConfig();
     final home = ref.watch(smartHomeControllerProvider);
-    final entities = home.entities.where((e)=> e.isVisible && (e.domain=='sensor'||e.domain=='weather')).toList();
+    final entities = home.entities.where((e)=> e.isDailyVisible && (e.domain=='sensor'||e.domain=='weather')).toList();
     Widget selector(String title,String? value,Iterable<NasHaEntity> choices,ValueChanged<String> changed) {
       final rows=choices.toList();
       final exists=rows.any((e)=>'${e.integrationId}::${e.entityId}'==value);

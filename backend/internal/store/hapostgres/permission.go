@@ -96,6 +96,7 @@ WHERE e.family_id = $1
   AND e.integration_id = $2
   AND e.entity_id = $3
   AND e.deleted_at IS NULL
+  AND ($8 = '' OR e.id::text = $8)
 ON CONFLICT (entity_id, role)
 DO UPDATE SET
     family_id = EXCLUDED.family_id,
@@ -111,6 +112,7 @@ DO UPDATE SET
 		permission.CanView,
 		permission.CanControl,
 		commandsJSON,
+		permission.EntityRowID,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert Home Assistant entity permission: %w", err)
@@ -119,7 +121,7 @@ DO UPDATE SET
 }
 
 const permissionSelect = `
-SELECT p.family_id::text, e.integration_id::text, e.entity_id, p.role,
+SELECT e.id::text, p.family_id::text, e.integration_id::text, e.entity_id, p.role,
        p.can_view, p.can_control, to_json(p.allowed_commands)
 FROM ha_entity_permissions AS p
 JOIN ha_entities AS e
@@ -131,6 +133,7 @@ func scanPermission(row scanner) (homeassistant.EntityPermission, error) {
 	var role string
 	var commandsJSON []byte
 	err := row.Scan(
+		&permission.EntityRowID,
 		&permission.FamilyID,
 		&permission.IntegrationID,
 		&permission.EntityID,
