@@ -11,7 +11,7 @@ BASE = Path("custom_components/homekit_fusion")
 FILES = {
     "__init__.py", "accessories.py", "bridge.py", "config_flow.py", "const.py",
     "coordinator.py", "identity.py", "manifest.json", "mapping.py", "pairing.py",
-    "panel.js", "translations/en.json", "translations/zh-Hans.json",
+    "floorplan.py", "shared.py", "cards.js", "panel.js", "translations/en.json", "translations/zh-Hans.json",
 }
 
 

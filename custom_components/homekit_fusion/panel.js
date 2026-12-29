@@ -1,3 +1,5 @@
+import "./cards.js";
+
 class FusionPairing extends HTMLElement {
   constructor() {
     super();
@@ -11,6 +13,8 @@ class FusionPairing extends HTMLElement {
   set hass(value) {
     const changed = this.ha?.user?.id !== value.user?.id;
     this.ha = value;
+    const cards = this.shadowRoot.querySelector("fusion-devices");
+    if (cards) cards.hass = value;
     if (changed || !value.user?.is_admin) this.hide();
   }
 
@@ -54,6 +58,9 @@ class FusionPairing extends HTMLElement {
     section.style.cssText = "max-width:640px;margin:auto;text-align:left;overflow-wrap:anywhere";
     box.append(section);
     this.status(this.generation, section, button);
+    const cards = document.createElement("fusion-devices");
+    cards.hass = this.ha;
+    box.append(cards);
   }
 
   async status(token, section, revealButton) {

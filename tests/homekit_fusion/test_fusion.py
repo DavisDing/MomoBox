@@ -18,6 +18,10 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components import homekit_fusion as integration
 from custom_components.homekit_fusion.bridge import Runtime
+from custom_components.homekit_fusion.floorplan import read_plan
+from custom_components.homekit_fusion.shared import CardsView, catalog, selected_rows, update
+from homeassistant.components.lovelace.const import LOVELACE_DATA
+from homeassistant.helpers import area_registry as ar
 from custom_components.homekit_fusion.config_flow import (
     FusionFlow, backup, binding_proof, form_schema, form_values, preview, propose, restore, retain_anchor,
 )
@@ -44,6 +48,83 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.hass.async_stop, force=True)
         self.config = compile_config(self.hass, form_schema()(dict(FORM)))
         self.calls = []
+
+    async def test_shared_layout_and_publication(self):
+        await ar.async_load(self.hass, load_empty=True)
+        entry = SimpleNamespace(entry_id="shared", options=self.config, data={})
+        rows, revision = catalog(self.hass, entry)
+        keys = ["sensor.indoor", "sensor.relative"]
+        self.assertEqual(rows[keys[0]]["group"], rows[keys[1]]["group"])
+        payload = {"revision": revision, "entities": {k: rows[k]["proof"] for k in keys}}
+        with self.assertRaises(Invalid):
+            selected_rows(rows, revision, {**payload, "revision": "stale"})
+        with self.assertRaises(Invalid):
+            selected_rows(rows, revision, {**payload, "entities": {keys[0]: "reused"}})
+        selected = selected_rows(rows, revision, payload)
+        with self.assertRaises(Invalid):
+            update(self.hass, entry, rows, selected, {"action": "unpublish"})
+        with self.assertRaises(Invalid):
+            update(self.hass, entry, rows, selected, {"action": "split"})
+        approval = {"approved": True, "exclusive": True}
+        entry.data, entry.options = update(self.hass, entry, rows, selected,
+                                           {"action": "unpublish", **approval})
+        rows, changed = catalog(self.hass, entry)
+        self.assertNotEqual(revision, changed)
+        self.assertFalse(rows[keys[0]]["published"])
+        self.assertEqual(rows[keys[0]]["group"], rows[keys[1]]["group"])
+        selected = {k: rows[k] for k in keys}
+        entry.data, entry.options = update(self.hass, entry, rows, selected,
+                                           {"action": "publish", "name": "Climate", **approval})
+        rows, _ = catalog(self.hass, entry)
+        self.assertTrue(all(rows[k]["published"] and rows[k]["name"] == "Climate" for k in keys))
+
+    async def test_floor_reads_current_lovelace_and_ignores_ambiguous_targets(self):
+        await ar.async_load(self.hass, load_empty=True)
+        entry = SimpleNamespace(entry_id="layout", options=self.config, data={})
+        rows, _ = catalog(self.hass, entry)
+        card = {"type": "custom:home-orbit-3d",
+                "plan": {"outline": [[0, 0], [20, 0], [20, 30]],
+                         "slabs": [[0, 0, 20, 30, 0]],
+                         "devices": [["one", 1, 2], ["two", 4, 5], ["bad", "x", 1]],
+                         "script": "untrusted"},
+                "targets": {"one": "/demo/room", "two": "/demo/mixed", "bad": "sensor.indoor"}}
+        views = [{"sections": [{"cards": [card]}]},
+                 {"path": "room", "cards": [{"entities": ["sensor.indoor", "sensor.relative"]}]},
+                 {"path": "mixed", "cards": [{"entities": ["sensor.indoor", "switch.east"]}]}]
+        dashboard = SimpleNamespace(async_load=AsyncMock(return_value={"views": views}))
+        self.hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"demo": dashboard})
+        plan = await read_plan(self.hass, rows)
+        self.assertEqual(len(plan["pins"]), 1)
+        self.assertEqual(plan["pins"][0]["point"], [1, 2])
+        self.assertNotIn("untrusted", json.dumps(plan))
+        self.assertNotIn("/demo/", json.dumps(plan))
+        card["plan"]["devices"][0][1] = 9
+        self.assertNotEqual(plan["revision"], (await read_plan(self.hass, rows))["revision"])
+        views.append({"cards": [dict(card)]})
+        self.assertIsNone(await read_plan(self.hass, rows))
+        card["fusion_source"] = True
+        card["fusion_targets"] = {"two": "switch.east"}
+        self.assertEqual(len((await read_plan(self.hass, rows))["pins"]), 2)
+        dashboard.async_load.assert_called_with(False)
+
+    async def test_read_only_card_limits_entity_metadata(self):
+        await ar.async_load(self.hass, load_empty=True)
+        entry = SimpleNamespace(entry_id="cards", options=self.config, data={})
+        permissions = SimpleNamespace(check_entity=lambda key, action:
+                                      key == "sensor.indoor" and action == "read")
+        user = SimpleNamespace(is_active=True, is_admin=False, permissions=permissions)
+        runtime = SimpleNamespace(started=True, identity=SimpleNamespace(entry_id=entry.entry_id),
+                                  coordinator=SimpleNamespace(config=self.config))
+        self.hass.data[DOMAIN] = runtime
+        class Request(dict):
+            app = {KEY_HASS: self.hass}
+
+        with patch.object(type(self.hass.config_entries), "async_get_entry", return_value=entry):
+            response = await CardsView().get(Request({KEY_HASS_USER: user}))
+        payload = json.loads(response.text)
+        self.assertEqual(set(payload["entities"]), {"sensor.indoor"})
+        self.assertEqual(set(payload["entities"]["sensor.indoor"]), {"name", "area", "group"})
+        self.assertIn("no-store", response.headers["Cache-Control"])
 
     async def prepare(self, initialized=False):
         # Only the fixture overrides the LAN address after successful validation.

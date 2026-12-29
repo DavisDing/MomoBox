@@ -10,15 +10,15 @@ import (
 // SourceMetadata is an allowlist. Raw HA registry options and credentials are never stored.
 type SourceMetadata struct {
 	DeviceRegistryID string `json:"device_registry_id,omitempty"`
-	RegistryID     string `json:"registry_id,omitempty"`
-	Platform       string `json:"platform,omitempty"`
-	ConfigEntry    string `json:"config_entry,omitempty"`
-	DeviceName     string `json:"device_name,omitempty"`
-	Manufacturer   string `json:"manufacturer,omitempty"`
-	Model          string `json:"model,omitempty"`
-	DeviceClass    string `json:"device_class,omitempty"`
-	Unit           string `json:"unit,omitempty"`
-	ManagementOnly bool   `json:"management_only,omitempty"`
+	RegistryID       string `json:"registry_id,omitempty"`
+	Platform         string `json:"platform,omitempty"`
+	ConfigEntry      string `json:"config_entry,omitempty"`
+	DeviceName       string `json:"device_name,omitempty"`
+	Manufacturer     string `json:"manufacturer,omitempty"`
+	Model            string `json:"model,omitempty"`
+	DeviceClass      string `json:"device_class,omitempty"`
+	Unit             string `json:"unit,omitempty"`
+	ManagementOnly   bool   `json:"management_only,omitempty"`
 }
 
 type DeviceLayout struct {
@@ -34,9 +34,13 @@ type LayoutMember struct {
 }
 
 type LayoutRequest struct {
-	Action  string         `json:"action"`
-	Name    string         `json:"name"`
-	Members []LayoutMember `json:"members"`
+	Approved  bool           `json:"approved,omitempty"`
+	Exclusive bool           `json:"exclusive,omitempty"`
+	Idle      *float64       `json:"idle_w,omitempty"`
+	Active    *float64       `json:"active_w,omitempty"`
+	Action    string         `json:"action"`
+	Name      string         `json:"name"`
+	Members   []LayoutMember `json:"members"`
 }
 
 type LayoutStore interface {
@@ -57,13 +61,9 @@ func (s *Service) ChangeLayout(ctx context.Context, actor Actor, integrationID s
 	if err := validateIntegrationID(integrationID); err != nil {
 		return err
 	}
-	store, ok := s.Entities.(LayoutStore)
-	if !ok {
-		return businessError(CodeNotConfigured, "device layout storage unavailable", nil)
-	}
 	name := strings.TrimSpace(request.Name)
 	if len(request.Members) == 0 || len(request.Members) > 150 || utf8.RuneCountInString(name) > 64 ||
-		strings.IndexFunc(name, unicode.IsControl) >= 0 || (request.Action == "group") != (name != "") {
+		strings.IndexFunc(name, unicode.IsControl) >= 0 || (request.Action == "group" || request.Action == "publish") != (name != "") {
 		return businessError(CodeInvalidArgument, "invalid device selection or name", nil)
 	}
 	entities, err := s.Entities.List(ctx, actor.FamilyID, integrationID)
@@ -75,6 +75,23 @@ func (s *Service) ChangeLayout(ctx context.Context, actor Actor, integrationID s
 		if entity.FamilyID == actor.FamilyID && entity.IntegrationID == integrationID {
 			byID[entity.ID] = entity
 		}
+	}
+	if strings.HasPrefix(request.Members[0].Revision, "fusion-") {
+		return s.editFusion(ctx, actor, integrationID, request, byID)
+	}
+	if adapter, ok := s.Client.(FusionClient); ok {
+		integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, integrationID)
+		if err != nil {
+			return err
+		}
+		snap, err := adapter.ReadFusion(ctx, integration.BaseURL, token, false)
+		if err != nil || snap != nil {
+			return businessError(CodeInvalidArgument, "refresh Fusion before editing", nil)
+		}
+	}
+	store, ok := s.Entities.(LayoutStore)
+	if !ok {
+		return businessError(CodeNotConfigured, "device layout storage unavailable", nil)
 	}
 	updates := make(map[string]DeviceLayout)
 	expected := make(map[string]string)

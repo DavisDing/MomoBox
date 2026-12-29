@@ -12,6 +12,8 @@ from homeassistant.components.http import (
 )
 
 from .const import DOMAIN
+from .shared import CardsView, PlanView, SharedView
+from homeassistant.components import frontend
 from .config_flow import backup
 from .mapping import Invalid, resolve
 
@@ -90,5 +92,13 @@ async def register(hass):
     await hass.http.async_register_static_paths([
         StaticPathConfig(MODULE, str(Path(__file__).with_name("panel.js")), False)
     ])
+    cards = "/api/homekit_fusion/cards.js"
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(cards, str(Path(__file__).with_name("cards.js")), False)
+    ])
+    frontend.add_extra_js_url(hass, cards)
+    hass.http.register_view(SharedView())
+    hass.http.register_view(PlanView())
+    hass.http.register_view(CardsView())
     hass.http.register_view(PairingView())
     hass.http.register_view(StatusView())

@@ -14,13 +14,13 @@ class PrivateBridge(Bridge):
 def build_tree(driver, identity, coordinator):
     bridge = PrivateBridge(driver, TITLE, iid_manager=identity.manager(1))
     bridge.set_info_service(manufacturer=TITLE, model="Fusion Bridge",
-                            serial_number=identity.entry_id, firmware_revision="0.1.0")
+                            serial_number=identity.entry_id, firmware_revision="0.2.0")
     for config in coordinator.config["devices"]:
         group, refs = config["template"], config["sources"]
         aid = identity.accessory(config)
         name = config["name"]
         acc = Accessory(driver, name, aid=aid, iid_manager=identity.manager(aid))
-        acc.set_info_service(manufacturer=TITLE, model=group, firmware_revision="0.1.0",
+        acc.set_info_service(manufacturer=TITLE, model=group, firmware_revision="0.2.0",
                              serial_number=f"{identity.entry_id}-{aid}")
         for ref in refs:
             slot = ref["slot"]

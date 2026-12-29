@@ -448,13 +448,7 @@ func (s *Service) ListEntityCatalog(ctx context.Context, actor Actor, integratio
 			continue
 		}
 		value := entityDTO(entity)
-		if src := entity.Source; src.RegistryID != "" {
-			// Only the management catalog carries this non-secret consistency check.
-			digest := sha256.Sum256([]byte(strings.Join([]string{
-				entity.EntityID, src.RegistryID, src.DeviceRegistryID, src.Platform, src.ConfigEntry,
-			}, "\x00")))
-			value.BindingProof = hex.EncodeToString(digest[:])
-		}
+		value.BindingProof = sourceProof(entity.EntityID, entity.Source)
 		value.CurrentState = nil
 		value.LastStateAt = nil
 		result = append(result, value)

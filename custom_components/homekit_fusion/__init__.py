@@ -46,7 +46,7 @@ async def async_setup_entry(hass, entry):
 
     try:
         if not entry.data.get("initialized"):
-            hass.config_entries.async_update_entry(entry, data={"initialized": True})
+            hass.config_entries.async_update_entry(entry, data={**entry.data, "initialized": True})
         await runtime.start()
         await panel_custom.async_register_panel(
             hass, PANEL, PANEL, sidebar_title=TITLE, sidebar_icon="mdi:home-automation",

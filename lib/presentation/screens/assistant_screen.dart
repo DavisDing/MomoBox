@@ -230,7 +230,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       HaGrantIntent intent, String id, void Function() check) async {
     const stopped = '当前会话或家庭已变化，请重新查询。';
     if (!mounted || !identical(store, _store) || !identical(session, store.current) ||
-        !(ModalRoute.of(context)?.isCurrent ?? true)) return stopped;
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return stopped;
+    }
     final account = ref.read(nasAccountProvider);
     final actor = account.family.current?.membership.role;
     if (actor != 'owner' && actor != 'admin') return '只有家庭创建者或管理员可以查询和分配设备权限。';
@@ -244,7 +246,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       workspace();
       if (!mounted || !identical(store, _store) || !identical(session, store.current) ||
           !identical(home, ref.read(smartHomeControllerProvider.notifier)) ||
-          !(ModalRoute.of(context)?.isCurrent ?? true)) throw StateError(stopped);
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        throw StateError(stopped);
+      }
     }
     var submitted = false;
     try {

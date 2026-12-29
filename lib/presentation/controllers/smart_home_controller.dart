@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../data/nas/nas_api_error.dart';
 import '../../data/repositories/nas_smart_home_repository.dart';
 import '../../domain/models/ha_grant_review.dart';
+import '../../domain/models/fusion_home.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import '../../domain/models/ai_action.dart';
 import '../../domain/models/smart_home_models.dart';
@@ -35,6 +36,7 @@ class SmartHomeState {
     this.integrations = const <NasHaIntegration>[],
     this.entities = const <NasHaEntity>[],
     this.entityCatalog = const <NasHaEntity>[],
+    this.fusion,
     this.catalogError,
     this.permissions = const <NasHaEntityPermission>[],
     this.consumableGroups = const <NasHaConsumableGroup>[],
@@ -64,6 +66,7 @@ class SmartHomeState {
   final List<NasHaIntegration> integrations;
   final List<NasHaEntity> entities;
   final List<NasHaEntity> entityCatalog;
+  final FusionHome? fusion;
   final String? catalogError;
   final List<NasHaEntityPermission> permissions;
   final List<NasHaConsumableGroup> consumableGroups;
@@ -97,6 +100,7 @@ class SmartHomeState {
     List<NasHaIntegration>? integrations,
     List<NasHaEntity>? entities,
     List<NasHaEntity>? entityCatalog,
+    Object? fusion = _unset,
     Object? catalogError = _unset,
     List<NasHaEntityPermission>? permissions,
     List<NasHaConsumableGroup>? consumableGroups,
@@ -124,6 +128,7 @@ class SmartHomeState {
       integrations: integrations ?? this.integrations,
       entities: entities ?? this.entities,
       entityCatalog: entityCatalog ?? this.entityCatalog,
+      fusion: identical(fusion, _unset) ? this.fusion : fusion as FusionHome?,
       catalogError: identical(catalogError, _unset) ? this.catalogError : catalogError as String?,
       permissions: permissions ?? this.permissions,
       consumableGroups: consumableGroups ?? this.consumableGroups,
@@ -265,6 +270,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
           integrations: const <NasHaIntegration>[],
           entities: const <NasHaEntity>[],
           entityCatalog: const <NasHaEntity>[],
+          fusion: null,
           catalogError: null,
           permissions: const <NasHaEntityPermission>[],
           entityStates: const <String, NasHaEntityState>{},
@@ -309,7 +315,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         _repository.listPermissions(),
       ]);
       if (!mounted) return false;
-      final entities = (results[0] as List<NasHaEntity>)
+      var entities = (results[0] as List<NasHaEntity>)
           .where((entity) => entity.isVisible)
           .toList(growable: false);
       final permissions = results[1] as List<NasHaEntityPermission>;
@@ -325,6 +331,44 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         }
       }
       if (!mounted) return false;
+
+      FusionHome? fusion;
+      try {
+        final shared = await _repository.fusion(integration.id);
+        if (!mounted) return false;
+        final arranged = shared.apply(entities);
+        catalog = shared.apply(catalog);
+        entities = arranged;
+        fusion = shared;
+      } catch (error) {
+        if (!mounted) return false;
+        if (error is NasApiError && (error.isUnauthorized || error.kind == NasApiErrorKind.forbidden)) {
+          rethrow;
+        }
+        // Missing integration is normal. A failed shared read must not restore
+        // hidden entities or allow editing an unrelated local layout.
+        if (error is! NasApiError || error.kind != NasApiErrorKind.notFound) {
+          catalogError ??= '暂时无法读取 Fusion 设备组合，请刷新后再编辑。';
+          if (state.haAddress == integration.baseUrl.toString()) {
+            final previous = {
+              for (final row in state.entities)
+                if (row.integrationId == integration.id && row.revision.startsWith('fusion-'))
+                  row.id: row,
+            };
+            entities = entities.map((row) {
+              final old = previous[row.id];
+              if (old == null || old.entityId != row.entityId) return row;
+              return row.withFusion({
+                'group': old.groupId,
+                'name': old.groupName,
+                'area': old.areaName,
+                'hidden': old.hidden,
+                'published': old.published,
+              }, old.revision);
+            }).toList(growable: false);
+          }
+        }
+      }
 
       _entitiesByKey
         ..clear()
@@ -371,6 +415,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         entityStates: nextStates,
         staleEntityIds: Set<String>.unmodifiable(staleEntityIds),
         accessDeniedEntityIds: Set<String>.unmodifiable(accessDenied),
+        fusion: fusion,
         devices: _mapDevices(entities, staleEntityIds),
         message: entities.isEmpty && !_canManageIntegration
             ? '当前账号没有可查看的设备，无法确认 Home Assistant 实时状态。'
@@ -1295,6 +1340,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       isLoading: false,
       isCommandLoading: false,
       commandDeviceId: null,
+      fusion: null,
       haStatus: HaConnectionStatus.unconfigured,
       haAddress: '',
       nasAddress: _nasAddress,
@@ -1324,6 +1370,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     if (!mounted) return;
     state = state.copyWith(
       isLoading: false,
+      fusion: null,
       haStatus: HaConnectionStatus.offline,
       haAddress: integration.baseUrl.toString(),
       nasOnline: true,
@@ -1349,6 +1396,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
     state = state.copyWith(
       isLoading: false,
+      fusion: null,
       haStatus: HaConnectionStatus.offline,
       nasOnline: false,
       message: error is NasApiError ? error.message : '读取 Home Assistant 状态失败。',
@@ -1414,8 +1462,27 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
   }
 
-  Future<void> changeLayout(String action, List<NasHaEntity> members, String name) async {
-    if (!_canManageIntegration || state.isLoading || state.isCommandLoading || members.isEmpty) {
+  Future<void> setFloorAccess(String userId, bool view) async {
+    final id = state.activeIntegration?.id;
+    if (!_canManageIntegration || id == null || state.isLoading || state.isCommandLoading) {
+      throw StateError('无法修改户型权限');
+    }
+    assertWritable?.call();
+    state = state.copyWith(isLoading: true);
+    try {
+      await _repository.setFloorAccess(id, userId, view);
+      if (mounted) await refresh();
+      if (mounted && (state.fusion == null || state.fusion!.readers.contains(userId) != view)) {
+        throw StateError('请刷新后核对户型权限。');
+      }
+    } finally {
+      if (mounted) state = state.copyWith(isLoading: false);
+    }
+  }
+
+  Future<void> changeLayout(String action, List<NasHaEntity> members, String name,
+      {double? idle, double? active, bool approved = false, bool exclusive = false}) async {
+    if (!_canManageIntegration || state.catalogError != null || state.isLoading || state.isCommandLoading || members.isEmpty) {
       throw StateError('请刷新设备目录后重试。');
     }
     assertWritable?.call();
@@ -1425,8 +1492,14 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
     state = state.copyWith(isLoading: true, commandError: null);
     try {
-      await _repository.changeLayout(integrationId, action, members, name.trim());
+      await _repository.changeLayout(integrationId, action, members, name.trim(), idle: idle, active: active,
+          approved: approved, exclusive: exclusive);
       if (mounted) await refresh();
+      if (mounted && (state.activeIntegration?.id != integrationId || state.catalogError != null ||
+          (members.first.revision.startsWith('fusion-') &&
+            (state.fusion == null || state.fusion!.revision == members.first.revision)))) {
+        throw StateError('请刷新后核对设备组合。');
+      }
     } finally {
       if (mounted) state = state.copyWith(isLoading: false);
     }

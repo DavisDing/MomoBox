@@ -519,6 +519,8 @@ final smartHomeControllerProvider =
       final serverUrl = ref.watch(
         nasConnectionProvider.select((connection) => connection.serverUrl),
       );
+      // Same user and role can move between families. Drop the previous plan.
+      ref.watch(nasAccountProvider.select((a) => a.family.current?.membership.familyId));
       return SmartHomeController(
         ref.watch(nasSmartHomeRepositoryProvider),
         nasAddress: serverUrl,

@@ -137,6 +137,23 @@ WHERE family_id = $1 AND entity_id = 'climate.room' RETURNING id::text`, familyI
 	}); err != nil {
 		t.Fatalf("check upgraded migration ledger: %v", err)
 	}
+	t.Run("floor access is per account and independent of device grants", func(t *testing.T) {
+		store := NewPermissionRepository(db)
+		owner := homeassistant.Actor{FamilyID: familyID, UserID: userID, Role: homeassistant.RoleOwner}
+		peer := homeassistant.Actor{FamilyID: familyID, UserID: peerID, Role: homeassistant.RoleMember}
+		for _, view := range []bool{true, true, false} {
+			if err := store.SetFloorAccess(ctx, owner, integrationID, homeassistant.FloorGrant{UserID: memberID, View: &view}); err != nil {
+				t.Fatal(err)
+			}
+			readers, err := store.FloorUsers(ctx, owner, integrationID)
+			if err != nil || (view && (len(readers) != 1 || readers[0] != memberID)) || (!view && len(readers) != 0) {
+				t.Fatalf("floor access %v: %v %v", view, readers, err)
+			}
+			if other, err := store.FloorUsers(ctx, peer, integrationID); err != nil || len(other) != 0 {
+				t.Fatal("unrelated member saw floor grants", err)
+			}
+		}
+	})
 	var inherited int
 	if err := db.QueryRowContext(ctx, `
 SELECT count(*) FROM ha_entity_permissions p

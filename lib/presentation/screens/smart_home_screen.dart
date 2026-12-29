@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
+
+import '../../domain/models/fusion_home.dart';
 
 import '../widgets/momo_mobile_layout.dart';
 import '../widgets/momo_floating_dock.dart';
@@ -15,6 +18,8 @@ import '../controllers/smart_home_controller.dart';
 import '../widgets/home_environment_card.dart';
 import 'home_assistant_settings_screen.dart';
 
+part 'home_floor_plan.dart';
+
 class SmartHomeScreen extends ConsumerStatefulWidget {
   const SmartHomeScreen({super.key});
 
@@ -26,13 +31,14 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
   String? _selectedRoom;
   Timer? _refreshTimer;
   bool _sheetOpen = false;
+  bool _floorOpen = false;
 
   @override
   void initState() {
     super.initState();
     _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-          (!_sheetOpen && ModalRoute.of(context)?.isCurrent != true)) {
+          (!_floorOpen && !_sheetOpen && ModalRoute.of(context)?.isCurrent != true)) {
         return;
       }
       final home = ref.read(smartHomeControllerProvider);
@@ -78,6 +84,19 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
                   Flexible(child: _buildHaRefreshButton(context, homeState)),
                 ],
               ),
+              if (homeState.fusion?.plan case final plan?) ...[
+                _FloorPreview(plan: plan, onOpen: () async {
+                  _floorOpen = true;
+                  try {
+                    await Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => const HomeFloorPlanScreen(),
+                    ));
+                  } finally {
+                    _floorOpen = false;
+                  }
+                }),
+                const SizedBox(height: 12),
+              ],
               const HomeEnvironmentCard(),
               const SizedBox(height: 24),
               Column(
@@ -504,20 +523,7 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
     final theme = Theme.of(context);
     final controller = ref.read(smartHomeControllerProvider.notifier);
 
-    final icon = switch (device.domain) {
-      'sensor' => device.deviceClass == 'humidity' ? Icons.water_drop_outlined : Icons.sensors,
-      'binary_sensor' => Icons.sensors,
-      'camera' => Icons.videocam_outlined,
-      'fan' => Icons.air_rounded,
-      _ => switch (device.type) {
-      DeviceType.tv => Icons.tv_rounded,
-      DeviceType.light => Icons.lightbulb_outline_rounded,
-      DeviceType.climate => Icons.ac_unit_rounded,
-      DeviceType.iceMaker => Icons.kitchen_rounded,
-      DeviceType.washer => Icons.local_laundry_service_rounded,
-      DeviceType.switchDevice => Icons.power_settings_new_rounded,
-      },
-    };
+    final icon = _deviceIcon(device);
 
     return MomoCard(
       margin:EdgeInsets.zero,
@@ -549,8 +555,6 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
     BuildContext context,
     SmartDevice device,
   ) {
-    final theme = Theme.of(context);
-
     _sheetOpen = true;
     var closeScheduled = false;
     showModalBottomSheet<void>(
@@ -579,289 +583,8 @@ class _SmartHomeScreenState extends ConsumerState<SmartHomeScreen> {
               return const SizedBox.shrink();
             }
             final card = matchingDevices.first;
-            final controller = modalRef.read(smartHomeControllerProvider.notifier);
-            Widget featureControls(SmartDevice latestDevice) {
-              final remote = homeState.entityStates[latestDevice.id];
-              final muted = remote?.attributes['is_volume_muted'];
-              final volume = remote?.attributes['volume_level'];
-              final fanModes = controller.climateFanModes(latestDevice.id);
-              bool canUse(NasHaCommand command) =>
-                  latestDevice.isReachable &&
-                  (latestDevice.isOn || command == NasHaCommand.setBrightness) &&
-                  controller.commandUnavailableReason(
-                    latestDevice.id,
-                    command: command,
-                  ) == null;
-              return Column(
-                key: ValueKey('smart-home-function-${latestDevice.id}'),
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (latestDevice.hasPower && latestDevice.isReachable)
-                  SwitchListTile(
-                    title: Text(card.features.length > 1 ? latestDevice.name : '设备电源', style: const TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                      '${latestDevice.statusText}'
-                      '${card.features.length > 1 || homeState.commandError == null ? '' : '\n${homeState.commandError}'}',
-                    ),
-                    isThreeLine: card.features.length <= 1 && homeState.commandError != null,
-                    value: latestDevice.isOn,
-                    activeTrackColor: Theme.of(context).colorScheme.primary,
-                    key: ValueKey('smart-home-sheet-power-${latestDevice.id}'),
-                    onChanged: controller.powerUnavailableReason(latestDevice.id, turnOn: !latestDevice.isOn) != null
-                        ? null
-                        : (val) async {
-                            await controller.setDevicePower(latestDevice.id, val);
-                            if (!sheetCtx.mounted || !controller.mounted) {
-                                return;
-                              }
-                              if (!identical(
-                              modalRef.read(smartHomeControllerProvider.notifier),
-                              controller,
-                            )) {
-                              return;
-                            }
-                            final error = modalRef.read(smartHomeControllerProvider).commandError;
-                            if (error != null) {
-                              showAppSnackBar(sheetCtx, SnackBar(content: Text(error)));
-                            }
-                          },
-                  )
-                  else
-                    ListTile(
-                      title: Text(latestDevice.name),
-                      subtitle: Text(latestDevice.statusText),
-                      trailing: latestDevice.isReachable ? null : const Icon(Icons.cloud_off_outlined),
-                    ),
-                  if (latestDevice.isReachable) ...[
-                  // 空调高级操作面板
-                  if (latestDevice.type == DeviceType.climate) ...[
-                    const SizedBox(height: 12),
-                    if (latestDevice.modes.isNotEmpty) const Text('运行模式', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: latestDevice.modes.map((m) {
-                        final isSelected = latestDevice.mode == m;
-                        return ChoiceChip(
-                          label: Text(m),
-                          selected: isSelected,
-                          selectedColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.18),
-                          onSelected: canUse(NasHaCommand.setHvacMode)
-                              ? (sel) {
-                                  if (sel) {
-                                          controller.setClimateMode(latestDevice.id, m);
-                                        }
-                                      }
-                              : null,
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text('风速档位', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    if (fanModes.isEmpty)
-                      const Text('设备未提供风速档位。')
-                    else
-                      Wrap(
-                        spacing: 8,
-                        children: fanModes.map((mode) {
-                          final label = switch (mode.toLowerCase()) {
-                            'auto' => '自动',
-                            'low' => '低速',
-                            'medium' => '中速',
-                            'high' => '高速',
-                            _ => mode,
-                          };
-                          final selected = remote?.attributes['fan_mode'] == mode;
-                          return ChoiceChip(
-                            label: Text(label),
-                            selected: selected,
-                            selectedColor: theme.colorScheme.primary.withValues(alpha: 0.18),
-                            onSelected: canUse(NasHaCommand.setFanMode)
-                                ? (value) {
-                                    if (value) {
-                                      controller.setClimateWindSpeed(latestDevice.id, mode);
-                                    }
-                                  }
-                                : null,
-                          );
-                        }).toList(),
-                      ),
-                    const SizedBox(height: 16),
-                    if (latestDevice.hasTarget) Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 8,
-                      children: [
-                        const Text('设定温度', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.remove_circle_outline),
-                              onPressed: canUse(NasHaCommand.setTemperature)
-                                  ? () => controller.updateClimateTemperature(latestDevice.id, -1.0)
-                                  : null,
-                            ),
-                            Flexible(child: Text(
-                              '${latestDevice.temperature}°C',
-                              style: const TextStyle(fontSize: MomoTextSize.section, fontWeight: FontWeight.bold),
-                              textAlign: TextAlign.center,
-                            )),
-                            IconButton(
-                              icon: const Icon(Icons.add_circle_outline),
-                              onPressed: canUse(NasHaCommand.setTemperature)
-                                  ? () => controller.updateClimateTemperature(latestDevice.id, 1.0)
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-
-                  // 灯光高级操作面板
-                  if (latestDevice.type == DeviceType.light && latestDevice.hasBrightness) ...[
-                    const SizedBox(height: 12),
-                    const Text('亮度调节', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    _BrightnessControl(
-                      key: ValueKey(latestDevice.id),
-                      value: latestDevice.isOn && latestDevice.hasBrightnessReading
-                          ? latestDevice.brightness : null,
-                      onSubmit: canUse(NasHaCommand.setBrightness)
-                          ? (value) => controller.updateLightBrightness(latestDevice.id, value)
-                          : null,
-                    ),
-                    Center(
-                      child: Text(
-                        latestDevice.hasBrightnessReading
-                            ? '当前亮度: ${latestDevice.brightness}%'
-                            : '亮度未上报',
-                        style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
-                      ),
-                    ),
-                  ],
-
-                  // 电视高级操作面板
-                  if (latestDevice.type == DeviceType.tv) ...[
-                    const SizedBox(height: 12),
-                    const Text('常用多媒体快捷指令', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    if (volume is num && volume.isFinite && volume >= 0 && volume <= 1)
-                      Text('当前音量 ${(volume * 100).round()}%'),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      alignment: WrapAlignment.spaceAround,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        MomoCapsuleButton(
-                          onPressed: canUse(NasHaCommand.volumeDown)
-                              ? () => controller.stepMediaVolume(latestDevice.id, increase: false)
-                              : null,
-                          label: '音量 -',
-                          isPrimary: false,
-                          icon: const Icon(Icons.volume_down),
-                        ),
-                        MomoCapsuleButton(
-                          onPressed: canUse(NasHaCommand.volumeUp)
-                              ? () => controller.stepMediaVolume(latestDevice.id, increase: true)
-                              : null,
-                          label: '音量 +',
-                          isPrimary: false,
-                          icon: const Icon(Icons.volume_up),
-                        ),
-                        MomoCapsuleButton(
-                          onPressed: canUse(NasHaCommand.volumeMute)
-                              ? () => controller.toggleMediaMute(latestDevice.id)
-                              : null,
-                          label: muted == true ? '取消静音' : '静音',
-                          isPrimary: false,
-                          icon: const Icon(Icons.volume_mute),
-                        ),
-                      ],
-                    ),
-                  ],
-
-                  // 洗衣机高级操作面板
-                  if (latestDevice.type == DeviceType.washer) ...[
-                    const SizedBox(height: 12),
-                    const Text('洗护状态', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 6),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.info_outline, size: 18),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              latestDevice.statusText,
-                              style: const TextStyle(fontSize: MomoTextSize.caption),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  ],
-                ],
-              );
-            }
-
-            return SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // 顶部拖拽手柄与标题
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.grey.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              card.name,
-                              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              '${card.room} · ${card.hardware.isEmpty ? card.statusText : card.hardware}',
-                              style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.of(modalCtx).pop(),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24),
-
-                  if (homeState.commandError != null && (card.features.length > 1 || !card.hasPower || !card.isReachable))
-                    Text(homeState.commandError!, style: TextStyle(color: theme.colorScheme.error)),
-                  for (final feature in card.functions) featureControls(feature),
-                ],
-              ),
-            );
+            return _devicePanel(sheetCtx, modalRef, homeState, card,
+                () => Navigator.of(modalCtx).pop());
           },
         );
       },
@@ -893,5 +616,309 @@ class _BrightnessControlState extends State<_BrightnessControl> {
       setState(() => _draft = null);
       if (v.round() != widget.value) widget.onSubmit?.call(v.round());
     },
+  );
+}
+
+IconData _deviceIcon(SmartDevice device) => switch (device.domain) {
+      'sensor' => device.deviceClass == 'humidity' ? Icons.water_drop_outlined : Icons.sensors,
+      'binary_sensor' => Icons.sensors,
+      'camera' => Icons.videocam_outlined,
+      'fan' => Icons.air_rounded,
+      _ => switch (device.type) {
+      DeviceType.tv => Icons.tv_rounded,
+      DeviceType.light => Icons.lightbulb_outline_rounded,
+      DeviceType.climate => Icons.ac_unit_rounded,
+      DeviceType.iceMaker => Icons.kitchen_rounded,
+      DeviceType.washer => Icons.local_laundry_service_rounded,
+      DeviceType.switchDevice => Icons.power_settings_new_rounded,
+      },
+    };
+
+Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
+    SmartHomeState homeState, SmartDevice card, VoidCallback onClose,
+    {bool embedded = false}) {
+  final theme = Theme.of(sheetCtx);
+  final controller = modalRef.read(smartHomeControllerProvider.notifier);
+  Widget featureControls(SmartDevice latestDevice) {
+    final remote = homeState.entityStates[latestDevice.id];
+    final muted = remote?.attributes['is_volume_muted'];
+    final volume = remote?.attributes['volume_level'];
+    final fanModes = controller.climateFanModes(latestDevice.id);
+    bool canUse(NasHaCommand command) =>
+        latestDevice.isReachable &&
+        (latestDevice.isOn || command == NasHaCommand.setBrightness) &&
+        controller.commandUnavailableReason(
+          latestDevice.id,
+          command: command,
+        ) == null;
+    return Column(
+      key: ValueKey('smart-home-function-${latestDevice.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (latestDevice.hasPower && latestDevice.isReachable)
+        SwitchListTile(
+          title: Text(card.features.length > 1 ? latestDevice.name : '设备电源', style: const TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          subtitle: Text(
+            '${latestDevice.statusText}'
+            '${card.features.length > 1 || homeState.commandError == null ? '' : '\n${homeState.commandError}'}',
+          ),
+          isThreeLine: card.features.length <= 1 && homeState.commandError != null,
+          value: latestDevice.isOn,
+          activeTrackColor: Theme.of(sheetCtx).colorScheme.primary,
+          key: ValueKey('smart-home-sheet-power-${latestDevice.id}'),
+          onChanged: controller.powerUnavailableReason(latestDevice.id, turnOn: !latestDevice.isOn) != null
+              ? null
+              : (val) async {
+                  await controller.setDevicePower(latestDevice.id, val);
+                  if (!sheetCtx.mounted || !controller.mounted) {
+                      return;
+                    }
+                    if (!identical(
+                    modalRef.read(smartHomeControllerProvider.notifier),
+                    controller,
+                  )) {
+                    return;
+                  }
+                  final error = modalRef.read(smartHomeControllerProvider).commandError;
+                  if (error != null) {
+                    showAppSnackBar(sheetCtx, SnackBar(content: Text(error)));
+                  }
+                },
+        )
+        else
+          ListTile(
+            title: Text(latestDevice.name),
+            subtitle: Text(latestDevice.statusText),
+            trailing: latestDevice.isReachable ? null : const Icon(Icons.cloud_off_outlined),
+          ),
+        if (latestDevice.isReachable) ...[
+        // 空调高级操作面板
+        if (latestDevice.type == DeviceType.climate) ...[
+          const SizedBox(height: 12),
+          if (latestDevice.modes.isNotEmpty) const Text('运行模式', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: latestDevice.modes.map((m) {
+              final isSelected = latestDevice.mode == m;
+              return ChoiceChip(
+                label: Text(m),
+                selected: isSelected,
+                selectedColor: Theme.of(sheetCtx).colorScheme.primary.withValues(alpha: 0.18),
+                onSelected: canUse(NasHaCommand.setHvacMode)
+                    ? (sel) {
+                        if (sel) {
+                                controller.setClimateMode(latestDevice.id, m);
+                              }
+                            }
+                    : null,
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+          const Text('风速档位', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          if (fanModes.isEmpty)
+            const Text('设备未提供风速档位。')
+          else
+            Wrap(
+              spacing: 8,
+              children: fanModes.map((mode) {
+                final label = switch (mode.toLowerCase()) {
+                  'auto' => '自动',
+                  'low' => '低速',
+                  'medium' => '中速',
+                  'high' => '高速',
+                  _ => mode,
+                };
+                final selected = remote?.attributes['fan_mode'] == mode;
+                return ChoiceChip(
+                  label: Text(label),
+                  selected: selected,
+                  selectedColor: theme.colorScheme.primary.withValues(alpha: 0.18),
+                  onSelected: canUse(NasHaCommand.setFanMode)
+                      ? (value) {
+                          if (value) {
+                            controller.setClimateWindSpeed(latestDevice.id, mode);
+                          }
+                        }
+                      : null,
+                );
+              }).toList(),
+            ),
+          const SizedBox(height: 16),
+          if (latestDevice.hasTarget) Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              const Text('设定温度', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.remove_circle_outline),
+                    onPressed: canUse(NasHaCommand.setTemperature)
+                        ? () => controller.updateClimateTemperature(latestDevice.id, -1.0)
+                        : null,
+                  ),
+                  Flexible(child: Text(
+                    '${latestDevice.temperature}°C',
+                    style: const TextStyle(fontSize: MomoTextSize.section, fontWeight: FontWeight.bold),
+                    textAlign: TextAlign.center,
+                  )),
+                  IconButton(
+                    icon: const Icon(Icons.add_circle_outline),
+                    onPressed: canUse(NasHaCommand.setTemperature)
+                        ? () => controller.updateClimateTemperature(latestDevice.id, 1.0)
+                        : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+
+        // 灯光高级操作面板
+        if (latestDevice.type == DeviceType.light && latestDevice.hasBrightness) ...[
+          const SizedBox(height: 12),
+          const Text('亮度调节', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          _BrightnessControl(
+            key: ValueKey(latestDevice.id),
+            value: latestDevice.isOn && latestDevice.hasBrightnessReading
+                ? latestDevice.brightness : null,
+            onSubmit: canUse(NasHaCommand.setBrightness)
+                ? (value) => controller.updateLightBrightness(latestDevice.id, value)
+                : null,
+          ),
+          Center(
+            child: Text(
+              latestDevice.hasBrightnessReading
+                  ? '当前亮度: ${latestDevice.brightness}%'
+                  : '亮度未上报',
+              style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
+            ),
+          ),
+        ],
+
+        // 电视高级操作面板
+        if (latestDevice.type == DeviceType.tv) ...[
+          const SizedBox(height: 12),
+          const Text('常用多媒体快捷指令', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          if (volume is num && volume.isFinite && volume >= 0 && volume <= 1)
+            Text('当前音量 ${(volume * 100).round()}%'),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.spaceAround,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              MomoCapsuleButton(
+                onPressed: canUse(NasHaCommand.volumeDown)
+                    ? () => controller.stepMediaVolume(latestDevice.id, increase: false)
+                    : null,
+                label: '音量 -',
+                isPrimary: false,
+                icon: const Icon(Icons.volume_down),
+              ),
+              MomoCapsuleButton(
+                onPressed: canUse(NasHaCommand.volumeUp)
+                    ? () => controller.stepMediaVolume(latestDevice.id, increase: true)
+                    : null,
+                label: '音量 +',
+                isPrimary: false,
+                icon: const Icon(Icons.volume_up),
+              ),
+              MomoCapsuleButton(
+                onPressed: canUse(NasHaCommand.volumeMute)
+                    ? () => controller.toggleMediaMute(latestDevice.id)
+                    : null,
+                label: muted == true ? '取消静音' : '静音',
+                isPrimary: false,
+                icon: const Icon(Icons.volume_mute),
+              ),
+            ],
+          ),
+        ],
+
+        // 洗衣机高级操作面板
+        if (latestDevice.type == DeviceType.washer) ...[
+          const SizedBox(height: 12),
+          const Text('洗护状态', style: TextStyle(fontSize: MomoTextSize.body, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(sheetCtx).colorScheme.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    latestDevice.statusText,
+                    style: const TextStyle(fontSize: MomoTextSize.caption),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        ],
+      ],
+    );
+  }
+
+  return SingleChildScrollView(
+    key: ValueKey(card.cardKey),
+    padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!embedded) Center(
+          child: Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.grey.withValues(alpha: 0.3),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ),
+        if (!embedded) const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    card.name,
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    '${card.room} · ${card.hardware.isEmpty ? card.statusText : card.hardware}',
+                    style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close_rounded),
+              onPressed: onClose,
+            ),
+          ],
+        ),
+        const Divider(height: 24),
+
+        if (homeState.commandError != null && (card.features.length > 1 || !card.hasPower || !card.isReachable))
+          Text(homeState.commandError!, style: TextStyle(color: theme.colorScheme.error)),
+        for (final feature in card.functions) featureControls(feature),
+      ],
+    ),
   );
 }

@@ -304,3 +304,39 @@ func TestHADiscoveryQueryBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func (*contractHAHTTPService) Fusion(context.Context, homeassistant.Actor, string) (homeassistant.FusionView, error) {
+	return homeassistant.FusionView{}, nil
+}
+func (*contractHAHTTPService) SetFloorAccess(context.Context, homeassistant.Actor, string, homeassistant.FloorGrant) error {
+	return nil
+}
+
+func TestFusionRoutes(t *testing.T) {
+	handler := NewRouter(Dependencies{HomeAssistant: &contractHAHTTPService{}, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	for _, tc := range []struct {
+		method, path, body string
+		auth               bool
+		code               int
+	}{
+		{"GET", "fusion", "", false, 401},
+		{"GET", "fusion", "", true, 200},
+		{"PUT", "floor-access", `{"user_id":"user","view":true}`, false, 401},
+		{"PUT", "floor-access", `{"user_id":"user","view":true,"role":"owner"}`, true, 400},
+		{"PUT", "floor-access", `{"user_id":"user","view":false}`, true, 204},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/home-assistant/integrations/integration-1/"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer token")
+		}
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.code {
+			t.Fatalf("%s: got %d, want %d", tc.path, resp.Code, tc.code)
+		}
+		if tc.code == 200 && !strings.Contains(resp.Header().Get("Cache-Control"), "no-store") {
+			t.Fatal("cacheable floor")
+		}
+	}
+}

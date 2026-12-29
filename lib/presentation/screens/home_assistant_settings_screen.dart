@@ -737,6 +737,24 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                 onChanged: state.isLoading || state.isCommandLoading
                     ? null : (value) => setState(() => _permissionTarget = value),
               ),
+              if (state.fusion != null && selected?.userId != null && selected!.role != 'owner' &&
+                  (account.family.current?.membership.role == 'owner' ||
+                      (self?.id != selected.userId && state.fusion!.readers.contains(self?.id))))
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('查看 3D 户型图'),
+                  subtitle: const Text('仅显示该账号已获授权的设备点位'),
+                  value: state.fusion!.readers.contains(selected.userId),
+                  onChanged: state.isLoading || state.isCommandLoading || _searching ? null : (view) async {
+                    try {
+                      await controller.setFloorAccess(selected.userId!, view);
+                    } catch (_) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请刷新后核对户型权限。')));
+                      }
+                    }
+                  },
+                ),
               const SizedBox(height: 16),
               if (state.catalogError != null) Text(state.catalogError!),
             ],

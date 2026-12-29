@@ -743,10 +743,94 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /home-assistant/integrations/{integration_id}/fusion:
+    get:
+      tags: [home-assistant]
+      description: 当前实例共享布局。返回私有且不缓存。管理目录不授予点位权限，户型按账号授权，点位另按可见实体过滤。
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+      responses:
+        '200':
+          description: 仅使用 NAS 行 ID。无图或未授权时不返回 plan，管理信息仅对管理者可见。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, layout]
+                properties:
+                  revision: {type: string, pattern: '^fusion-[a-f0-9]{64}$'}
+                  layout:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [group, name, area, hidden]
+                      properties:
+                        group: {type: string}
+                        name: {type: string}
+                        area: {type: string}
+                        hidden: {type: boolean}
+                        published: {type: boolean}
+                  readers: {type: array, items: {type: string, format: uuid}}
+                  paired: {type: boolean}
+                  blocked: {type: boolean}
+                  plan:
+                    type: object
+                    required: [revision, model, pins]
+                    properties:
+                      revision: {type: string}
+                      model:
+                        type: object
+                        description: 仅几何、材质颜色及相机参数，详见 homekit-fusion/FLOORPLAN.md
+                      pins:
+                        type: array
+                        maxItems: 256
+                        items:
+                          type: object
+                          required: [group, point]
+                          properties:
+                            group: {type: string}
+                            point: {type: array, minItems: 2, maxItems: 3, items: {type: number}}
+                            lamp: {type: boolean}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 未安装 Fusion 或集成不存在
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /home-assistant/integrations/{integration_id}/floor-access:
+    put:
+      tags: [home-assistant]
+      description: 创建者或有户型权限的管理员按账号授权或撤销。管理员不能给自己授权。
+      parameters:
+        - $ref: '#/components/parameters/IntegrationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, view]
+              properties:
+                user_id: {type: string, format: uuid}
+                view: {type: boolean}
+      responses:
+        '204':
+          description: 已更新，重新请求 fusion 查看
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /home-assistant/integrations/{integration_id}/layout:
     put:
       tags: [home-assistant]
-      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，首次编辑传空版本。group 需要非空名称，其他动作传空名称。权限独立保存。
+      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，无 Fusion 时首次编辑传空版本。共享模式使用同一次 fusion 读取的 revision，名称最多 48 字。group 和 publish 需要名称，其他动作传空串。发布或取消发布最多 11 项，需同时明确确认 approved 与 exclusive。权限独立保存。
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
       requestBody:
@@ -760,7 +844,11 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [group, split, hide, show, reset]
+                  enum: [group, split, hide, show, reset, publish, unpublish]
+                approved: {type: boolean}
+                exclusive: {type: boolean}
+                idle_w: {type: number, minimum: 0}
+                active_w: {type: number, minimum: 0}
                 name:
                   type: string
                   maxLength: 64

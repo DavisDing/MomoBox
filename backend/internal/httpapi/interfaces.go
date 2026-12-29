@@ -82,6 +82,8 @@ type HomeAssistantService interface {
 	Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error)
 	ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error)
 	ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error)
+	Fusion(context.Context, homeassistant.Actor, string) (homeassistant.FusionView, error)
+	SetFloorAccess(context.Context, homeassistant.Actor, string, homeassistant.FloorGrant) error
 	ChangeLayout(context.Context, homeassistant.Actor, string, homeassistant.LayoutRequest) error
 	ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error)
 	GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error)

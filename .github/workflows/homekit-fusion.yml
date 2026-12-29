@@ -31,7 +31,8 @@ jobs:
             tests/homekit_fusion
       - name: Check panel and unpack an allowlisted temporary ZIP
         run: |
-          node --check custom_components/homekit_fusion/panel.js
+          node --input-type=module --check < custom_components/homekit_fusion/panel.js
+          node --check custom_components/homekit_fusion/cards.js
           python3 tests/homekit_fusion/package_check.py "$RUNNER_TEMP/fusion"
       - name: Resolve the current official stable image
         run: |

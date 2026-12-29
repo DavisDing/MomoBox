@@ -517,11 +517,13 @@ void main() {
       final path = request.url.path;
       if (path.endsWith('/auth/login')) return _auth('owner-session');
       if (path.endsWith('/families/current')) return _family();
-      if (path.endsWith('/families/members')) return _json({'members': [
-        for (final (id, name) in [('alice', '小明'), ('bob', '小红')])
-          {'id': id, 'nickname': name, 'email': '$id@example.com', 'role': 'member',
-           'joined_at': '2026-11-11T00:00:00Z'},
-      ]});
+      if (path.endsWith('/families/members')) {
+        return _json({'members': [
+          for (final (id, name) in [('alice', '小明'), ('bob', '小红')])
+            {'id': id, 'nickname': name, 'email': '$id@example.com', 'role': 'member',
+             'joined_at': '2026-11-11T00:00:00Z'},
+        ]});
+      }
       if (path.endsWith('/devices')) return _boundDeviceList();
       if (path.endsWith('/integrations')) {
         return _json({'integrations': [{
@@ -535,10 +537,12 @@ void main() {
       if (path.endsWith('/permissions')) return _json({'permissions': []});
       if (path.endsWith('/permission-grants')) {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
-        if (body['operation'] == 'preview') return _json({
-          'target': {'user_id': 'alice', 'nickname': '小明', 'email': 'alice@example.com', 'role': 'member'},
-          'revision': 'a' * 64, 'features': features, 'applied': 0,
-        });
+        if (body['operation'] == 'preview') {
+          return _json({
+            'target': {'user_id': 'alice', 'nickname': '小明', 'email': 'alice@example.com', 'role': 'member'},
+            'revision': 'a' * 64, 'features': features, 'applied': 0,
+          });
+        }
         writes.add(body);
         return _json({'applied': 2});
       }

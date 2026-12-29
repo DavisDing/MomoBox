@@ -170,6 +170,7 @@ class NasHaEntity {
     this.deviceClass,
     this.unit,
     this.bindingProof,
+    this.published = false,
     this.groupId,
     this.groupName,
     this.revision = '',
@@ -196,7 +197,21 @@ class NasHaEntity {
   final String? model;
   final String? deviceClass;
   final String? unit;
+  final bool published;
   final String? bindingProof;
+
+  NasHaEntity withFusion(Map<String, dynamic> data, String edition) => NasHaEntity(
+    id: id, integrationId: integrationId, entityId: entityId, domain: domain, name: name,
+    isVisible: isVisible, isControllable: isControllable, deviceId: deviceId,
+    areaName: data['area'] == '' ? null : _nullableString(data['area']), deviceName: deviceName,
+    manufacturer: manufacturer, model: model, deviceClass: deviceClass, unit: unit,
+    bindingProof: bindingProof, groupId: _requiredString(data,'group'),
+    groupName: _requiredString(data,'name'), hidden: data['hidden'] == true,
+    published: data['published'] == true, revision: edition, managementOnly: managementOnly,
+    capabilities: capabilities, hvacModes: hvacModes, fanModes: fanModes,
+    temperatureMin: temperatureMin, temperatureMax: temperatureMax,
+    currentState: currentState, lastStateAt: lastStateAt,
+  );
   final String? groupId;
   final String? groupName;
   final String revision;

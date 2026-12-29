@@ -87,6 +87,8 @@ type homeAssistantApplication interface {
 	Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error)
 	ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error)
 	ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error)
+	Fusion(context.Context, homeassistant.Actor, string) (homeassistant.FusionView, error)
+	SetFloorAccess(context.Context, homeassistant.Actor, string, homeassistant.FloorGrant) error
 	ChangeLayout(context.Context, homeassistant.Actor, string, homeassistant.LayoutRequest) error
 	ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error)
 	GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error)
@@ -536,4 +538,12 @@ func schemaCheck(ctx context.Context) error {
 	}
 	fmt.Println("Schema check passed (read-only migration identity check; not restore/history validation).")
 	return nil
+}
+
+func (s *attributedHomeAssistantService) Fusion(ctx context.Context, actor homeassistant.Actor, id string) (homeassistant.FusionView, error) {
+	return s.service.Fusion(contextWithHomeAssistantActor(ctx, actor), actor, id)
+}
+
+func (s *attributedHomeAssistantService) SetFloorAccess(ctx context.Context, actor homeassistant.Actor, id string, grant homeassistant.FloorGrant) error {
+	return s.service.SetFloorAccess(contextWithHomeAssistantActor(ctx, actor), actor, id, grant)
 }

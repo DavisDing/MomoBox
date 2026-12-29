@@ -1,4 +1,5 @@
 import '../../domain/models/ha_grant_review.dart';
+import '../../domain/models/fusion_home.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import 'nas_api_client.dart';
 
@@ -90,14 +91,27 @@ class NasHomeAssistantApi {
     return NasHaDiscoverResult.fromJson(json);
   }
 
+  Future<FusionHome> fusion(String id) async => FusionHome.fromJson(id, await _requestJson(
+    method: 'GET', path: '/home-assistant/integrations/${_pathSegment(id)}/fusion',
+  ));
+
+  Future<void> setFloorAccess(String id, String userId, bool view) async {
+    await _requestJson(method: 'PUT', expectBody: false,
+      path: '/home-assistant/integrations/${_pathSegment(id)}/floor-access',
+      body: {'user_id': userId, 'view': view});
+  }
+
   Future<void> changeLayout(String integrationId, String action,
-      List<NasHaEntity> members, String name) async {
+      List<NasHaEntity> members, String name, {double? idle, double? active, bool approved = false, bool exclusive = false}) async {
     await _requestJson(
       method: 'PUT',
       path: '/home-assistant/integrations/${_pathSegment(integrationId)}/layout',
       expectBody: false,
       body: {
         'action': action,
+        if (action == 'publish' || action == 'unpublish') ...{'approved': approved, 'exclusive': exclusive},
+        if (idle != null) 'idle_w': idle,
+        if (active != null) 'active_w': active,
         'name': name,
         'members': [
           for (final member in members) {'id': member.id, 'revision': member.revision},

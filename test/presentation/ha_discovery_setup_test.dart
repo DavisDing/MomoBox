@@ -1,6 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:momo_box/presentation/controllers/providers.dart';
+import 'package:momo_box/presentation/screens/smart_home_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:momo_box/data/nas/nas_api_client.dart';
@@ -13,6 +17,31 @@ http.Response _json(Object body, [int status = 200]) => http.Response(jsonEncode
 
 class _Fixture {
   bool saved = false;
+  Map<String, dynamic>? fusion;
+  bool fusionUnavailable = false;
+  void floor(int version, {bool revoked = false, bool hidden = false}) {
+    saved = true;
+    if (permissions.isEmpty) {
+      permissions.add({'integration_id':'ha','entity_id':'light.kitchen','role':'owner',
+        'can_view':true,'can_control':false,'allowed_commands':[]});
+    }
+    final group = 'b' * 32;
+    fusion = {
+      'revision': 'fusion-${version.toRadixString(16).padLeft(64,'0')}',
+      'layout': {'row': {'group':group,'area':'','name':'组合灯','published':true,'hidden':hidden}},
+      if (!revoked) 'plan': {
+        'revision': 'model-$version',
+        'model': {
+          'outline': [[0,0],[120,0],[120,100],[0,100]],
+          'slabs': [[0,0,120,100,0]],
+          'walls': [[0,0,90,40]],
+          'items': [['b',2,3,0,20,15,5,'fefefe']],
+          'view': [-.34,.66],
+        },
+        'pins': [if (!hidden) {'group':group,'point':[40+version,50,20]}],
+      },
+    };
+  }
   bool discoveryFails = false;
   String? failure;
   int saves = 0;
@@ -42,6 +71,10 @@ class _Fixture {
     }
     if (path.endsWith('/integrations/ha')) { saves++; return _json(integration); }
     if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
+    if (path.endsWith('/fusion')) {
+      if (fusionUnavailable) return _json({'error':{'code':'HA_UNAVAILABLE','message':'offline'}},503);
+      if (fusion != null) return _json(fusion!);
+    }
     if (path.endsWith('/layout')) return http.Response('', 204);
     if (path.endsWith('/discover') && request.url.queryParameters['preview'] == 'true') {
       return _json({
@@ -87,6 +120,82 @@ class _Fixture {
 }
 
 void main() {
+  test('Fusion 变更同步到同一张卡，失效版本不能发布，权限撤销清图', () async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.close);
+    final c = f.controller;
+    await c.refresh();
+    final previous = c.state.entityCatalog.single;
+    expect(previous.published, isTrue);
+    expect(c.state.devices.single.name, '组合灯');
+    expect(c.state.fusion!.plan!.pins.single.key,c.state.devices.single.cardKey);
+    f.floor(2);
+    await c.refresh();
+    expect(c.state.fusion!.plan!.pins.single.point.x,42);
+    await expectLater(c.changeLayout('publish',[previous],'灯'), throwsStateError);
+    expect(f.requests.where((r)=>r.method=='PUT'),isEmpty);
+    f.floor(3,hidden:true);
+    await c.refresh();
+    expect(c.state.devices,isEmpty);
+    f.fusionUnavailable = true;
+    await c.refresh();
+    expect(c.state.fusion,isNull);
+    expect(c.state.devices,isEmpty);
+    expect(c.state.catalogError,isNotNull);
+    await c.refresh();
+    expect(c.state.devices,isEmpty);
+    f.fusionUnavailable = false;
+    f.floor(4,revoked:true);
+    await c.refresh();
+    expect(c.state.fusion!.plan,isNull);
+    expect(c.state.devices.single.name,'组合灯');
+  });
+
+  testWidgets('户型页面支持横竖屏、选中、视角和撤权，查看不发命令', (tester) async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.client.close);
+    addTearDown(f.repository.close);
+    final c = f.controller;
+    await c.refresh();
+    await tester.binding.setSurfaceSize(const Size(390,844));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(overrides:[
+      smartHomeControllerProvider.overrideWith((_)=>c),
+    ],child:const MaterialApp(home:HomeFloorPlanScreen())));
+    await tester.pumpAndSettle();
+    expect(find.text('组合灯'),findsOneWidget);
+    for(final name in ['放大','缩小','切换旋转','复位']){
+      await tester.tap(find.byTooltip(name));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('组合灯'));
+    await tester.pumpAndSettle();
+    expect(find.text('组合灯'),findsAtLeastNWidgets(2));
+    await tester.binding.setSurfaceSize(const Size(844,390));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(),isNull);
+    f.floor(2,revoked:true);
+    await tester.tap(find.byTooltip('刷新户型'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前没有可查看的户型图'),findsOneWidget);
+    expect(find.text('组合灯'),findsNothing);
+    expect(f.requests.where((r)=>r.url.path.contains('/commands')),isEmpty);
+  });
+
+  test('Fusion 解析异常只移除户型，发布确认不会自动补齐', () async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.close);
+    f.fusion!['plan']['model']['items']=[['url','bad']];
+    await f.controller.refresh();
+    expect(f.controller.state.fusion!.plan,isNull);
+    final rows = f.controller.state.entityCatalog;
+    await f.repository.changeLayout('ha','publish',rows,'灯');
+    final payload = jsonDecode(f.requests.last.body);
+    expect(payload['approved'],false);
+    expect(payload['exclusive'],false);
+    expect(payload['members'].single['revision'],f.fusion!['revision']);
+  });
+
   test('首次配置可先测试，不创建集成、不发现设备、不更新在线状态', () async {
     final fixture = _Fixture();
     addTearDown(fixture.close);

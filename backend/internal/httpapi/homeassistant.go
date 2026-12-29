@@ -807,3 +807,36 @@ func (h *Handler) processHAEvent(w http.ResponseWriter, r *http.Request) {
 	// adapter is configured; never turn client supplied events into inventory.
 	writeError(w, r, http.StatusForbidden, "HA_EVENT_SOURCE_UNTRUSTED", "Home Assistant events require a trusted integration adapter", nil)
 }
+
+func (h *Handler) fusion(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodGet) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store, private")
+	result, err := h.deps.HomeAssistant.Fusion(r.Context(), actor, r.PathValue("integration_id"))
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) floorAccess(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPut) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	var grant homeassistant.FloorGrant
+	if !ok || !h.decodeJSON(w, r, &grant) {
+		return
+	}
+	if err := h.deps.HomeAssistant.SetFloorAccess(r.Context(), actor, r.PathValue("integration_id"), grant); err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeNoContent(w)
+}

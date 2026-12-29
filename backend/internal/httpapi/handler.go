@@ -86,6 +86,8 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}", h.integrationRoute)
 	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/test", h.testIntegration)
 	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/discover", h.discover)
+	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/fusion", h.fusion)
+	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/floor-access", h.floorAccess)
 	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/layout", h.changeDeviceLayout)
 	mux.HandleFunc("/api/v1/home-assistant/integrations/{integration_id}/catalog", h.listEntityCatalog)
 	mux.HandleFunc("/api/v1/home-assistant/entities", h.listEntities)

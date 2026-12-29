@@ -2,6 +2,7 @@ import '../../application/nas_auth_service.dart';
 import '../../data/nas/nas_api_client.dart';
 import '../../data/nas/nas_api_error.dart';
 import '../../domain/models/ha_grant_review.dart';
+import '../../domain/models/fusion_home.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import '../../services/nas_credentials_service.dart';
 import '../nas/nas_homeassistant_api.dart';
@@ -107,9 +108,15 @@ class NasSmartHomeRepository {
   Future<NasHaDiscoverResult> discover(String integrationId, {bool preview = false, String? revision}) =>
       _withApi((api) => api.discover(integrationId, preview: preview, revision: revision));
 
+  Future<FusionHome> fusion(String id) => _withApi((api) => api.fusion(id));
+
+  Future<void> setFloorAccess(String id, String userId, bool view) =>
+      _withApi((api) => api.setFloorAccess(id, userId, view));
+
   Future<void> changeLayout(String integrationId, String action,
-      List<NasHaEntity> members, String name) =>
-      _withApi((api) => api.changeLayout(integrationId, action, members, name));
+      List<NasHaEntity> members, String name, {double? idle, double? active, bool approved = false, bool exclusive = false}) =>
+      _withApi((api) => api.changeLayout(integrationId, action, members, name, idle: idle, active: active,
+          approved: approved, exclusive: exclusive));
 
   Future<List<NasHaEntity>> listEntityCatalog(String integrationId) =>
       _withApi((api) => api.listEntityCatalog(integrationId));
