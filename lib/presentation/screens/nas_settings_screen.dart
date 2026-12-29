@@ -173,6 +173,38 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
     );
   }
 
+  Future<void> _logoutAll() async {
+    final account = ref.read(nasAccountProvider);
+    final user = account.auth.user;
+    if (user == null || !account.isAuthenticated) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('退出所有设备？'),
+        content: Text('${user.email} 将在本机和其他设备上退出登录。其他家庭成员不受影响。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('确认退出'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final current = ref.read(nasAccountProvider);
+    if (!identical(current.auth, account.auth) || !current.isAuthenticated) return;
+    await ref.read(nasAccountProvider.notifier).logout(allDevices: true);
+    if (!mounted) return;
+    final result = ref.read(nasAccountProvider);
+    if (result.status == NasAccountStatus.signedOut && result.errorMessage == null) {
+      showAppSnackBar(context, const SnackBar(content: Text('已退出所有设备。')));
+    }
+  }
+
   Future<void> _revokeDevice(NasDeviceDto device) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -388,7 +420,7 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
               ],
             ),
             const SizedBox(height: 8),
-            if (!canUseAccount)
+            if (!canUseAccount && !auth.isAuthenticated)
               const Text('请先测试并保存可用的 NAS 地址，再登录或注册账号。', style: TextStyle(fontSize: MomoTextSize.caption))
             else if (auth.isAuthenticated) ...[
               Text(auth.user?.nickname ?? '已登录', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -399,7 +431,7 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
                 runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
-                    onPressed: isBusy ? null : () => ref.read(nasAccountProvider.notifier).refreshFamilyAndDevices(),
+                    onPressed: isBusy || !canUseAccount ? null : () => ref.read(nasAccountProvider.notifier).refreshFamilyAndDevices(),
                     icon: const Icon(Icons.refresh, size: 18),
                     label: const Text('刷新家庭与设备'),
                   ),
@@ -407,6 +439,11 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
                     onPressed: isBusy ? null : () => ref.read(nasAccountProvider.notifier).logout(),
                     icon: const Icon(Icons.logout, size: 18),
                     label: const Text('退出登录'),
+                  ),
+                  TextButton.icon(
+                    onPressed: isBusy || !canUseAccount ? null : _logoutAll,
+                    icon: const Icon(Icons.devices_outlined, size: 18),
+                    label: const Text('退出所有设备'),
                   ),
                 ],
               ),

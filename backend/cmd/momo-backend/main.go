@@ -313,6 +313,10 @@ func serve(ctx context.Context) error {
 		return errors.New("database schema is not ready; verify this image's migration ledger before serving")
 	}
 
+	limits, err := httpapi.NewRateLimits(db, os.Getenv("MOMO_TRUSTED_PROXIES"))
+	if err != nil {
+		return err
+	}
 	authRepositories := authpostgres.NewRepositories(db)
 	familyRepositories := familypostgres.NewRepositories(db)
 	clock := systemClock{}
@@ -332,7 +336,7 @@ func serve(ctx context.Context) error {
 		clock,
 		auth.ServiceConfig{
 			RegistrationMode: auth.RegistrationMode(cfg.RegistrationMode),
-			RefreshRetryAfter: httpapi.NewRefreshLimit(),
+			RefreshRetryAfter: limits.RefreshRetryAfter,
 			AccessTokenTTL:   cfg.AccessTokenTTL,
 			RefreshTokenTTL:  cfg.RefreshTokenTTL,
 			RefreshPepper:    []byte(cfg.RefreshTokenPepper),
@@ -392,6 +396,7 @@ func serve(ctx context.Context) error {
 	businessRoutes := httpapi.NewRouter(httpapi.Dependencies{
 		Processing:    processing.New(db, processing.AIFromEnv()),
 		HAEvents:      haEvents,
+		Limits:        limits,
 		Auth:          authService,
 		Family:        familyService,
 		Devices:       deviceService,
@@ -422,6 +427,11 @@ func serve(ctx context.Context) error {
 		Doors:   doors,
 	}
 	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		limits.RunCleanup(monitorCtx)
+	}()
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
@@ -430,6 +440,7 @@ func serve(ctx context.Context) error {
 	defer func() {
 		stopMonitor()
 		<-monitorDone
+		<-cleanupDone
 	}()
 
 	fmt.Printf("momo-backend %s listening on %s\n", cfg.AppVersion, cfg.HTTPAddr)

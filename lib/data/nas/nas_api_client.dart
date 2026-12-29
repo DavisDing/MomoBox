@@ -100,6 +100,18 @@ class NasApiClient {
     );
   }
 
+  Future<void> logoutAll({required String accessToken}) async {
+    await _sendJson(
+      method: 'POST',
+      path: '/auth/logout-all',
+      body: const {'confirm': true},
+      tokenOverride: accessToken,
+      authenticated: true,
+      retryOnUnauthorized: false,
+      expectBody: false,
+    );
+  }
+
   Future<NasMeResponse> me() async {
     final json = await _sendJson(method: 'GET', path: '/me');
     return _parseResponse(json, NasMeResponse.fromJson);

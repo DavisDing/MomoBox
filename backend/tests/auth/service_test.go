@@ -104,6 +104,17 @@ func (r *refreshRepo) Revoke(_ context.Context, hash string, now time.Time) erro
 	return nil
 }
 
+func (r *refreshRepo) RevokeSession(ctx context.Context, userID, sessionID string, now time.Time) error {
+	for hash, record := range r.records {
+		if record.UserID == userID && record.SessionID == sessionID && record.RevokedAt == nil {
+			if err := r.Revoke(ctx, hash, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (r *refreshRepo) RevokeUser(ctx context.Context, userID string) error {
 	for hash, record := range r.records {
 		if record.UserID == userID && record.RevokedAt == nil {
@@ -330,6 +341,36 @@ func TestRefreshReReadsCurrentFamilyAndDropsOldFamilyDevice(t *testing.T) {
 	}
 	if replacement.FamilyID != "family-2" || replacement.DeviceID != "" {
 		t.Fatalf("unexpected replacement refresh scope: %+v", replacement)
+	}
+}
+
+func TestLogoutWithJustRotatedPairRevokesOnlyThatSession(t *testing.T) {
+	ctx := context.Background()
+	fixture := newAuthFixture(t, existingUsers(), &refreshRepo{records: map[string]auth.RefreshTokenRecord{}}, auth.RegistrationOpen)
+	login := func() auth.AuthResponse {
+		t.Helper()
+		pair, err := fixture.service.Login(ctx, auth.LoginRequest{Email: "u@example.com", Password: "correct horse battery"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	first := login()
+	claims := fixture.issuer.issued[0]
+	other := login()
+	old := auth.RefreshRequest{RefreshToken: first.RefreshToken}
+	latest, err := fixture.service.Refresh(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.service.Logout(ctx, claims, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.Refresh(ctx, auth.RefreshRequest{RefreshToken: latest.RefreshToken}); err == nil {
+		t.Fatal("rotated successor survived logout")
+	}
+	if _, err := fixture.service.Refresh(ctx, auth.RefreshRequest{RefreshToken: other.RefreshToken}); err != nil {
+		t.Fatalf("independent login affected: %v", err)
 	}
 }
 

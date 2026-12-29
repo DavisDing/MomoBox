@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +45,31 @@ func TestUnboundSessionCannotUseHomeAssistant(t *testing.T) {
 	}
 }
 
+func TestProxyAddressRequiresTrustedChain(t *testing.T) {
+	for _, invalid := range []string{"not-an-ip", "0.0.0.0/0", "::/0", "192.0.2.1,"} {
+		if _, err := NewRateLimits(&sql.DB{}, invalid); err == nil {
+			t.Fatalf("accepted invalid proxy %q", invalid)
+		}
+	}
+	l, err := NewRateLimits(&sql.DB{}, "192.0.2.1, 2001:db8::/64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ peer, forwarded, want string }{
+		{"192.0.2.2:1234", "198.51.100.5", "192.0.2.2"},
+		{"192.0.2.1:1234", "198.51.100.5, 203.0.113.2, 2001:db8::1", "203.0.113.2"},
+		{"192.0.2.1:1234", "bad-value", "192.0.2.1"},
+		{"[2001:db8::1]:1234", "198.51.100.5", "198.51.100.5"},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/auth/login", nil)
+		r.RemoteAddr = tc.peer
+		r.Header.Set("X-Forwarded-For", tc.forwarded)
+		if got := l.peer(r); got != tc.want {
+			t.Fatalf("unexpected peer %q want %q", got, tc.want)
+		}
+	}
+}
+
 func TestLoginRateWindowAndRecovery(t *testing.T) {
 	now := time.Unix(1000, 0)
 	h := NewRouter(Dependencies{Auth: fakeAuthService{}, Config: Config{Now: func() time.Time { return now }}})
@@ -73,7 +100,14 @@ func TestLoginRateWindowAndRecovery(t *testing.T) {
 }
 
 func TestRefreshLimitTracksAccountAndDevice(t *testing.T) {
-	limit := NewRefreshLimit()
+	limits := &RateLimits{}
+	limit := func(user, device string, now time.Time) int {
+		wait, err := limits.RefreshRetryAfter(context.Background(), user, device, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wait
+	}
 	now := time.Unix(1000, 0)
 	for _, device := range []string{"first", "second", "third"} {
 		for i := 0; i < 30; i++ {

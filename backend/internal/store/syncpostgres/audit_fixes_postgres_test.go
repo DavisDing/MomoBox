@@ -82,7 +82,7 @@ func TestPostgresRemovedMembershipCannotReadOrWriteSync(t *testing.T) {
 	repo := authpostgres.NewRefreshTokenRepository(f.db)
 	now := time.Now().UTC()
 	for _, item := range []auth.RefreshTokenRecord{
-		{ID: importPlan, UserID: importUser, TokenHash: "setup", CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: importPlan, UserID: importUser, FamilyID: importFamily, TokenHash: "setup", CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
 		{ID: importCategory, UserID: importUser, DeviceID: importDevice, FamilyID: importFamily, TokenHash: "bound", CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
 	} {
 		if err := repo.Create(f.ctx, item); err != nil {

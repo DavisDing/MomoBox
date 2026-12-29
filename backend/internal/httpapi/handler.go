@@ -17,7 +17,7 @@ import (
 )
 
 type Handler struct {
-	limits rateLimiter
+	limits *RateLimits
 	deps Dependencies
 	cfg  Config
 }
@@ -30,7 +30,10 @@ func NewHandler(deps Dependencies) *Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Handler{deps: deps, cfg: cfg}
+	if deps.Limits == nil {
+		deps.Limits = &RateLimits{}
+	}
+	return &Handler{deps: deps, cfg: cfg, limits: deps.Limits}
 }
 
 func NewRouter(deps Dependencies) http.Handler { return NewHandler(deps).Routes() }

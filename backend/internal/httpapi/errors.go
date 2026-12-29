@@ -76,6 +76,8 @@ func safeMessage(message string) string {
 
 func authStatus(code string) int {
 	switch code {
+	case "SERVICE_UNAVAILABLE":
+		return http.StatusServiceUnavailable
 	case "RATE_LIMITED":
 		return http.StatusTooManyRequests
 	case "VALIDATION_FAILED":

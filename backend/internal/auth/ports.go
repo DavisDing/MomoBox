@@ -19,7 +19,7 @@ type RefreshTokenRepository interface {
 	Create(ctx context.Context, record RefreshTokenRecord) error
 	// Rotate must atomically revoke the old hash and create the replacement.
 	Rotate(ctx context.Context, oldHash string, replacement RefreshTokenRecord, now time.Time) error
-	Revoke(ctx context.Context, tokenHash string, now time.Time) error
+	RevokeSession(ctx context.Context, userID, sessionID string, now time.Time) error
 	RevokeUser(ctx context.Context, userID string) error
 }
 

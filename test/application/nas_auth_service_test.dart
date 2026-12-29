@@ -379,6 +379,39 @@ void main() {
     expect((await auth.restore()).isAuthenticated, isTrue);
   });
 
+  for (final allDevices in [false, true]) {
+    test('expired bearer rotates once only for logout, all devices=$allDevices', () async {
+      final credentials = NasCredentialsService();
+      final calls = <http.Request>[];
+      final api = NasApiClient('https://a.example', client: MockClient((request) async {
+        calls.add(request);
+        if (request.url.path.endsWith('/auth/refresh')) {
+          return _authResponse(access: 'new-access', refresh: 'new-refresh');
+        }
+        if (request.headers['Authorization'] == 'Bearer access-a') {
+          return http.Response('{}', 401);
+        }
+        return http.Response('', 204);
+      }));
+      addTearDown(api.close);
+      await credentials.save(_response, serverIdentity: api.serverIdentity);
+      final auth = NasAuthService(apiClient: api, credentials: credentials);
+      await auth.logout(allDevices: allDevices);
+      final path = allDevices ? '/auth/logout-all' : '/auth/logout';
+      expect(calls, hasLength(3));
+      expect(calls.first.url.path, endsWith(path));
+      expect(calls[1].url.path, endsWith('/auth/refresh'));
+      expect(calls.last.url.path, endsWith(path));
+      expect(calls.last.headers['Authorization'], 'Bearer new-access');
+      expect(jsonDecode(calls.last.body), allDevices
+          ? {'confirm': true}
+          : {'refresh_token': 'new-refresh'});
+      expect(await credentials.read(), isNull);
+      expect(api.accessToken, isNull);
+      expect(auth.snapshot.isAuthenticated, isFalse);
+    });
+  }
+
   test('logout wins against a late successful refresh response', () async {
     final entered = Completer<void>();
     final release = Completer<http.Response>();

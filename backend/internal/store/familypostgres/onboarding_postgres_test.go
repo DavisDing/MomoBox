@@ -53,7 +53,7 @@ func TestPostgresFirstHouseholdAndInvitedRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	for _, name := range []string{"0001_initial_schema.sql", "0015_session_revocation.sql"} {
+	for _, name := range []string{"0001_initial_schema.sql", "0015_session_revocation.sql", "0016_session_scope_and_limits.sql"} {
 		raw, err := os.ReadFile("../../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

@@ -391,6 +391,48 @@ void main() {
       },
     );
   }
+  testWidgets('退出所有设备须确认，远程失败仍退出本机并提示', (tester) async {
+    final calls = <http.Request>[];
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('owner-session');
+      if (path.endsWith('/families/current')) return _missingFamily();
+      if (path.endsWith('/auth/logout-all')) {
+        calls.add(request);
+        return _json({}, 503);
+      }
+      return _json({}, 404);
+    }, health: (_) async => _json({'status': 'ok', 'database': 'ok'}));
+    await fixture.login();
+    await tester.binding.setSurfaceSize(const Size(390, 980));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(overrides: [
+      settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
+      nasConnectionServiceProvider.overrideWithValue(fixture.connection),
+      nasAccountProvider.overrideWith((ref) => fixture.account),
+    ], child: const MaterialApp(home: NasSettingsScreen())));
+    await tester.pumpAndSettle();
+    final button = find.text('退出所有设备');
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    expect(fixture.account.state.isAuthenticated, isTrue);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认退出'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(calls.single.body), {'confirm': true});
+    expect(fixture.account.state.isAuthenticated, isFalse);
+    expect(find.textContaining('未能确认 NAS 已注销所有设备'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await fixture.close(disposeAccount: false);
+  });
+
   testWidgets('HA 首次配置先测试，测试中禁止重复请求，改动令牌清除结果', (tester) async {
     final gate = Completer<void>();
     final posts = <http.Request>[];

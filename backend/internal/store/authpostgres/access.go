@@ -27,6 +27,7 @@ LEFT JOIN family_members fm ON fm.family_id = f.id AND fm.user_id = u.id AND fm.
 WHERE u.id = $2::uuid AND u.deleted_at IS NULL
   AND u.current_family_id IS NOT DISTINCT FROM NULLIF($1, '')::uuid
   AND (u.current_family_id IS NULL OR fm.role IN ('owner', 'admin', 'member'))
+  AND rt.session_family_id IS NOT DISTINCT FROM u.current_family_id
   AND rt.device_id IS NOT DISTINCT FROM NULLIF($3, '')::uuid
   AND (rt.device_id IS NULL OR (rt.family_id = fm.family_id AND EXISTS (
     SELECT 1 FROM sync_devices d WHERE d.id = rt.device_id

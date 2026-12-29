@@ -28,6 +28,7 @@ type ClaimsAuthorizer interface {
 type Dependencies struct {
 	Processing    *processing.Service
 	HAEvents      HAObservationService
+	Limits        *RateLimits
 	Auth          AuthService
 	Family        FamilyService
 	Devices       DeviceService

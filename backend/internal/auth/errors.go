@@ -7,6 +7,7 @@ import "errors"
 type ErrorCode string
 
 const (
+	CodeUnavailable        ErrorCode = "SERVICE_UNAVAILABLE"
 	CodeRateLimited        ErrorCode = "RATE_LIMITED"
 	CodeValidation         ErrorCode = "VALIDATION_FAILED"
 	CodeRegistrationClosed ErrorCode = "AUTH_REGISTRATION_CLOSED"

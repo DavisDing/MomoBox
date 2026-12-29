@@ -484,6 +484,35 @@ WHERE family_id=$1`, familyID); err != nil {
 		check(0)
 		set("select.washer_mode", true)
 		check(len(list))
+		for _, field := range []struct{ entity, section, flag string }{
+			{"sensor.washer", "layout", "hidden"},
+			{"select.washer_mode", "source", "management_only"},
+		} {
+			var original string
+			if err := db.QueryRowContext(ctx, `SELECT current_attributes::text FROM ha_entities
+WHERE family_id=$1 AND integration_id=$2 AND entity_id=$3`, familyID, integrationID, field.entity).Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE ha_entities SET current_attributes =
+jsonb_set('{"layout":{},"source":{}}'::jsonb || current_attributes, ARRAY[$4::text,$5::text], 'true'::jsonb)
+WHERE family_id=$1 AND integration_id=$2 AND entity_id=$3`, familyID, integrationID, field.entity, field.section, field.flag); err != nil {
+				t.Fatal(err)
+			}
+			check(0)
+			if got, err := automation.ListLinkageSuggestions(ctx, familyID, userID, homeassistant.SuggestionPending); err != nil || len(got) != 0 {
+				t.Fatalf("non-daily source appeared in administrator suggestions: %v", err)
+			}
+			for _, decision := range []homeassistant.SuggestionDecision{homeassistant.DecisionIgnore, homeassistant.DecisionConfirm} {
+				if _, err := automation.ResolveLinkageSuggestion(ctx, familyID, list[0].ID, decision, memberID, time.Now()); err == nil {
+					t.Fatalf("non-daily source allowed %s", decision)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE ha_entities SET current_attributes=$4::jsonb
+WHERE family_id=$1 AND integration_id=$2 AND entity_id=$3`, familyID, integrationID, field.entity, original); err != nil {
+				t.Fatal(err)
+			}
+			check(len(list))
+		}
 		set("sensor.washer", false)
 		check(0)
 		for _, decision := range []homeassistant.SuggestionDecision{homeassistant.DecisionIgnore, homeassistant.DecisionConfirm} {

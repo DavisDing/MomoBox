@@ -4,6 +4,9 @@ info:
   version: 0.1.0
   description: |
     受保护请求按当前账号、会话及家庭重新核验。HA 请求还须完成本机设备绑定。限流响应带 Retry-After 秒数。
+    同库实例共享限流计数。受保护操作按账号和设备计数。登录、注册和续签另计来源地址。
+    MOMO_TRUSTED_PROXIES 可选，逗号分隔可信反代 IP 或 CIDR。默认忽略转发头。
+    仅当直连来源受信时从右向左解析 X-Forwarded-For，遇到第一个非可信地址即停止。
     MomoBox 必选家庭 NAS 后端 API。设备和同步由 App 自动初始化；AI/OCR 通过受控后端执行，手机仅选择 NAS 允许的模型别名。Home Assistant 为可选家庭服务。
 servers:
   - url: /api/v1
@@ -233,6 +236,7 @@ paths:
   /auth/logout:
     post:
       tags: [auth]
+      description: 核对当前账号、设备和会话后撤销整个登录会话，包含同一会话并发轮换的后继令牌。其他独立登录保留。
       requestBody:
         required: true
         content:
@@ -1836,7 +1840,7 @@ paths:
   /home-assistant/linkage-suggestions:
     get:
       tags: [home-assistant]
-      description: 按可选状态查看家庭耗材联动建议。普通成员须有主实体和程序来源的查看权限。
+      description: 按可选状态查看家庭耗材联动建议。所有角色均排除已隐藏或仅供管理的主实体和程序来源。普通成员还须具备两者的查看权限。
       parameters:
         - name: status
           in: query
@@ -1856,7 +1860,7 @@ paths:
   /home-assistant/linkage-suggestions/{suggestion_id}/resolve:
     post:
       tags: [home-assistant]
-      description: 在事务中复核建议查看权限，确认尝试扣减耗材或忽略建议，回执给出实际状态。
+      description: 确认与忽略均在事务中复核与列表一致的实体权限及隐藏、仅管理状态，回执给出实际状态。
       parameters:
         - name: suggestion_id
           in: path

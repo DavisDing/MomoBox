@@ -169,9 +169,14 @@ def sync_token(port, *, check_sessions=False):
         )
         pull_once(conn, login["access_token"])
         if check_sessions:
+            rotated = api(conn, "/api/v1/auth/refresh", method="POST",
+                          payload={"refresh_token": bound["refresh_token"]})
             api(conn, "/api/v1/auth/logout", method="POST", token=token, status=204,
                 payload={"refresh_token": bound["refresh_token"]})
             api(conn, "/api/v1/me", token=token, status=401)
+            api(conn, "/api/v1/me", token=rotated["access_token"], status=401)
+            api(conn, "/api/v1/auth/refresh", method="POST", status=401,
+                payload={"refresh_token": rotated["refresh_token"]})
             api(conn, "/api/v1/me", token=login["access_token"])
             api(conn, "/api/v1/auth/logout-all", method="POST", token=login["access_token"],
                 payload={"confirm": True}, status=204)

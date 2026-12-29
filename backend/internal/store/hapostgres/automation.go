@@ -396,15 +396,21 @@ const visibleSuggestion = ` AND EXISTS (
     SELECT 1 FROM ha_linkage_rules r
     JOIN family_members m ON m.family_id = r.family_id AND m.user_id = $2::uuid AND m.deleted_at IS NULL
     WHERE r.id = s.rule_id AND r.family_id = s.family_id AND r.deleted_at IS NULL
-      AND (m.role IN ('owner','admin') OR (m.role = 'member' AND NOT EXISTS (
+      AND m.role IN ('owner','admin','member')
+      AND NOT EXISTS (
           SELECT 1 FROM unnest(ARRAY[r.entity_id, r.program_entity_id]) AS source(id)
           WHERE source.id IS NOT NULL AND NOT EXISTS (
-              SELECT 1 FROM ha_effective_permissions p
-              JOIN ha_entities e ON e.family_id = p.family_id AND e.id = p.entity_id
-              WHERE p.family_id = r.family_id AND p.entity_id = source.id AND p.user_id = m.user_id
-                AND p.can_view AND e.integration_id = r.integration_id AND e.is_visible AND e.deleted_at IS NULL
+              SELECT 1 FROM ha_entities e
+              WHERE e.id = source.id AND e.family_id = r.family_id AND e.integration_id = r.integration_id
+                AND e.is_visible AND e.deleted_at IS NULL
+                AND COALESCE(e.current_attributes #>> '{layout,hidden}', 'false') = 'false'
+                AND COALESCE(e.current_attributes #>> '{source,management_only}', 'false') = 'false'
+                AND (m.role IN ('owner','admin') OR EXISTS (
+                    SELECT 1 FROM ha_effective_permissions p
+                    WHERE p.family_id = e.family_id AND p.entity_id = e.id AND p.user_id = m.user_id AND p.can_view
+                ))
           )
-      )))
+      )
 )`
 
 func (r *AutomationRepository) ListLinkageSuggestions(ctx context.Context, familyID, actorID string, status homeassistant.LinkageSuggestionStatus) ([]homeassistant.LinkageSuggestion, error) {

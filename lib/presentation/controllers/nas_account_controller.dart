@@ -365,7 +365,8 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool allDevices = false}) async {
+    if (state.status == NasAccountStatus.signingOut) return;
     final revision = ++_sessionRevision;
     final authService = _authService;
     state = state.copyWith(
@@ -379,12 +380,16 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     }
 
     try {
-      await authService.logout();
+      await authService.logout(allDevices: allDevices);
       if (_isCurrentSession(revision)) _setSignedOut();
     } catch (error) {
-      // The auth service clears local credentials even when remote logout
-      // fails. Keep the UI signed out while surfacing the safe error.
-      if (_isCurrentSession(revision)) _setSignedOut(_messageFor(error));
+      if (!_isCurrentSession(revision)) return;
+      if (error is NasCredentialsException) {
+        _setSignedOut('无法确认本机凭据已清除，请检查安全存储并重新登录后退出所有设备。');
+        return;
+      }
+      final scope = allDevices ? '所有设备' : '本次登录';
+      _setSignedOut('本机已退出，未能确认 NAS 已注销$scope。请联网后重新登录并选择“退出所有设备”。');
     }
   }
 

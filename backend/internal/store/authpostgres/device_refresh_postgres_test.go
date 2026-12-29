@@ -87,12 +87,14 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 VALUES ($1,$2,$3,$4,$5)`, initial.ID, user, []byte(initial.TokenHash), now, initial.ExpiresAt); err != nil {
 		t.Fatal(err)
 	}
-	raw, err = os.ReadFile("../../../migrations/0015_session_revocation.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"0015_session_revocation.sql", "0016_session_scope_and_limits.sql"} {
+		raw, err = os.ReadFile("../../../migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	legacy, err := repository.FindByHash(ctx, initial.TokenHash)
 	if err != nil || legacy.SessionID != initial.ID {

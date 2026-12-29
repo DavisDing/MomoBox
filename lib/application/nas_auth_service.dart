@@ -58,6 +58,7 @@ class NasAuthService {
   bool _abandoned = false;
   bool _signingOut = false;
   Future<NasAuthSnapshot>? _refreshInFlight;
+  Future<NasAuthResponse>? _pendingRotation;
 
   NasAuthSnapshot get snapshot => _snapshot;
   bool get isAuthenticated => _snapshot.isAuthenticated;
@@ -71,6 +72,7 @@ class NasAuthService {
   void cancelPending() {
     _sessionGeneration++;
     _refreshInFlight = null;
+    _pendingRotation = null;
     _apiClient.setAccessToken(null);
     _snapshot = const NasAuthSnapshot.signedOut();
   }
@@ -88,6 +90,7 @@ class NasAuthService {
     final generation = ++_sessionGeneration;
     _signingOut = false;
     _refreshInFlight = null;
+    _pendingRotation = null;
     _apiClient.setAccessToken(null);
     _snapshot = const NasAuthSnapshot(status: NasAuthStatus.restoring);
     try {
@@ -155,6 +158,7 @@ class NasAuthService {
   int _beginSignIn() {
     _signingOut = false;
     _refreshInFlight = null;
+    _pendingRotation = null;
     _apiClient.setAccessToken(null);
     _snapshot = const NasAuthSnapshot(status: NasAuthStatus.signingIn);
     return ++_sessionGeneration;
@@ -191,10 +195,15 @@ class NasAuthService {
         _apiClient.setAccessToken(null);
         return _setSnapshot(const NasAuthSnapshot.signedOut());
       }
-      final response = await _apiClient.refresh(
+      final rotation = _apiClient.refresh(
         NasRefreshRequest(stored.refreshToken, deviceId: deviceId),
       );
-      return await _accept(response, generation);
+      _pendingRotation = rotation;
+      try {
+        return await _accept(await rotation, generation);
+      } finally {
+        if (identical(_pendingRotation, rotation)) _pendingRotation = null;
+      }
     } on NasApiError catch (error) {
       if (!_isCurrent(generation)) return _snapshot;
       if (error.isUnauthorized) return invalidateSession();
@@ -210,33 +219,67 @@ class NasAuthService {
   Future<NasAuthSnapshot> invalidateSession() async {
     final generation = ++_sessionGeneration;
     _refreshInFlight = null;
+    _pendingRotation = null;
     _apiClient.setAccessToken(null);
     _snapshot = const NasAuthSnapshot.signedOut();
     await _credentials.clearIfCurrent(isCurrent: () => _isCurrent(generation));
     return _snapshot;
   }
 
-  Future<void> logout() async {
-    if (_abandoned) return;
+  Future<void> logout({bool allDevices = false}) async {
+    if (_abandoned || _signingOut) return;
+    final pending = _pendingRotation;
+    final userId = _snapshot.user?.id;
     // Invalidate before the first await, not after the remote logout completes.
     _signingOut = true;
     final generation = ++_sessionGeneration;
     _refreshInFlight = null;
+    _pendingRotation = null;
     _apiClient.setAccessToken(null);
     _snapshot = const NasAuthSnapshot.signedOut();
     Object? failure;
+
+    Future<void> revoke(String access, String refresh) {
+      if (allDevices) return _apiClient.logoutAll(accessToken: access);
+      return _apiClient.logout(NasRefreshRequest(refresh), accessToken: access);
+    }
+
     try {
       final stored = await _credentials.readForServer(_apiClient.serverIdentity);
       if (!_isCurrent(generation)) return;
       await _credentials.clearIfCurrent(isCurrent: () => _isCurrent(generation));
       if (!_isCurrent(generation)) return;
-      if (stored != null) {
-        // Revoke using the captured credentials without reinstating a usable
-        // in-memory session while logout is awaiting its network response.
-        await _apiClient.logout(
-          NasRefreshRequest(stored.refreshToken),
-          accessToken: stored.accessToken,
-        );
+      if (stored == null && pending != null) {
+        // A rotation may have invalidated the storage commit marker already.
+        final pair = await pending;
+        if (!_isCurrent(generation)) return;
+        if (userId != null && pair.user.id != userId) {
+          throw NasApiError.invalidResponse();
+        }
+        await revoke(pair.accessToken, pair.refreshToken);
+        return;
+      }
+      if (stored == null || (userId != null && stored.userId != userId)) {
+        if (allDevices || userId != null) {
+          throw NasApiError(
+            kind: NasApiErrorKind.unauthorized,
+            message: '未能核对当前 NAS 账号。',
+          );
+        }
+        return;
+      }
+
+      // Never restore credentials to the client or secure storage. If the
+      // bearer expired, use one rotation solely to complete this revocation.
+      try {
+        await revoke(stored.accessToken, stored.refreshToken);
+      } on NasApiError catch (error) {
+        if (!error.isUnauthorized || !_isCurrent(generation)) rethrow;
+        final pair = await (pending ??
+            _apiClient.refresh(NasRefreshRequest(stored.refreshToken)));
+        if (!_isCurrent(generation)) return;
+        if (stored.userId != null && pair.user.id != stored.userId) rethrow;
+        await revoke(pair.accessToken, pair.refreshToken);
       }
     } catch (error) {
       failure = error;

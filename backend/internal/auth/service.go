@@ -16,7 +16,7 @@ type ServiceConfig struct {
 	AccessTokenTTL    time.Duration
 	RefreshTokenTTL   time.Duration
 	RefreshPepper     []byte
-	RefreshRetryAfter func(userID, deviceID string, now time.Time) int
+	RefreshRetryAfter func(ctx context.Context, userID, deviceID string, now time.Time) (int, error)
 }
 
 type Service struct {
@@ -174,7 +174,11 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (AuthResp
 		return empty, newError(CodeTokenExpired, "refresh token has expired")
 	}
 	if check := s.config.RefreshRetryAfter; check != nil {
-		if wait := check(record.UserID, record.DeviceID, now); wait > 0 {
+		wait, err := check(ctx, record.UserID, record.DeviceID, now)
+		if err != nil {
+			return empty, withCause(CodeUnavailable, "rate limit storage unavailable", err)
+		}
+		if wait > 0 {
 			return empty, &ServiceError{Code: CodeRateLimited, Message: "too many requests", RetryAfter: wait}
 		}
 	}
@@ -250,14 +254,13 @@ func (s *Service) Logout(ctx context.Context, claims AccessTokenClaims, request 
 		(record.DeviceID != "" && record.FamilyID != claims.FamilyID) {
 		return newError(CodeInvalidToken, "refresh token is invalid")
 	}
+	// A concurrent refresh may already have retired this exact token.
+	// The verified pair still identifies the same session, never a new login.
 	now := s.clock.Now()
-	if record.RevokedAt != nil {
-		return newError(CodeRefreshRevoked, "refresh token has been revoked")
-	}
 	if !record.ExpiresAt.After(now) {
 		return newError(CodeTokenExpired, "refresh token has expired")
 	}
-	return s.refresh.Revoke(ctx, hash, now)
+	return s.refresh.RevokeSession(ctx, claims.UserID, claims.SessionID, now)
 }
 
 func (s *Service) LogoutAll(ctx context.Context, claims AccessTokenClaims) error {
