@@ -71,6 +71,9 @@ func (c *Client) Test(ctx context.Context, baseURL, accessToken string) (homeass
 	}
 	switch status {
 	case http.StatusOK:
+		if strings.TrimSpace(config.Version) == "" {
+			return homeassistant.ConnectionResult{ErrorCode: "unavailable"}, nil
+		}
 		return homeassistant.ConnectionResult{Connected: true, ServerVersion: config.Version}, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return homeassistant.ConnectionResult{Connected: false, ErrorCode: "invalid_credentials"}, nil

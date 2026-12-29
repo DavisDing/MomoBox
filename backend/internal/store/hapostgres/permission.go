@@ -20,7 +20,7 @@ func NewPermissionRepository(db DB) *PermissionRepository {
 
 var _ homeassistant.PermissionRepository = (*PermissionRepository)(nil)
 
-func (r *PermissionRepository) Get(ctx context.Context, familyID, integrationID, entityID string, role homeassistant.Role) (homeassistant.EntityPermission, error) {
+func (r *PermissionRepository) Get(ctx context.Context, familyID, integrationID, entityID string, role homeassistant.Role, userID string) (homeassistant.EntityPermission, error) {
 	if err := requireDB(r.db); err != nil {
 		return homeassistant.EntityPermission{}, err
 	}
@@ -29,8 +29,14 @@ WHERE p.family_id = $1
   AND e.integration_id = $2
   AND e.entity_id = $3
   AND p.role = $4
+  AND (p.user_id IS NULL OR p.user_id = NULLIF($5::text, '')::uuid)
+  AND ($5::text = '' OR EXISTS (
+      SELECT 1 FROM family_members m WHERE m.family_id = p.family_id
+      AND m.user_id = NULLIF($5::text, '')::uuid AND m.role = p.role AND m.deleted_at IS NULL
+  ))
   AND p.deleted_at IS NULL
-  AND e.deleted_at IS NULL`, familyID, integrationID, entityID, string(role)))
+  AND e.deleted_at IS NULL
+ORDER BY p.user_id NULLS LAST LIMIT 1`, familyID, integrationID, entityID, string(role), userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return homeassistant.EntityPermission{}, notFound("Home Assistant entity permission", err)
 	}
@@ -72,6 +78,10 @@ func (r *PermissionRepository) Upsert(ctx context.Context, permission homeassist
 	if err := requireDB(r.db); err != nil {
 		return err
 	}
+	return upsertPermission(ctx, r.db, permission)
+}
+
+func upsertPermission(ctx context.Context, db querier, permission homeassistant.EntityPermission) error {
 	commands := make([]string, 0, len(permission.AllowedCommands))
 	for _, command := range permission.AllowedCommands {
 		if !homeassistant.IsAllowedCommand(command) {
@@ -83,23 +93,33 @@ func (r *PermissionRepository) Upsert(ctx context.Context, permission homeassist
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `
+	conflict := "(entity_id, role) WHERE user_id IS NULL"
+	if permission.UserID != "" {
+		conflict = "(entity_id, user_id) WHERE user_id IS NOT NULL"
+	}
+	result, err := db.ExecContext(ctx, `
+WITH member AS (
+    SELECT user_id FROM family_members WHERE family_id = $1
+      AND user_id = NULLIF($9::text, '')::uuid AND role = $4 AND deleted_at IS NULL FOR SHARE
+)
 INSERT INTO ha_entity_permissions (
     family_id, entity_id, role, can_view, can_control, allowed_commands,
-    created_at, updated_at, deleted_at
+    created_at, updated_at, deleted_at, user_id
 )
 SELECT $1, e.id, $4, $5, $6,
        ARRAY(SELECT jsonb_array_elements_text($7::jsonb)),
-       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL
+       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL, NULLIF($9::text, '')::uuid
 FROM ha_entities AS e
 WHERE e.family_id = $1
   AND e.integration_id = $2
   AND e.entity_id = $3
   AND e.deleted_at IS NULL
   AND ($8 = '' OR e.id::text = $8)
-ON CONFLICT (entity_id, role)
+  AND ($9::text = '' OR EXISTS (SELECT 1 FROM member))
+ON CONFLICT `+conflict+`
 DO UPDATE SET
     family_id = EXCLUDED.family_id,
+    role = EXCLUDED.role,
     can_view = EXCLUDED.can_view,
     can_control = EXCLUDED.can_control,
     allowed_commands = EXCLUDED.allowed_commands,
@@ -113,6 +133,7 @@ DO UPDATE SET
 		permission.CanControl,
 		commandsJSON,
 		permission.EntityRowID,
+		permission.UserID,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert Home Assistant entity permission: %w", err)
@@ -122,7 +143,7 @@ DO UPDATE SET
 
 const permissionSelect = `
 SELECT e.id::text, p.family_id::text, e.integration_id::text, e.entity_id, p.role,
-       p.can_view, p.can_control, to_json(p.allowed_commands)
+       p.can_view, p.can_control, to_json(p.allowed_commands), COALESCE(p.user_id::text, '')
 FROM ha_entity_permissions AS p
 JOIN ha_entities AS e
   ON e.id = p.entity_id AND e.family_id = p.family_id
@@ -141,6 +162,7 @@ func scanPermission(row scanner) (homeassistant.EntityPermission, error) {
 		&permission.CanView,
 		&permission.CanControl,
 		&commandsJSON,
+		&permission.UserID,
 	)
 	if err != nil {
 		return homeassistant.EntityPermission{}, err

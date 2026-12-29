@@ -96,7 +96,7 @@ type contractPermissionRepo struct {
 func permissionKey(familyID, integrationID, entityID string, role Role) string {
 	return familyID + "\x00" + integrationID + "\x00" + entityID + "\x00" + string(role)
 }
-func (r *contractPermissionRepo) Get(_ context.Context, familyID, integrationID, entityID string, role Role) (EntityPermission, error) {
+func (r *contractPermissionRepo) Get(_ context.Context, familyID, integrationID, entityID string, role Role, _ string) (EntityPermission, error) {
 	r.getFamilies = append(r.getFamilies, familyID)
 	value, ok := r.items[permissionKey(familyID, integrationID, entityID, role)]
 	if !ok { return EntityPermission{}, businessError(CodeNotFound, "permission not found", nil) }

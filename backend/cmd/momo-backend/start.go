@@ -27,7 +27,7 @@ func start(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Println("Checking database migrations; initializing an empty database or applying pending migrations.")
+	fmt.Println("Checking database migration history.")
 	migrationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	err = (platform.SQLMigrationRunner{
 		DatabaseURL:           cfg.DatabaseURL,

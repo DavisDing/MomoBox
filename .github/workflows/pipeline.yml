@@ -41,6 +41,9 @@ jobs:
       - name: Validate platform preparation script
         run: scripts/ci/test-prepare-flutter-platforms.sh
 
+      - name: Validate iOS runner retry policy
+        run: python3 scripts/ci/test_retry_ios_runner.py
+
       - name: Validate fixed Android release signing configuration
         run: python3 scripts/ci/test-android-release-signing.py
 

@@ -14,11 +14,11 @@
 - NAS backend：Go 1.22，CI 固定 Go 1.22.8。独立 Go 模块位于 `backend/`，PostgreSQL 部署基线为 19。
 - NAS deployment：标准 `deploy/nas/docker-compose.yaml` 运行后端和 PostgreSQL，`.env` 指定固定镜像。本地开发使用 `docker-compose.local-build.yaml`。外部库模板只运行后端。绿联单 YAML 直接配置连接串和外部网络，内部密钥保存在 `data/secrets.json`；运维工具支持显式 `ugreen` 模式。见 [NAS 运维入口](../deploy/nas/OPERATIONS.md)。
 - 数据库容器：默认和 `with-postgres` 固定 PostgreSQL 19.0 多架构镜像，使用新卷 `postgres19_data:/var/lib/postgresql`。显式备份、恢复和更新要求固定的 PG19 client，且与实际服务器主版本一致。后端 CI 使用 `postgres:latest` 测试服务，部署环境按模板和现场版本核对。
-- 2026-11-10 容器启动源码更新：Dockerfile 默认以 root 执行 `start`，在监听前复用 migration runner 初始化专属空库或执行缺失迁移，之后进入 `serve` 只读门禁；`schema-check` 仍只读。有对象但无台账、台账缺口/未知版本/名称或checksum异常拒绝自动处理。此条替代历史“默认启动不迁移”的现状描述；具体发布和NAS验收另行核对，不能由源码推断。
+- 容器默认以 root 执行 `start`，先只读核对迁移台账。台账匹配时直接进入 `serve` 的只读检查。仅初始化专属空库或执行缺失迁移时才开启迁移写事务并申请迁移锁。已有业务对象却缺少有效台账、历史缺口、未知版本、名称或校验和不符时停止启动。`schema-check` 保持只读。发布和 NAS 验收另行核对。
 - 2026-11-11 默认端口源码更新：后端监听 `0.0.0.0:18473`，Docker EXPOSE 及四套 Compose 的容器端口统一18473，默认宿主映射 `18473:18473`；健康检查读取同一HTTP_ADDR。旧部署需同步调整原HTTP_ADDR、映射及宿主端口设置，保存的App连接地址不自动修改；发布和现场验收另行记录。
 - State：flutter_riverpod
 - Routing：go_router
-- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0013`，wire schema/protocol 1/1。`0013` 为商品图片、OCR 和删除记录建立家庭增量游标。
+- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0014`，wire schema/protocol 1/1。`0013` 为商品图片、OCR 和删除记录建立家庭增量游标。
 - Local notifications：flutter_local_notifications + timezone
 - Barcode / OCR：mobile_scanner；OCR由NAS Tesseract执行，手机仅暂存/上传/缓存结果（无MLKit依赖）
 - AI：NAS Compose配置兼容网关（含LiteLLM）、密钥和允许模型；手机仅选择模型别名，通过认证NAS接口调用
@@ -95,6 +95,7 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 助手文字和图片问答通过 NAS 转发 Chat Completions 或 Responses 的 SSE 文字增量，能力标志为 `ai_streaming`。持久化回执后才发送最终结果，临时预览不写入 App 历史，结构化结果继续走原有校验与确认流程。反向代理需允许 SSE 实时转发。
 
 - 助手会话菜单提供家庭资料、采购价格、家居事件与保养。支持按家庭日期核算多日菜单缺料，当前库存及待购记录参与核对。采购价格保存独立小票和明细，以整数最小货币单位记录金额。
+- HA 权限按账号优先、角色默认生效（NAS 迁移 `0014`）。权限设置页按设备组织功能。家庭创建者和管理员可通过文字助手查询、逐次确认新增单个家庭账号的权限。管理目录仅用于本机展示与 NAS 核对，不进入模型上下文。见 DESIGN 第 72 节。
 - 家庭创建者和管理员可配置耗材组、配方及程序联动。HA 订阅观察到完整洗衣周期后生成待确认建议。空调风速和媒体音量命令需要角色单独授权。配置与权限见 [HA 联动说明](nas/07-home-assistant-linkage.md)。
 - 「提醒日历」可导出 ICS。Android 可通过系统编辑器逐条添加日程，iOS 使用文件。关于页可打开 Flutter 第三方许可列表。
 
@@ -109,7 +110,7 @@ App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及�
 - 先读取 docs 和当前代码，再修改；
 - 小范围修改，保护已确认 UI；
 - Controller 不堆业务，业务规则放 Application/Domain；
-- 开发阶段的结构改动可直接更新初始化定义并用新库验证。NAS 启动继续严格核对台账和 SQL 校验和；
+- NAS 已发布的迁移文件按 DESIGN 第 71 节保留原名和原始字节。升级只追加迁移，启动严格核对台账和 SQL 校验和。
 - 不把 Mock 当真实能力，不伪造测试结果；
 - 本机没有 Flutter 时不得声称已通过 analyze/test/build；应标记 `NOT_EXECUTED`，交给 GitHub Actions 验证。
 
@@ -126,6 +127,8 @@ GitHub Actions 使用 `.github/workflows/pipeline.yml` 执行验证及发布，`
 6. `flutter test`；
 7. Android debug build；
 8. 后端执行 Go 测试、PostgreSQL 回归及当前镜像的空库初始化、登录、设备绑定和同步烟测；Flutter、iOS 与后端验证通过后，构建 APK/AAB、NAS 模板及 SHA256，随后发布 GHCR 镜像和 GitHub Release。
+
+`retry-ios-runner.yml` 仅处理本仓库 `main` 当前推送的主流水线失败。准备、Flutter 和后端通过后，若 iOS 任务未执行任何步骤且 GitHub 注释明确指向托管运行器分配失败，可对同一次运行的 iOS 任务申请重试（含首次最多三次，手动重跑也计入次数）。iOS 实际构建成功后才可继续打包和发布。重试规则的回归用例由主流水线准备阶段执行。
 
 本地安装验证以 GitHub Release 的 Android APK 为准，重点检查首次启动、入库、条码识别与失败回退、图片/NAS OCR、AI 发送确认与草稿确认、日期计算、消耗、提醒权限、采购勾选入库和备份恢复。
 

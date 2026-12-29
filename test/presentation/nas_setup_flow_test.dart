@@ -8,6 +8,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:momo_box/application/ai_assistant_service.dart';
+import 'package:momo_box/application/ai_conversation_store.dart';
 import 'package:momo_box/application/nas_connection_service.dart';
 import 'package:momo_box/application/settings_service.dart';
 import 'package:momo_box/core/database/app_database.dart';
@@ -16,6 +18,7 @@ import 'package:momo_box/domain/models/nas_models.dart';
 import 'package:momo_box/presentation/controllers/nas_account_controller.dart';
 import 'package:momo_box/presentation/controllers/nas_setup_controller.dart';
 import 'package:momo_box/presentation/controllers/providers.dart';
+import 'package:momo_box/presentation/screens/assistant_screen.dart';
 import 'package:momo_box/presentation/screens/home_assistant_settings_screen.dart';
 import 'package:momo_box/presentation/screens/nas_settings_screen.dart';
 import 'package:momo_box/presentation/screens/settings_screen.dart';
@@ -275,6 +278,7 @@ void main() {
     (null, false),
     (null, true),
     ('member', false),
+    ('admin', false),
     ('owner', false),
   ]) {
     testWidgets(
@@ -326,7 +330,12 @@ void main() {
         final save = tester.widget<FilledButton>(
           find.widgetWithText(FilledButton, '保存配置'),
         );
-        expect(save.onPressed != null, role == 'owner');
+        final probe = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey('ha-test-connection')),
+        );
+        final mayManage = role == 'owner' || role == 'admin';
+        expect(save.onPressed != null, mayManage);
+        expect(probe.onPressed != null, mayManage);
         if (role == null) {
           expect(haCalls, 0);
           expect(find.textContaining('创建或加入家庭'), findsWidgets);
@@ -356,6 +365,180 @@ void main() {
       },
     );
   }
+  testWidgets('HA 首次配置先测试，测试中禁止重复请求，改动令牌清除结果', (tester) async {
+    final gate = Completer<void>();
+    final posts = <http.Request>[];
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('owner-session');
+      if (path.endsWith('/families/current')) return _family();
+      if (path.endsWith('/families/members')) return _json({'members': []});
+      if (path.endsWith('/devices')) return _json({'devices': []});
+      if (path.contains('/home-assistant/') && request.method != 'GET') {
+        posts.add(request);
+      }
+      if (path.endsWith('/integrations')) return _json({'integrations': []});
+      if (path.endsWith('/connection-test')) {
+        await gate.future;
+        return _json({'connected': true, 'checked_at': '2026-12-29T01:00:00Z'});
+      }
+      return _json({}, 404);
+    });
+    await fixture.login();
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(overrides: [
+      settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
+      nasConnectionServiceProvider.overrideWithValue(fixture.connection),
+      nasAccountProvider.overrideWith((ref) => fixture.account),
+    ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(
+      of: find.byKey(const ValueKey('ha-connection-form')),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(fields.at(0), '');
+    await tester.enterText(fields.at(1), 'http://ha.local:8123');
+    await tester.enterText(fields.at(2), 'temporary-ha-token');
+    final testButton = find.byKey(const ValueKey('ha-test-connection'));
+    await tester.ensureVisible(testButton);
+    await tester.pumpAndSettle();
+    await tester.tap(testButton);
+    await tester.pump();
+    expect(find.text('测试中'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(testButton).onPressed, isNull);
+    final save = find.byKey(const ValueKey('ha-save-connection'));
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(posts.single.url.path, '/api/v1/home-assistant/connection-test');
+    expect(jsonDecode(posts.single.body), {
+      'base_url': 'http://ha.local:8123', 'access_token': 'temporary-ha-token',
+    });
+    expect(find.text('连接成功，当前输入尚未保存。'), findsOneWidget);
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+    final scope = ProviderScope.containerOf(tester.element(testButton), listen: false);
+    expect(scope.read(smartHomeControllerProvider).integrations, isEmpty);
+    await tester.enterText(fields.at(2), 'bad');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ha-connection-test-result')), findsNothing);
+    await tester.ensureVisible(testButton);
+    await tester.pumpAndSettle();
+    await tester.tap(testButton);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入有效的长期访问令牌。'), findsOneWidget);
+    expect(posts, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await fixture.close(disposeAccount: false);
+  });
+
+  testWidgets('同一台设备的开关和只读功能共用权限卡，助手按编号确认后才提交', (tester) async {
+    final writes = <Map<String, dynamic>>[];
+    final features = [
+      for (final (id, name, control) in [('switch.socket', '插座电源', true), ('sensor.power', '用电功率', false)])
+        {
+          'id': 'row-$id', 'integration_id': 'ha', 'entity_id': id, 'domain': id.split('.').first,
+          'device_id': 'device', 'device_name': '书房插座', 'is_visible': true,
+          'is_controllable': control, 'capabilities': [if (control) 'on_off'],
+          'card': 'device/device', 'device': '书房插座', 'area': '书房',
+          'name': name, 'view': false, 'control': false, 'commands': [if (control) 'turn_on'],
+        },
+    ];
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('owner-session');
+      if (path.endsWith('/families/current')) return _family();
+      if (path.endsWith('/families/members')) return _json({'members': [
+        for (final (id, name) in [('alice', '小明'), ('bob', '小红')])
+          {'id': id, 'nickname': name, 'email': '$id@example.com', 'role': 'member',
+           'joined_at': '2026-11-11T00:00:00Z'},
+      ]});
+      if (path.endsWith('/devices')) return _json({'devices': []});
+      if (path.endsWith('/integrations')) {
+        return _json({'integrations': [{
+          'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
+          'status': 'healthy', 'created_at': '2026-11-12T00:00:00Z',
+        }]});
+      }
+      if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
+      if (path.endsWith('/catalog')) return _json({'entities': features});
+      if (path.endsWith('/entities')) return _json({'entities': []});
+      if (path.endsWith('/permissions')) return _json({'permissions': []});
+      if (path.endsWith('/permission-grants')) {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        if (body['operation'] == 'preview') return _json({
+          'target': {'user_id': 'alice', 'nickname': '小明', 'email': 'alice@example.com', 'role': 'member'},
+          'revision': 'a' * 64, 'features': features, 'applied': 0,
+        });
+        writes.add(body);
+        return _json({'applied': 2});
+      }
+      for (final name in ['groups', 'recipes', 'rules', 'suggestions']) {
+        if (path.endsWith('-$name')) return _json({name: []});
+      }
+      return _json({}, 404);
+    });
+    await fixture.login();
+    fixture.settingsRepository.values['ai_assistant_context_consent_backend_v2'] = 'true';
+    await tester.binding.setSurfaceSize(const Size(430, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final service = _GrantAssistant();
+    await tester.pumpWidget(ProviderScope(overrides: [
+      databaseProvider.overrideWithValue(db),
+      settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
+      nasConnectionServiceProvider.overrideWithValue(fixture.connection),
+      nasAccountProvider.overrideWith((ref) => fixture.account),
+      nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
+      selectedAiModelProvider.overrideWith((ref) => Stream.value(null)),
+      aiAssistantServiceProvider.overrideWithValue(service),
+    ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('ha-device-ha/device/device'));
+    expect(card, findsOneWidget);
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('书房插座'));
+    await tester.pumpAndSettle();
+    expect(find.text('插座电源'), findsOneWidget);
+    expect(find.text('用电功率'), findsOneWidget);
+    unawaited(Navigator.of(tester.element(card)).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const AssistantScreen()),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> ask(String question) async {
+      await tester.enterText(find.byType(TextField), question);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await ask('小明有哪些未授权设备？');
+    expect(find.textContaining('1. 书房插座'), findsOneWidget);
+    expect(fixture.settingsRepository.values[AiConversationStore.storageKey], isNot(contains('书房插座')));
+    const grant = '授权第1台并允许控制';
+    await ask(grant);
+    expect(find.text('确认设备授权'), findsOneWidget);
+    expect(writes, isEmpty);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(writes, isEmpty);
+    await ask(grant);
+    await tester.tap(find.text('确认执行'));
+    await tester.pumpAndSettle();
+    expect(writes.single['user_id'], 'alice');
+    expect(writes.single.containsKey('role'), isFalse);
+    expect(service.history, isNot(contains('alice@example.com')));
+    expect(writes.single['ids'], ['row-switch.socket', 'row-sensor.power']);
+    expect(service.history, isNot(contains('书房插座')));
+    expect(fixture.settingsRepository.values[AiConversationStore.storageKey], contains('更新 2 项设备权限'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await fixture.close(disposeAccount: false);
+  });
+
   testWidgets('owner can grant a newly discovered entity without borrowing another role permission', (tester) async {
     final grants = <String, Map<String, dynamic>>{};
     final writes = <Map<String, dynamic>>[];
@@ -436,6 +619,7 @@ void main() {
     await tester.tap(find.text('允许查看状态'));
     await tester.pumpAndSettle();
     expect(writes.single['role'], 'owner');
+    expect(writes.single['user_id'], 'user');
     expect(writes.single['can_view'], isTrue);
     await tester.ensureVisible(control);
     await tester.pumpAndSettle();
@@ -454,7 +638,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(roles);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('普通成员').last);
+    await tester.tap(find.text('角色默认 · 普通成员').last);
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(view).value, isFalse);
     expect(writes, hasLength(3));
@@ -649,6 +833,23 @@ NasSetupController _setupController(_Fixture fixture, AppDatabase db) =>
       importReader: () => null,
       cleanLocalMedia: () async => fail('must not reset local media'),
     );
+
+class _GrantAssistant implements AiAssistantService {
+  String history = '';
+
+  @override
+  Future<String> ask(String question, List<ChatMessage> history, {
+    String? requestToken, void Function()? assertCurrent, void Function(String)? onText,
+  }) async {
+    this.history = history.map((m) => m.content).join();
+    return question.contains('哪些')
+        ? '{"reply":"","haPermissions":{"account":"小明","access":"query","targets":[]}}'
+        : '{"reply":"","haPermissions":{"account":"previous","access":"control","targets":["1"]}}';
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _Fixture {
   _Fixture(Future<http.Response> Function(http.Request) handler, {

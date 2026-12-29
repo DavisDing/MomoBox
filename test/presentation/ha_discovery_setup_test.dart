@@ -17,11 +17,22 @@ class _Fixture {
   String? failure;
   int saves = 0;
   int discoveries = 0;
+  String? probeError;
   final requests = <http.Request>[];
   final permissions = <Map<String, dynamic>>[];
   late final client = NasApiClient('https://nas.example', client: MockClient((request) async {
     requests.add(request);
     final path = request.url.path;
+    if (path.endsWith('/connection-test')) {
+      if (probeError == 'HA_UNAVAILABLE') {
+        return _json({'error': {'code': probeError, 'message': 'private upstream detail'}}, 503);
+      }
+      return _json({
+        'connected': probeError == null,
+        'checked_at': '2026-12-29T01:00:00Z',
+        if (probeError != null) 'error_code': probeError,
+      });
+    }
     if (discoveries > 0 && failure != null && path.endsWith('/$failure')) {
       return _json({'error': {'code': 'UNAVAILABLE', 'message': 'offline'}}, 503);
     }
@@ -76,6 +87,66 @@ class _Fixture {
 }
 
 void main() {
+  test('首次配置可先测试，不创建集成、不发现设备、不更新在线状态', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.close);
+    final controller = fixture.controller;
+    await controller.refresh();
+    final before = controller.state;
+    fixture.requests.clear();
+    final result = await controller.probeConnection(
+      baseUrl: Uri.parse('http://new.local:8123/'),
+      accessToken: ' temporary-ha-token ',
+    );
+    expect(result.connected, isTrue);
+    expect(result.message, contains('尚未保存'));
+    final request = fixture.requests.single;
+    expect(request.method, 'POST');
+    expect(request.url.path, '/api/v1/home-assistant/connection-test');
+    expect(request.url.hasQuery, isFalse);
+    expect(jsonDecode(request.body), {
+      'base_url': 'http://new.local:8123', 'access_token': 'temporary-ha-token',
+    });
+    expect(controller.state, same(before));
+    expect(fixture.saves, 0);
+    expect(fixture.discoveries, 0);
+  });
+
+  test('仅原地址留空时可用已存令牌，输入新令牌后不回退，失败不改变原连接', () async {
+    final fixture = _Fixture()..saved = true;
+    addTearDown(fixture.close);
+    final controller = fixture.controller;
+    await controller.refresh();
+    final before = controller.state;
+    final original = before.activeIntegration!.baseUrl;
+    final other = Uri.parse('https://new.local');
+    fixture.requests.clear();
+    final missing = await controller.probeConnection(baseUrl: other, accessToken: '');
+    expect(missing.connected, isFalse);
+    expect(fixture.requests, isEmpty);
+    final saved = await controller.probeConnection(baseUrl: original, accessToken: '');
+    expect(saved.connected, isTrue);
+    expect(jsonDecode(fixture.requests.single.body), {
+      'base_url': 'http://ha.local:8123', 'integration_id': 'ha',
+    });
+    fixture.probeError = 'invalid_credentials';
+    final denied = await controller.probeConnection(baseUrl: original, accessToken: 'replacement-ha-token');
+    expect(denied.connected, isFalse);
+    expect(denied.message, contains('令牌'));
+    expect(jsonDecode(fixture.requests.last.body), {
+      'base_url': 'http://ha.local:8123', 'access_token': 'replacement-ha-token',
+    });
+    fixture.probeError = 'HA_UNAVAILABLE';
+    final offline = await controller.probeConnection(baseUrl: other, accessToken: 'another-ha-token');
+    expect(offline.connected, isFalse);
+    expect(offline.message, contains('NAS 无法连接 HA'));
+    expect(offline.message, isNot(contains('private upstream detail')));
+    expect(fixture.requests, hasLength(3));
+    expect(controller.state, same(before));
+    expect(fixture.saves, 0);
+    expect(fixture.discoveries, 0);
+  });
+
   test('发现预览和布局更新不发送控制或授予权限，提交只用目录版本', () async {
     final fixture = _Fixture()..saved = true;
     addTearDown(fixture.close);

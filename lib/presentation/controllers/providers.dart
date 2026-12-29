@@ -520,6 +520,7 @@ final smartHomeControllerProvider =
       return SmartHomeController(
         ref.watch(nasSmartHomeRepositoryProvider),
         nasAddress: serverUrl,
+        userId: ref.watch(nasAccountProvider.select((account) => account.auth.user?.id)),
         assertWritable: ref.watch(nasWriteAccessGuardProvider),
         role: ref.watch(
           nasAccountProvider.select(

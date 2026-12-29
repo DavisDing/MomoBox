@@ -29,6 +29,14 @@ type IntegrationDTO struct {
 	Enabled       bool
 }
 
+// ConnectionProbe uses either the supplied token or an existing integration
+// at the same address. A supplied token never falls back to stored credentials.
+type ConnectionProbe struct {
+	BaseURL       string
+	AccessToken   *string
+	IntegrationID *string
+}
+
 type ConnectionTestDTO struct {
 	Connected     bool
 	CheckedAt     time.Time
@@ -100,6 +108,7 @@ type CommandDTO struct {
 }
 
 type PermissionRequest struct {
+	UserID          string
 	IntegrationID   string
 	EntityID        string
 	Role            Role
@@ -109,6 +118,7 @@ type PermissionRequest struct {
 }
 
 type PermissionDTO struct {
+	UserID          string
 	IntegrationID   string
 	EntityID        string
 	Role            Role

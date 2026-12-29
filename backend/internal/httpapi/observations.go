@@ -61,7 +61,7 @@ func (h *Handler) haObservations(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		result, err := h.deps.HAEvents.ObservationReport(r.Context(), c.FamilyID, c.Role, date)
+		result, err := h.deps.HAEvents.ObservationReport(r.Context(), c.FamilyID, c.UserID, date)
 		if err != nil {
 			householdError(w, r, err)
 			return
@@ -93,7 +93,7 @@ func (h *Handler) haObservations(w http.ResponseWriter, r *http.Request) {
 			householdError(w, r, processing.ErrInvalid)
 			return
 		}
-		saved, err := h.deps.HAEvents.SaveObservationRule(r.Context(), c.FamilyID, c.Role, input)
+		saved, err := h.deps.HAEvents.SaveObservationRule(r.Context(), c.FamilyID, c.UserID, input)
 		if err != nil {
 			householdError(w, r, err)
 			return
@@ -128,7 +128,7 @@ func (h *Handler) haMaintenance(w http.ResponseWriter, r *http.Request) {
 		householdError(w, r, processing.ErrInvalid)
 		return
 	}
-	saved, err := h.deps.HAEvents.CompleteMaintenance(r.Context(), c.FamilyID, c.Role, input.MaintenanceRequest, input.ID)
+	saved, err := h.deps.HAEvents.CompleteMaintenance(r.Context(), c.FamilyID, c.UserID, input.MaintenanceRequest, input.ID)
 	if err != nil {
 		householdError(w, r, err)
 		return

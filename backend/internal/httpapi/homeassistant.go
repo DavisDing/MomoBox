@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,6 +40,7 @@ type commandJSON struct {
 }
 
 type permissionJSON struct {
+	UserID          json.RawMessage         `json:"user_id,omitempty"`
 	IntegrationID   string                  `json:"integration_id"`
 	EntityID        string                  `json:"entity_id"`
 	Role            homeassistant.Role      `json:"role"`
@@ -116,6 +118,7 @@ type commandResponseJSON struct {
 }
 
 type permissionResponseJSON struct {
+	UserID          string                  `json:"user_id,omitempty"`
 	IntegrationID   string                  `json:"integration_id"`
 	EntityID        string                  `json:"entity_id"`
 	Role            homeassistant.Role      `json:"role"`
@@ -144,7 +147,7 @@ func entityResponse(value homeassistant.EntityDTO) entityJSON {
 }
 
 func permissionResponse(value homeassistant.PermissionDTO) permissionResponseJSON {
-	return permissionResponseJSON{IntegrationID: value.IntegrationID, EntityID: value.EntityID, Role: value.Role, CanView: value.CanView, CanControl: value.CanControl, AllowedCommands: value.AllowedCommands}
+	return permissionResponseJSON{UserID: value.UserID, IntegrationID: value.IntegrationID, EntityID: value.EntityID, Role: value.Role, CanView: value.CanView, CanControl: value.CanControl, AllowedCommands: value.AllowedCommands}
 }
 
 func requiredIntegrationID(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -248,6 +251,32 @@ func (h *Handler) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeNoContent(w)
+}
+
+func (h *Handler) probeConnection(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPost) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		BaseURL       string  `json:"base_url"`
+		AccessToken   *string `json:"access_token"`
+		IntegrationID *string `json:"integration_id"`
+	}
+	if !h.decodeJSON(w, r, &input) {
+		return
+	}
+	value, err := h.deps.HomeAssistant.ProbeConnection(r.Context(), actor, homeassistant.ConnectionProbe{
+		BaseURL: input.BaseURL, AccessToken: input.AccessToken, IntegrationID: input.IntegrationID,
+	})
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, connectionTestJSON{Connected: value.Connected, CheckedAt: value.CheckedAt, ErrorCode: value.ErrorCode})
 }
 
 func (h *Handler) testIntegration(w http.ResponseWriter, r *http.Request) {
@@ -435,6 +464,26 @@ func (h *Handler) executeCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, commandResponseJSON{Accepted: value.Accepted, EntityID: value.EntityID, Command: value.Command, ExecutedAt: value.ExecutedAt, State: stateResponse(value.State)})
 }
 
+func (h *Handler) reviewGrants(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPost) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	if !ok {
+		return
+	}
+	var input homeassistant.GrantRequest
+	if !h.decodeJSON(w, r, &input) {
+		return
+	}
+	result, err := h.deps.HomeAssistant.ReviewGrants(r.Context(), actor, input)
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (h *Handler) listPermissions(w http.ResponseWriter, r *http.Request) {
 	if !h.method(w, r, http.MethodGet) || !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
 		return
@@ -467,7 +516,12 @@ func (h *Handler) updatePermission(w http.ResponseWriter, r *http.Request) {
 	if !h.decodeJSON(w, r, &input) {
 		return
 	}
-	value, err := h.deps.HomeAssistant.UpdatePermission(r.Context(), actor, homeassistant.PermissionRequest{IntegrationID: input.IntegrationID, EntityID: input.EntityID, Role: input.Role, CanView: input.CanView, CanControl: input.CanControl, AllowedCommands: input.AllowedCommands})
+	var userID string
+	if input.UserID != nil && (json.Unmarshal(input.UserID, &userID) != nil || strings.TrimSpace(userID) == "") {
+		writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id must identify an account", nil)
+		return
+	}
+	value, err := h.deps.HomeAssistant.UpdatePermission(r.Context(), actor, homeassistant.PermissionRequest{UserID: userID, IntegrationID: input.IntegrationID, EntityID: input.EntityID, Role: input.Role, CanView: input.CanView, CanControl: input.CanControl, AllowedCommands: input.AllowedCommands})
 	if err != nil {
 		h.serviceError(w, r, err)
 		return

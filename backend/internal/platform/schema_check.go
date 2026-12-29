@@ -34,19 +34,9 @@ func CheckMigrationSchema(ctx context.Context, directory string, read func(conte
 	for _, file := range files {
 		known[file.version] = file
 	}
-	seen := make(map[int64]bool, len(records))
-	for _, record := range records {
-		file, ok := known[record.Version]
-		if !ok {
-			return fmt.Errorf("%w: version %d", ErrUnknownAppliedMigration, record.Version)
-		}
-		if seen[record.Version] {
-			return fmt.Errorf("%w: recorded version %d", ErrDuplicateMigrationVersion, record.Version)
-		}
-		if err := validateMigrationRecord(record, file); err != nil {
-			return err
-		}
-		seen[record.Version] = true
+	seen, err := validateMigrationHistory(records, known, false)
+	if err != nil {
+		return err
 	}
 	for _, file := range files {
 		if !seen[file.version] {
@@ -60,6 +50,10 @@ func CheckMigrationSchema(ctx context.Context, directory string, read func(conte
 // In particular, a missing schema_migrations table must fail rather than create
 // a new table and accidentally bless a restore or an uninitialized database.
 func ReadMigrationSchema(ctx context.Context, db *sql.DB) ([]MigrationRecord, error) {
+	return readMigrationSchema(ctx, db, false)
+}
+
+func readMigrationSchema(ctx context.Context, db *sql.DB, startup bool) ([]MigrationRecord, error) {
 	if db == nil {
 		return nil, errors.New("database is not configured")
 	}
@@ -68,7 +62,20 @@ func ReadMigrationSchema(ctx context.Context, db *sql.DB) ([]MigrationRecord, er
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT version, name, checksum FROM schema_migrations ORDER BY version`)
+	query := `SELECT version, name, checksum FROM schema_migrations ORDER BY version`
+	if startup {
+		// Bootstrap targets public even when the connection overrides search_path.
+		// Only a missing table may defer to the locked empty-database check.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL`).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, nil
+		}
+		query = `SELECT version, name, checksum FROM public.schema_migrations ORDER BY version`
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

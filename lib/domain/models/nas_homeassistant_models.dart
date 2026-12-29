@@ -63,6 +63,24 @@ class NasHaIntegration {
   }
 }
 
+class NasHaConnectionProbe {
+  const NasHaConnectionProbe.draft(this.baseUrl, String token)
+      : _token = token, _integrationId = null;
+
+  NasHaConnectionProbe.saved(NasHaIntegration integration)
+      : baseUrl = integration.baseUrl, _integrationId = integration.id, _token = null;
+
+  final Uri baseUrl;
+  final String? _token;
+  final String? _integrationId;
+
+  Map<String, dynamic> toJson() => {
+    'base_url': _validatedBaseUrl(baseUrl.toString()).toString(),
+    if (_token case final token?) 'access_token': _validatedAccessToken(token),
+    if (_integrationId != null) 'integration_id': _integrationId,
+  };
+}
+
 class NasHaConnectionTestResult {
   const NasHaConnectionTestResult({
     required this.connected,
@@ -430,6 +448,7 @@ class NasHaEntityPermission {
     required this.integrationId,
     required this.entityId,
     required this.role,
+    this.userId,
     required this.canView,
     required this.canControl,
     required this.allowedCommands,
@@ -438,9 +457,27 @@ class NasHaEntityPermission {
   final String integrationId;
   final String entityId;
   final String role;
+  final String? userId;
   final bool canView;
   final bool canControl;
   final List<String> allowedCommands;
+
+  static NasHaEntityPermission? effective(
+    Iterable<NasHaEntityPermission> permissions,
+    NasHaEntity entity,
+    String? role,
+    String? userId,
+  ) {
+    NasHaEntityPermission? shared;
+    for (final p in permissions) {
+      if (p.integrationId != entity.integrationId || p.entityId != entity.entityId || p.role != role) {
+        continue;
+      }
+      if (p.userId == userId) return p;
+      if (p.userId == null) shared = p;
+    }
+    return shared;
+  }
 
   factory NasHaEntityPermission.fromJson(Object? value) {
     final json = _asObject(value, 'permission');
@@ -448,6 +485,7 @@ class NasHaEntityPermission {
       integrationId: _requiredString(json, 'integration_id'),
       entityId: _requiredString(json, 'entity_id'),
       role: _requiredString(json, 'role'),
+      userId: json.containsKey('user_id') ? _requiredString(json, 'user_id') : null,
       canView: _requiredBool(json, 'can_view'),
       canControl: _requiredBool(json, 'can_control'),
       allowedCommands: _stringList(json['allowed_commands']),
@@ -458,6 +496,7 @@ class NasHaEntityPermission {
         'integration_id': integrationId,
         'entity_id': entityId,
         'role': role,
+        if (userId != null) 'user_id': userId,
         'can_view': canView,
         'can_control': canControl,
         'allowed_commands': allowedCommands,
@@ -521,7 +560,7 @@ Uri _validatedBaseUrl(String value) {
       (parsed.port != -1 && (parsed.port < 1 || parsed.port > 65535))) {
     throw const FormatException('Invalid base_url');
   }
-  return parsed.replace(path: '', query: '', fragment: '');
+  return Uri.parse(parsed.origin);
 }
 
 String _validatedIntegrationName(String value) {
@@ -536,7 +575,7 @@ String _validatedAccessToken(String value) {
   final normalized = value.trim();
   if (normalized.length < 16 || normalized.length > 4096 ||
       normalized.contains(RegExp(r'[\u0000-\u001F\u007F]'))) {
-    throw ArgumentError.value(value, 'accessToken', 'must be 16-4096 characters without control characters');
+    throw ArgumentError('accessToken must be 16-4096 characters without control characters');
   }
   return normalized;
 }

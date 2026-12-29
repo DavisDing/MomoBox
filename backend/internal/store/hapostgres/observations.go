@@ -37,12 +37,12 @@ const visibleObservationEntities = `
 SELECT e.id,e.family_id,e.integration_id,e.entity_id,e.name,e.domain
 FROM ha_entities e
 JOIN ha_integrations i ON i.family_id=e.family_id AND i.id=e.integration_id AND i.enabled AND i.deleted_at IS NULL
-JOIN ha_entity_permissions p ON p.family_id=e.family_id AND p.entity_id=e.id AND p.role=$2
-WHERE e.family_id=$1 AND e.deleted_at IS NULL AND e.is_visible AND p.deleted_at IS NULL AND p.can_view`
+JOIN ha_effective_permissions p ON p.family_id=e.family_id AND p.entity_id=e.id AND p.user_id=$2
+WHERE e.family_id=$1 AND e.deleted_at IS NULL AND e.is_visible AND p.can_view`
 
-func (r *EventRepository) SaveObservationRule(ctx context.Context, family, role string, v homeassistant.ObservationRule) (bool, error) {
+func (r *EventRepository) SaveObservationRule(ctx context.Context, family, userID string, v homeassistant.ObservationRule) (bool, error) {
 	var statement string
-	args := []any{family, role, v.IntegrationID, v.EntityID}
+	args := []any{family, userID, v.IntegrationID, v.EntityID}
 	if v.Kind == "disabled" {
 		statement = `WITH visible AS (` + visibleObservationEntities + `)
 DELETE FROM ha_observation_rules o USING visible e
@@ -67,7 +67,7 @@ recorded_from=CASE WHEN (o.kind,o.start_state,o.end_state) IS DISTINCT FROM
 	return count == 1 || v.Kind == "disabled", err
 }
 
-func (r *EventRepository) CompleteMaintenance(ctx context.Context, family, role string, v homeassistant.MaintenanceRequest, id string) (bool, error) {
+func (r *EventRepository) CompleteMaintenance(ctx context.Context, family, userID string, v homeassistant.MaintenanceRequest, id string) (bool, error) {
 	// The rule row serializes competing maintenance actions. Retry receipts
 	// must not reset the counter on a later day or hide cycles after the save.
 	result, err := r.db.ExecContext(ctx, `
@@ -85,7 +85,7 @@ WITH visible AS (`+visibleObservationEntities+`),
  )
  INSERT INTO ha_observations(family_id,entity_id,kind,occurred_at)
  SELECT family_id,entity_id,'maintenance',occurred_at FROM saved ON CONFLICT DO NOTHING`,
-		family, role, v.IntegrationID, v.EntityID, id)
+		family, userID, v.IntegrationID, v.EntityID, id)
 	if err != nil {
 		return false, err
 	}
@@ -97,11 +97,11 @@ WITH visible AS (`+visibleObservationEntities+`),
 	err = r.db.QueryRowContext(ctx, `WITH visible AS (`+visibleObservationEntities+`)
 SELECT EXISTS (SELECT 1 FROM visible e JOIN ha_maintenance_receipts r
 ON r.family_id=e.family_id AND r.entity_id=e.id
-WHERE e.integration_id=$3 AND e.entity_id=$4 AND r.id=$5)`, family, role, v.IntegrationID, v.EntityID, id).Scan(&exists)
+WHERE e.integration_id=$3 AND e.entity_id=$4 AND r.id=$5)`, family, userID, v.IntegrationID, v.EntityID, id).Scan(&exists)
 	return exists, err
 }
 
-func (r *EventRepository) ObservationReport(ctx context.Context, family, role, day string) (homeassistant.ObservationReport, error) {
+func (r *EventRepository) ObservationReport(ctx context.Context, family, userID, day string) (homeassistant.ObservationReport, error) {
 	out := homeassistant.ObservationReport{Events: []homeassistant.ObservationGroup{}, Maintenance: []homeassistant.MaintenanceStatus{}}
 	err := r.db.QueryRowContext(ctx, `SELECT time_zone,COALESCE(NULLIF($2,''),"date"::text)
 FROM (SELECT time_zone,(now() AT TIME ZONE time_zone)::date AS "date" FROM families WHERE id=$1 AND deleted_at IS NULL) f`,
@@ -116,7 +116,7 @@ WHERE o.occurred_at >= ($3::date::timestamp AT TIME ZONE $4)
   AND o.occurred_at < (($3::date+1)::timestamp AT TIME ZONE $4)
 GROUP BY e.integration_id,e.entity_id,e.name,o.kind
 ORDER BY max(o.occurred_at) DESC,e.integration_id,e.entity_id,o.kind LIMIT 200`,
-		family, role, out.Date, out.TimeZone)
+		family, userID, out.Date, out.TimeZone)
 	if err != nil {
 		return out, err
 	}
@@ -143,7 +143,7 @@ CROSS JOIN LATERAL (
  WHERE r.kind='cycle' AND o.family_id=r.family_id AND o.entity_id=r.entity_id AND o.kind='cycle'
  AND o.occurred_at > greatest(r.maintained_at,r.recorded_from)
 ) counts
-ORDER BY e.name,e.integration_id,e.entity_id`, family, role, out.TimeZone)
+ORDER BY e.name,e.integration_id,e.entity_id`, family, userID, out.TimeZone)
 	if err != nil {
 		return out, err
 	}

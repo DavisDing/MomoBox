@@ -45,6 +45,7 @@ type MigrationRecord struct {
 // can use an in-memory implementation without adding a third-party SQL mock.
 type MigrationDatabase interface {
 	DB
+	StartupLedger(context.Context) ([]MigrationRecord, error)
 	BeginMigration(context.Context) (MigrationTransaction, error)
 }
 
@@ -117,6 +118,21 @@ func (r SQLMigrationRunner) Run(ctx context.Context) error {
 		known[migration.version] = migration
 	}
 
+	// A restart or an application-only release needs no migration transaction.
+	// A pending version is always rechecked under the existing advisory lock.
+	if r.RequireEmptyBootstrap {
+		records, err := migrationDB.StartupLedger(ctx)
+		if err != nil {
+			return fmt.Errorf("read startup migration ledger: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := validateMigrationHistory(records, known, true); err != nil {
+			return err
+		}
+		migrations = migrations[len(records):]
+	}
 	for _, migration := range migrations {
 		if err := applyMigration(ctx, migrationDB, migration, known, r.RequireEmptyBootstrap); err != nil {
 			return fmt.Errorf("migration %s: %w", migration.name, err)
@@ -203,37 +219,21 @@ func applyMigration(ctx context.Context, db MigrationDatabase, migration migrati
 	if err != nil {
 		return fmt.Errorf("read schema_migrations: %w", err)
 	}
-	appliedByVersion := make(map[int64]MigrationRecord, len(applied))
-	for _, record := range applied {
-		if _, duplicate := appliedByVersion[record.Version]; duplicate {
-			return fmt.Errorf("%w: recorded version %d", ErrDuplicateMigrationVersion, record.Version)
-		}
-		appliedByVersion[record.Version] = record
-		knownMigration, exists := known[record.Version]
-		if !exists {
-			return fmt.Errorf("%w: version %d (%s)", ErrUnknownAppliedMigration, record.Version, record.Name)
-		}
-		if err := validateMigrationRecord(record, knownMigration); err != nil {
-			return err
-		}
+	appliedByVersion, err := validateMigrationHistory(applied, known, requireEmptyBootstrap)
+	if err != nil {
+		return err
+	}
+	if _, exists := appliedByVersion[migration.version]; exists {
+		return commitMigration(tx)
 	}
 	if requireEmptyBootstrap {
-		for _, record := range applied {
-			for version := range known {
-				if version < record.Version {
-					if _, exists := appliedByVersion[version]; !exists {
-						return ErrMigrationHistoryGap
-					}
-				}
+		// History may have changed since the read-only preflight. Never
+		// install a later version if a prerequisite has disappeared.
+		for version := range known {
+			if version < migration.version && !appliedByVersion[version] {
+				return ErrMigrationHistoryGap
 			}
 		}
-	}
-
-	if record, exists := appliedByVersion[migration.version]; exists {
-		if err := validateMigrationRecord(record, migration); err != nil {
-			return err
-		}
-		return commitMigration(tx)
 	}
 
 	if err := tx.ExecuteMigration(ctx, stripOuterTransaction(migration.contents)); err != nil {
@@ -245,6 +245,34 @@ func applyMigration(ctx context.Context, db MigrationDatabase, migration migrati
 	}
 
 	return commitMigration(tx)
+}
+
+// A valid automatic history is exactly a prefix of the sorted image manifest.
+func validateMigrationHistory(records []MigrationRecord, known map[int64]migrationFile, requirePrefix bool) (map[int64]bool, error) {
+	seen := make(map[int64]bool, len(records))
+	var latest int64
+	for _, record := range records {
+		if seen[record.Version] {
+			return nil, fmt.Errorf("%w: recorded version %d", ErrDuplicateMigrationVersion, record.Version)
+		}
+		file, ok := known[record.Version]
+		if !ok {
+			return nil, fmt.Errorf("%w: version %d", ErrUnknownAppliedMigration, record.Version)
+		}
+		if err := validateMigrationRecord(record, file); err != nil {
+			return nil, err
+		}
+		seen[record.Version] = true
+		latest = max(latest, record.Version)
+	}
+	if requirePrefix {
+		for version := range known {
+			if version < latest && !seen[version] {
+				return nil, ErrMigrationHistoryGap
+			}
+		}
+	}
+	return seen, nil
 }
 
 func validateMigrationRecord(record MigrationRecord, migration migrationFile) error {
@@ -303,6 +331,10 @@ func newSQLMigrationDatabase(db DB) (MigrationDatabase, bool) {
 
 func (d sqlMigrationDatabase) PingContext(ctx context.Context) error { return d.db.PingContext(ctx) }
 func (d sqlMigrationDatabase) Close() error                          { return d.db.Close() }
+func (d sqlMigrationDatabase) StartupLedger(ctx context.Context) ([]MigrationRecord, error) {
+	return readMigrationSchema(ctx, d.db, true)
+}
+
 func (d sqlMigrationDatabase) BeginMigration(ctx context.Context) (MigrationTransaction, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {

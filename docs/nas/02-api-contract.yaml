@@ -599,9 +599,52 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /home-assistant/connection-test:
+    post:
+      tags: [home-assistant]
+      summary: 测试表单中的 HA 连接
+      description: 仅家庭创建者或管理员可用。NAS 临时验证输入，不写入集成、健康状态或实体目录。提供新令牌时仅使用该令牌。使用已保存令牌时，仅允许原家庭、原集成及原地址。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_url]
+              oneOf:
+                - required: [access_token]
+                - required: [integration_id]
+              properties:
+                base_url: {type: string, format: uri, maxLength: 2048}
+                access_token: {type: string, minLength: 16, maxLength: 4096, writeOnly: true}
+                integration_id: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 查看 connected 判断结果。HA 拒绝访问时 error_code 为 invalid_credentials，服务异常时为 unavailable。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HAConnectionTestResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: NAS 无法连接 HA 或已保存的集成不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /home-assistant/integrations/{integration_id}/test:
     post:
       tags: [home-assistant]
+      description: 使用已保存的配置检查集成并更新健康状态及检查时间。
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
       responses:
@@ -819,12 +862,90 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /home-assistant/permission-grants:
+    post:
+      tags: [home-assistant]
+      description: 仅当前家庭创建者或管理员可预览本家庭一个账号的日常设备权限。角色由 NAS 读取。确认时按同一账号、连接、预览版本和实体行 ID 一次性新增授权。只读功能只授予查看，已有控制白名单保持不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, integration_id, user_id]
+              additionalProperties: false
+              properties:
+                operation: {type: string, enum: [preview, apply]}
+                integration_id: {type: string, format: uuid}
+                user_id: {type: string, format: uuid}
+                revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                access: {type: string, enum: [view, control]}
+                ids:
+                  type: array
+                  items: {type: string, format: uuid}
+                  uniqueItems: true
+                  minItems: 1
+                  maxItems: 150
+              oneOf:
+                - properties:
+                    operation: {enum: [preview]}
+                  maxProperties: 3
+                - properties:
+                    operation: {enum: [apply]}
+                  required: [revision, access, ids]
+      responses:
+        '200':
+          description: 预览返回目标账号、权限、设备归属和可新增的常规命令，不含实时状态。确认成功只返回写入项数。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied]
+                properties:
+                  revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  target:
+                    type: object
+                    required: [user_id, nickname, email, role]
+                    properties:
+                      user_id: {type: string, format: uuid}
+                      nickname: {type: string}
+                      email: {type: string}
+                      role: {type: string, enum: [owner, admin, member]}
+                  applied: {type: integer, minimum: 0, maximum: 150}
+                  features:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, entity_id, name, card, device, area, view, control, commands]
+                      properties:
+                        id: {type: string, format: uuid}
+                        entity_id: {type: string}
+                        name: {type: string}
+                        card: {type: string}
+                        device: {type: string}
+                        area: {type: string}
+                        view: {type: boolean}
+                        control: {type: boolean}
+                        commands:
+                          type: array
+                          items: {type: string, enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, play, pause]}
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /home-assistant/permissions:
     get:
       tags: [home-assistant]
       responses:
         '200':
-          description: 实体权限配置
+          description: 管理员可见角色默认和个人权限，普通成员仅可见本人有效的查看授权。
           content:
             application/json:
               schema:
@@ -2667,6 +2788,10 @@ components:
       type: object
       required: [integration_id, entity_id, role, can_view, can_control, allowed_commands]
       properties:
+        user_id:
+          description: 指定当前家庭账号，角色必须与成员身份匹配。个人权限优先，包含明确拒绝。省略字段表示共享角色默认值，禁止空值。
+          type: string
+          format: uuid
         integration_id:
           type: string
           format: uuid
@@ -2688,6 +2813,10 @@ components:
       type: object
       required: [integration_id, entity_id, role, can_view, can_control, allowed_commands]
       properties:
+        user_id:
+          description: 指定当前家庭账号，角色必须与成员身份匹配。个人权限优先，包含明确拒绝。省略字段表示共享角色默认值，禁止空值。
+          type: string
+          format: uuid
         integration_id:
           type: string
           format: uuid

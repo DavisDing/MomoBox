@@ -203,10 +203,14 @@ func (f *homeAssistantFake) ExecuteCommand(_ context.Context, _ homeassistant.Ac
 	return homeassistant.CommandDTO{Accepted: true, EntityID: entityID, Command: request.Command, ExecutedAt: time.Date(2026, 9, 20, 12, 0, 1, 0, time.UTC)}, nil
 }
 
+func (*homeAssistantFake) ReviewGrants(context.Context, homeassistant.Actor, homeassistant.GrantRequest) (homeassistant.GrantResult, error) {
+	return homeassistant.GrantResult{}, nil
+}
+
 func (f *homeAssistantFake) UpdatePermission(_ context.Context, _ homeassistant.Actor, request homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) {
 	f.permissionCalls++
 	f.permissionRequest = request
-	return homeassistant.PermissionDTO{IntegrationID: request.IntegrationID, EntityID: request.EntityID, Role: request.Role, CanView: request.CanView, CanControl: request.CanControl, AllowedCommands: request.AllowedCommands}, nil
+	return homeassistant.PermissionDTO{UserID: request.UserID, IntegrationID: request.IntegrationID, EntityID: request.EntityID, Role: request.Role, CanView: request.CanView, CanControl: request.CanControl, AllowedCommands: request.AllowedCommands}, nil
 }
 
 func TestHomeAssistantStateRequiresAndForwardsIntegrationID(t *testing.T) {
@@ -257,6 +261,27 @@ func TestHomeAssistantCommandRequiresAndForwardsIntegrationID(t *testing.T) {
 	}
 	if service.commandCalls != 1 || service.integrationID != "integration-2" || service.entityID != "light.kitchen" {
 		t.Fatalf("forwarded command key = calls:%d integration:%q entity:%q", service.commandCalls, service.integrationID, service.entityID)
+	}
+}
+
+func TestAccountPermissionCannotFallBackToRoleOnEmptyTarget(t *testing.T) {
+	service := &homeAssistantFake{}
+	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: verifier{claims: validClaims()}})
+	const userID = "10000000-0000-4000-8000-000000000002"
+	for _, target := range []string{`null`, `""`, `"  "`, `"` + userID + `"`} {
+		body := `{"user_id":` + target + `,"integration_id":"ha","entity_id":"light.room","role":"member","can_view":true}`
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/home-assistant/permissions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer signed-token")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if strings.Contains(target, userID) {
+			if res.Code != 200 || service.permissionRequest.UserID != userID || !strings.Contains(res.Body.String(), userID) {
+				t.Fatal("personal permission lost user identity")
+			}
+		} else if res.Code != 400 || service.permissionCalls != 0 {
+			t.Fatal("invalid account was treated as a role")
+		}
 	}
 }
 

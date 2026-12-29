@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../data/nas/nas_api_error.dart';
 import '../../data/repositories/nas_smart_home_repository.dart';
+import '../../domain/models/ha_grant_review.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import '../../domain/models/ai_action.dart';
 import '../../domain/models/smart_home_models.dart';
@@ -152,9 +153,11 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     this._repository, {
     required String nasAddress,
     String? role,
+    String? userId,
     this.assertWritable,
   })  : _nasAddress = nasAddress,
         _role = role,
+        _userId = userId,
         super(
           SmartHomeState(
             devices: const <SmartDevice>[],
@@ -173,6 +176,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   final NasSmartHomeRepository _repository;
   final String _nasAddress;
   final String? _role;
+  final String? _userId;
   final void Function()? assertWritable;
   bool get _canManageIntegration => _role == 'owner' || _role == 'admin';
   Future<bool>? _refreshInFlight;
@@ -1237,14 +1241,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
   }
 
-  NasHaEntityPermission? _permissionFor(NasHaEntity entity) {
-    // /permissions includes other family roles too. Never borrow an owner's
-    // grant for a member; NAS still authorizes every submitted command.
-    return state.permissions.where((permission) =>
-        permission.integrationId == entity.integrationId &&
-        permission.entityId == entity.entityId &&
-        permission.role == _role).firstOrNull;
-  }
+  NasHaEntityPermission? _permissionFor(NasHaEntity entity) =>
+      NasHaEntityPermission.effective(state.permissions, entity, _role, _userId);
 
   String _remoteHvacMode(NasHaEntity entity, String displayMode) {
     const aliases = <String, String>{
@@ -1487,33 +1485,95 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     }
   }
 
+  Future<HaGrantReview> previewAssistantGrants(String userId) async {
+    if (!mounted || !_canManageIntegration || userId.trim().isEmpty) {
+      throw StateError('仅家庭创建者或管理员可查看和分配设备权限。');
+    }
+    final integrations = await _repository.listIntegrations();
+    if (!mounted || integrations.isEmpty) throw StateError('请先配置 Home Assistant 连接。');
+    final integration = _selectIntegration(integrations);
+    if (integration.status == NasHaIntegrationStatus.disabled) {
+      throw StateError('当前 HA 连接已禁用。');
+    }
+    return _repository.previewGrants(integration.id, userId);
+  }
+
+  Future<bool> applyAssistantGrants(
+    HaGrantPlan plan, {
+    required Future<void> Function() checkPermission,
+    required void Function() onSubmitting,
+  }) async {
+    // Wait for a foreground refresh that may have started while the dialog was open.
+    final current = _refreshInFlight;
+    if (current != null) await current;
+    await checkPermission();
+    if (!mounted || !_canManageIntegration || state.isCommandLoading ||
+        state.isLoading || _discoveryInFlight ||
+        state.activeIntegration?.id != plan.review.integrationId) {
+      throw StateError('连接已变化或正在刷新，请重新查询设备权限。');
+    }
+    assertWritable?.call();
+    onSubmitting();
+    state = state.copyWith(isCommandLoading: true);
+    try {
+      await _repository.applyGrants(plan);
+    } finally {
+      if (mounted) state = state.copyWith(isCommandLoading: false);
+    }
+    if (!mounted) return false;
+    return _refreshChecked();
+  }
+
   /// Commands available for explicit grants; this does not grant execution.
   List<String> grantableCommands(NasHaEntity entity) => entity.isControllable
       ? NasHaCommand.values.where((command) => _supportsCommand(entity, command))
           .map(nasHaCommandValue).toList(growable: false)
       : const [];
 
-  Future<void> testIntegration() async {
-    final integration = state.activeIntegration;
-    if (integration == null) {
-      _commandFailure('尚未保存 Home Assistant 集成。');
-      return;
+  // Form feedback must not change the health or devices of the active home.
+  Future<({bool connected, String message})> probeConnection({
+    required Uri baseUrl,
+    required String accessToken,
+  }) async {
+    if (!_canManageIntegration) {
+      return (connected: false, message: '仅家庭创建者或管理员可测试连接。');
     }
-    state = state.copyWith(isLoading: true, message: null, commandError: null);
+    final saved = state.activeIntegration;
+    final token = accessToken.trim();
+    final NasHaConnectionProbe probe;
+    if (token.isNotEmpty) {
+      probe = NasHaConnectionProbe.draft(baseUrl, token);
+    } else if (saved != null && saved.baseUrl == baseUrl) {
+      probe = NasHaConnectionProbe.saved(saved);
+    } else {
+      return (connected: false, message: '请为当前地址输入长期访问令牌。');
+    }
     try {
-      final result = await _repository.testIntegration(integration.id);
-      if (!mounted) return;
-      state = state.copyWith(
-        isLoading: false,
-        haStatus: result.connected ? HaConnectionStatus.online : HaConnectionStatus.offline,
-        nasOnline: true,
-        message: result.connected ? 'Home Assistant 连接校验通过。' : 'Home Assistant 连接失败。',
-      );
-      if (result.connected) await refresh();
-    } catch (error) {
-      _setFailure(error);
-    } finally {
-      if (mounted && state.isLoading) state = state.copyWith(isLoading: false);
+      if (!_repository.isConfigured || !await _repository.restoreCredentials() || !mounted) {
+        return (connected: false, message: '请先连接并登录 NAS。');
+      }
+      final result = await _repository.probeConnection(probe);
+      if (result.connected) {
+        return (connected: true, message: token.isEmpty
+            ? '已保存的 HA 连接可用。' : '连接成功，当前输入尚未保存。');
+      }
+      return (connected: false, message: result.errorCode == 'invalid_credentials'
+          ? 'HA 拒绝了访问，请检查令牌和权限。' : 'HA 暂时不可用，请检查地址和服务状态。');
+    } on NasApiError catch (error) {
+      final message = switch (error.code) {
+        'HA_UNAVAILABLE' => 'NAS 无法连接 HA，请检查地址和网络。',
+        'HA_INVALID_URL' => '请核对 HA 地址，变更地址后需重新输入令牌。',
+        'HA_INVALID_TOKEN' => '请检查长期访问令牌。',
+        _ => switch (error.kind) {
+          NasApiErrorKind.network || NasApiErrorKind.timeout => '无法连接 NAS 或请求超时，请检查网络。',
+          NasApiErrorKind.unauthorized || NasApiErrorKind.forbidden => '请检查 NAS 登录状态和家庭管理权限。',
+          NasApiErrorKind.notFound => '请确认 NAS 后端已更新，并刷新 HA 配置。',
+          _ => '连接测试失败，请稍后重试。',
+        },
+      };
+      return (connected: false, message: message);
+    } catch (_) {
+      return (connected: false, message: '连接测试失败，请检查地址和令牌。');
     }
   }
 

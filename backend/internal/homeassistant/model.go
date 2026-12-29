@@ -96,6 +96,7 @@ type HAEntity struct {
 }
 
 type EntityPermission struct {
+	UserID          string
 	EntityRowID     string
 	FamilyID        string
 	IntegrationID   string

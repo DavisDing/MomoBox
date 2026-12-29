@@ -15,7 +15,10 @@ import '../../application/ai_assistant_service.dart';
 import '../../application/ai_conversation_store.dart';
 import '../../application/ai_inventory_action_service.dart';
 import '../../application/backend_processing_error.dart';
+import '../../data/nas/nas_api_error.dart';
+import '../../domain/models/ha_grant_review.dart';
 import '../controllers/providers.dart';
+import '../controllers/smart_home_controller.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/intake_sheet.dart';
 import '../widgets/momo_floating_dock.dart';
@@ -53,6 +56,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   bool _checkingConsent = false;
   bool _handlingReceipt = false;
   String? _receiptProgress;
+  ({String messageId, AiSession session, SmartHomeController home, HaGrantReview review})?
+      _grantList;
   ({AiConversationStore store, AiSession session, String? workspace, XFile image})?
       _imageDraft;
 
@@ -77,6 +82,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   List<ChatMessage> get _messages => _currentSession.messages;
 
   void _createNewSession() {
+    _grantList = null;
     _composerFocus.unfocus();
     _imageDraft = null;
     _store.create();
@@ -105,6 +111,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   }
 
   void _switchSession(String sessionId) {
+    if (sessionId != _currentSessionId) _grantList = null;
     _composerFocus.unfocus();
     if (sessionId != _currentSessionId) _imageDraft = null;
     _store.select(sessionId);
@@ -112,6 +119,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   }
 
   void _deleteSession(String sessionId) {
+    if (_grantList?.session.id == sessionId) _grantList = null;
     if (_imageDraft?.session.id == sessionId) _imageDraft = null;
     final previousSessionId = _currentSessionId;
     _store.delete(sessionId);
@@ -209,10 +217,120 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _textController.clear();
     final store = _store;
     final service = ref.read(aiAssistantServiceProvider);
-    final operation = store.send(text, service, assertWorkspace: assertWorkspace);
+    final session = store.current;
+    final operation = store.send(text, service, assertWorkspace: assertWorkspace,
+      reviewGrants: (intent, id, check) => _reviewGrants(store, session, intent, id, check),
+    );
     _scrollToBottom();
     await operation;
     if (mounted) _scrollToBottom();
+  }
+
+  Future<String> _reviewGrants(AiConversationStore store, AiSession session,
+      HaGrantIntent intent, String id, void Function() check) async {
+    const stopped = '当前会话或家庭已变化，请重新查询。';
+    if (!mounted || !identical(store, _store) || !identical(session, store.current) ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) return stopped;
+    final account = ref.read(nasAccountProvider);
+    final actor = account.family.current?.membership.role;
+    if (actor != 'owner' && actor != 'admin') return '只有家庭创建者或管理员可以查询和分配设备权限。';
+    final workspace = _workspaceGuard(requireConnected: true);
+    final home = ref.read(smartHomeControllerProvider.notifier);
+    final list = _grantList;
+    final previous = list != null && identical(list.session, session) && identical(list.home, home)
+        ? list.review : null;
+    void guard() {
+      check();
+      workspace();
+      if (!mounted || !identical(store, _store) || !identical(session, store.current) ||
+          !identical(home, ref.read(smartHomeControllerProvider.notifier)) ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) throw StateError(stopped);
+    }
+    var submitted = false;
+    try {
+      guard();
+      if (intent.access == 'query' && list != null) setState(() => _grantList = null);
+      final userId = intent.resolve(account.auth.user?.id, account.family.members, previous);
+      final review = await home.previewAssistantGrants(userId);
+      if (intent.account != 'self' && intent.account != 'previous' &&
+          intent.account.toLowerCase() != review.nickname.toLowerCase() &&
+          intent.account.toLowerCase() != review.email.toLowerCase()) {
+        return '家庭成员资料已变更，请刷新后重新查询。';
+      }
+      guard();
+      if (intent.access == 'query') {
+        setState(() => _grantList = (messageId: id, session: session, home: home, review: review));
+        return review.summary;
+      }
+      final service = ref.read(aiInventoryActionServiceProvider);
+      await service.checkPermission();
+      guard();
+      final plan = review.select(intent, previous: previous);
+      if (!mounted) return stopped;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => Consumer(builder: (context, ref, _) {
+          if (!identical(store, ref.watch(aiConversationStoreProvider)) ||
+              !identical(session, store.current) ||
+              ref.watch(nasAppAccessProvider) != NasAppAccess.connected ||
+              !identical(home, ref.watch(smartHomeControllerProvider.notifier))) {
+            return AlertDialog(
+              content: const Text(stopped),
+              actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('返回'))],
+            );
+          }
+          return AssistantActionReviewDialog(kind: 'ha_permissions', description: plan.description);
+        }),
+      );
+      if (confirmed != true) return '已取消，设备权限未修改。';
+      guard();
+      await service.checkPermission();
+      guard();
+      store.actionReceipts[id] = AiConversationStore.pendingGrant;
+      try {
+        await store.save();
+      } catch (_) {
+        return '无法保存确认记录，未提交设备授权。';
+      }
+      guard();
+      final refreshed = await home.applyAssistantGrants(
+        plan,
+        checkPermission: service.checkPermission,
+        onSubmitting: () {
+          guard();
+          setState(() => _grantList = null);
+          submitted = true;
+        },
+      );
+      store.actionReceipts[id] = '已执行';
+      return '已为指定账号更新 ${plan.changes.length} 项设备权限。'
+          '${refreshed ? "" : "家居页未完全刷新，请稍后刷新核对。"}';
+    } on NasApiError catch (error) {
+      if (const {NasApiErrorKind.notFound, NasApiErrorKind.forbidden,
+          NasApiErrorKind.validation, NasApiErrorKind.conflict}.contains(error.kind)) {
+        submitted = false;
+      }
+      if (error.kind == NasApiErrorKind.notFound) return '未找到家庭账号、连接或授权接口，请核对成员和 NAS 版本。';
+      if (error.kind == NasApiErrorKind.forbidden) return '当前账号不能管理设备授权，请核对家庭角色。';
+      if (error.kind == NasApiErrorKind.validation || error.kind == NasApiErrorKind.conflict) {
+        return '设备或权限已变化，未提交授权，请重新查询。';
+      }
+    } on StateError catch (error) {
+      if (!submitted) return error.message;
+    } on BackendProcessingSetupException {
+      return stopped;
+    } catch (_) {
+      // Never surface request data, provider errors or raw NAS responses.
+    } finally {
+      if (store.actionReceipts[id] != '已执行') {
+        if (submitted) {
+          store.actionReceipts[id] = '授权结果待核实';
+        } else {
+          store.actionReceipts.remove(id);
+        }
+      }
+    }
+    return submitted ? '授权结果未确认，请重新查询权限，勿重复提交。' : '未能读取设备权限或保存确认记录，未执行授权。';
   }
 
   Future<void> _pickImage() async {
@@ -562,6 +680,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     ref.watch(aiConversationStoreProvider);
     ref.watch(aiInventoryPermissionProvider);
     ref.watch(syncWorkspaceIdentityProvider);
+    final grantList = _grantList;
+    final liveGrants = grantList != null && identical(grantList.session, _currentSession) &&
+        ref.watch(nasAppAccessProvider) == NasAppAccess.connected &&
+        identical(grantList.home, ref.watch(smartHomeControllerProvider.notifier))
+        ? grantList : null;
     final palette = MomoPalette.fromStoredValue(ref.watch(themeNameProvider).valueOrNull);
     final theme = Theme.of(context);
 
@@ -662,7 +785,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                         )),
                       );
                     }
-                    final msg = _messages[_messages.length - 1 - index + (hasPreview ? 1 : 0)];
+                    final messageIndex = _messages.length - 1 - index + (hasPreview ? 1 : 0);
+                    final msg = _messages[messageIndex];
                     final isUser = msg.role == 'user';
                     final readOnly = msg.isReceipt || msg.isImageQuestion;
                     final action = isUser || readOnly ? null : AiInventoryAction.parse(msg.content);
@@ -700,6 +824,13 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                                   fontSize: MomoTextSize.title,
                                   height: 1.5,
                                 ),
+                              ),
+                            if (liveGrants != null && !isUser && messageIndex > 0 &&
+                                _messages[messageIndex - 1].id == liveGrants.messageId &&
+                                liveGrants.review.features.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: SelectableText(liveGrants.review.listing),
                               ),
                             if (householdLink != null)
                               TextButton(

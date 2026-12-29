@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../domain/models/ha_grant_review.dart';
 import '../data/repositories/settings_repository.dart';
 import 'ai_assistant_service.dart';
 import 'ai_fallback_executor.dart';
@@ -61,6 +62,7 @@ class AiSession {
 /// App-scoped, not sheet-scoped: closing a route cannot lose an in-flight reply.
 /// Every mutation is saved through one ordered queue; deletion invalidates replies.
 class AiConversationStore extends ChangeNotifier {
+  static const pendingGrant = '授权提交中，中断后请重新查询权限';
   AiConversationStore(this._settings) {
     sessions.add(_newSession('新对话'));
     currentId = sessions.first.id;
@@ -153,9 +155,12 @@ class AiConversationStore extends ChangeNotifier {
         final interrupted =
             sessions.where((s) => s.id == pendingId).firstOrNull;
         if (interrupted != null) {
+          final interruptedGrant = actionReceipts[interrupted.messages.lastOrNull?.id] == pendingGrant;
           final wasImage = interrupted.messages.lastOrNull?.isImageQuestion == true;
           interrupted.messages.add(_reply(
-            wasImage
+            interruptedGrant
+                ? '上次设备授权中断，结果未确认，请先重新查询权限。'
+                : wasImage
                 ? '上次图片问答因应用退出而中断，请重新附图后发送。'
                 : '上次请求因应用退出而中断，未执行任何操作，请重新发送。',
             isImageQuestion: wasImage,
@@ -302,6 +307,7 @@ class AiConversationStore extends ChangeNotifier {
     String text,
     AiAssistantService service, {
     String? localReply,
+    Future<String> Function(HaGrantIntent, String, void Function())? reviewGrants,
     Uint8List? image,
     void Function()? assertWorkspace,
   }) async {
@@ -315,9 +321,10 @@ class AiConversationStore extends ChangeNotifier {
     if (origin.title == '新对话' || origin.title.startsWith('新会话')) {
       origin.title = text.length > 12 ? '${text.substring(0, 12)}...' : text;
     }
+    final questionId = const Uuid().v4();
     origin.messages.add(
       ChatMessage(
-        id: const Uuid().v4(),
+        id: questionId,
         role: 'user',
         content: text,
         timestamp: DateTime.now(),
@@ -345,7 +352,27 @@ class AiConversationStore extends ChangeNotifier {
           : await service.askImage(text, history, image: image,
               assertCurrent: assertCurrent, onText: appendPreview);
       assertCurrent();
-      origin.messages.add(_reply(answer, isImageQuestion: image != null));
+      var reply = _reply(answer, isImageQuestion: image != null);
+      if (image == null && localReply == null && reviewGrants != null) {
+        String? receipt;
+        try {
+          final intent = HaGrantIntent.parse(answer, text);
+          if (intent != null) {
+            _preview = '';
+            receipt = await reviewGrants(intent, questionId, assertCurrent);
+            assertCurrent();
+          }
+        } on FormatException catch (error) {
+          receipt = error.message;
+        }
+        if (receipt != null) {
+          // Persist plain feedback only. Never archive a reusable grant or
+          // the management catalog, or pass either to a later model request.
+          reply = ChatMessage(id: reply.id, role: 'assistant',
+              content: receipt, timestamp: DateTime.now());
+        }
+      }
+      origin.messages.add(reply);
     } catch (error) {
       if (isCurrent() && _workspaceIsCurrent()) {
         origin.messages.add(

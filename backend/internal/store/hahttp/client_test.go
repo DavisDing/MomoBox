@@ -183,6 +183,36 @@ func TestDeriveMediaVolumeCapabilitiesFromFeatures(t *testing.T) {
 	}
 }
 
+func TestConnectionRequiresHAConfig(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		body      string
+		connected bool
+		code      string
+	}{
+		{200, `{"version":"2026.12.3"}`, true, ""},
+		{200, "", false, "unavailable"},
+		{200, `{}`, false, "unavailable"},
+		{401, "unauthorized", false, "invalid_credentials"},
+		{403, "forbidden", false, "invalid_credentials"},
+		{503, "", false, "unavailable"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/config" ||
+				r.Header.Get("Authorization") != "Bearer "+testToken {
+				t.Error("unexpected HA configuration request")
+			}
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		result, err := New(server.Client()).Test(context.Background(), server.URL, testToken)
+		server.Close()
+		if err != nil || result.Connected != tc.connected || result.ErrorCode != tc.code {
+			t.Fatalf("status %d: result=%+v err=%v", tc.status, result, err)
+		}
+	}
+}
+
 func TestClientDoesNotFollowRedirectWithAuthorization(t *testing.T) {
 	t.Parallel()
 	var targetCalls atomic.Int32

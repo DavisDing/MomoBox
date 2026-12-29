@@ -106,7 +106,7 @@ type fakePermissions struct {
 	upserted *ha.EntityPermission
 }
 
-func (f *fakePermissions) Get(_ context.Context, familyID, integrationID, entityID string, role ha.Role) (ha.EntityPermission, error) {
+func (f *fakePermissions) Get(_ context.Context, familyID, integrationID, entityID string, role ha.Role, _ string) (ha.EntityPermission, error) {
 	p, ok := f.byRole[role]
 	if !ok || p.FamilyID != familyID || p.IntegrationID != integrationID || p.EntityID != entityID {
 		return ha.EntityPermission{}, &ha.BusinessError{Code: ha.CodeNotFound, Message: "not found"}

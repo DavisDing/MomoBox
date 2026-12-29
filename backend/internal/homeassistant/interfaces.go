@@ -24,7 +24,7 @@ type EntityRepository interface {
 }
 
 type PermissionRepository interface {
-	Get(ctx context.Context, familyID, integrationID, entityID string, role Role) (EntityPermission, error)
+	Get(ctx context.Context, familyID, integrationID, entityID string, role Role, userID string) (EntityPermission, error)
 	List(ctx context.Context, familyID string) ([]EntityPermission, error)
 	Upsert(ctx context.Context, permission EntityPermission) error
 }

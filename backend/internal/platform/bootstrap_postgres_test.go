@@ -93,8 +93,22 @@ func TestAutomaticStartupPostgresInitializesOnceAndPreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.Run(ctx); err != nil {
-		t.Fatalf("restart failed: %v", err)
+	// With no pending SQL, a restart must not wait for the migration lock.
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.ExecContext(ctx, migrationAdvisoryLockSQL); err != nil {
+		t.Fatal(err)
+	}
+	restart, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := runner.Run(restart); err != nil {
+		t.Fatalf("up-to-date restart with migration lock held: %v", err)
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
 	}
 	var nickname string
 	if err := db.QueryRowContext(ctx, "SELECT nickname FROM users WHERE id = $1", userID).Scan(&nickname); err != nil || nickname != "preserve-me" {

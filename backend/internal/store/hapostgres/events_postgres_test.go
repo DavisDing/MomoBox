@@ -48,7 +48,8 @@ func TestHAEventPersistencePostgres(t *testing.T) {
 	scoped.Database = database
 	runner := platform.SQLMigrationRunner{
 		DatabaseURL: "isolated-test-database", Directory: "../../../migrations",
-		Open: func(string) (platform.DB, error) { return platform.SQLDB{DB: stdlib.OpenDB(*scoped)}, nil },
+		RequireEmptyBootstrap: true,
+		Open:                  func(string) (platform.DB, error) { return platform.SQLDB{DB: stdlib.OpenDB(*scoped)}, nil },
 	}
 	previousRunner := runner
 	previousRunner.Directory = t.TempDir()
@@ -77,17 +78,23 @@ func TestHAEventPersistencePostgres(t *testing.T) {
 
 	const (
 		userID        = "10000000-0000-4000-8000-000000000001"
+		memberID      = "10000000-0000-4000-8000-000000000002"
+		peerID        = "10000000-0000-4000-8000-000000000003"
 		familyID      = "20000000-0000-4000-8000-000000000001"
 		integrationID = "30000000-0000-4000-8000-000000000001"
 		productID     = "40000000-0000-4000-8000-000000000001"
 	)
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO users (id, email, password_hash, nickname) VALUES
-    ('10000000-0000-4000-8000-000000000001', 'ha@example.invalid', 'test-only', 'owner');
+    ('10000000-0000-4000-8000-000000000001', 'ha@example.invalid', 'test-only', 'owner'),
+    ('10000000-0000-4000-8000-000000000002', 'first@example.invalid', 'test-only', 'first'),
+    ('10000000-0000-4000-8000-000000000003', 'other@example.invalid', 'test-only', 'other');
 INSERT INTO families (id, name, time_zone, created_by_user_id) VALUES
     ('20000000-0000-4000-8000-000000000001', 'test family', 'Asia/Shanghai', '10000000-0000-4000-8000-000000000001');
 INSERT INTO family_members (family_id, user_id, role) VALUES
-    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'owner');
+    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'owner'),
+    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', 'member'),
+    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000003', 'member');
 INSERT INTO ha_integrations (id, family_id, name, base_url, access_token_ciphertext, created_by_user_id) VALUES
     ('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001',
      'HA', 'http://ha.test:8123', 'fixture', '10000000-0000-4000-8000-000000000001');
@@ -104,6 +111,13 @@ INSERT INTO product_batches (family_id, product_id, quantity, initial_quantity) 
     ('20000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', 3, 3);
 `); err != nil {
 		t.Fatal(err)
+	}
+	var originalGrantID string
+	if err := db.QueryRowContext(ctx, `
+INSERT INTO ha_entity_permissions (family_id, entity_id, role, can_view, can_control, allowed_commands)
+SELECT family_id, id, 'member', true, true, ARRAY['turn_on'] FROM ha_entities
+WHERE family_id = $1 AND entity_id = 'climate.room' RETURNING id::text`, familyID).Scan(&originalGrantID); err != nil {
+		t.Fatalf("seed role permission at 0011: %v", err)
 	}
 	audit := NewAuditRepository(db)
 	const originalRequestID = "50000000-0000-4000-8000-000000000000"
@@ -123,10 +137,98 @@ INSERT INTO product_batches (family_id, product_id, quantity, initial_quantity) 
 	}); err != nil {
 		t.Fatalf("check upgraded migration ledger: %v", err)
 	}
+	var inherited int
+	if err := db.QueryRowContext(ctx, `
+SELECT count(*) FROM ha_entity_permissions p
+JOIN ha_effective_permissions e USING (family_id, entity_id, role)
+WHERE p.id = $1 AND p.user_id IS NULL AND p.deleted_at IS NULL AND p.role = 'member'
+  AND e.user_id IN ($2, $3) AND e.override_user_id IS NULL
+  AND e.can_view AND e.can_control AND e.allowed_commands = ARRAY['turn_on']`,
+		originalGrantID, memberID, peerID).Scan(&inherited); err != nil || inherited != 2 {
+		t.Fatalf("original role grant after upgrade: inheriting members=%d err=%v", inherited, err)
+	}
 	var command, result string
 	if err := db.QueryRowContext(ctx, `SELECT command, result FROM ha_command_logs WHERE request_id = $1`, originalRequestID).Scan(&command, &result); err != nil || command != "turn_on" || result != "succeeded" {
 		t.Fatalf("audit row after upgrade: command=%s result=%s err=%v", command, result, err)
 	}
+	t.Run("assistant grants use one reviewed snapshot", func(t *testing.T) {
+		if _, err := db.ExecContext(ctx, `
+UPDATE ha_entities SET current_attributes = jsonb_build_object('source',jsonb_build_object('registry_id',entity_id))
+WHERE family_id=$1 AND entity_id IN ('sensor.washer','select.washer_mode')`, familyID); err != nil {
+			t.Fatal(err)
+		}
+		store := NewPermissionRepository(db)
+		actor := homeassistant.Actor{FamilyID: familyID, UserID: userID, Role: homeassistant.RoleOwner}
+		req := homeassistant.GrantRequest{Operation: "preview", IntegrationID: integrationID, UserID: memberID}
+		review, err := store.ReviewGrants(ctx, actor, req)
+		if err != nil || len(review.Features) != 2 || review.Target == nil || review.Target.UserID != memberID {
+			t.Fatalf("review = %+v %v", review, err)
+		}
+		req.Operation, req.Revision, req.Access = "apply", review.Revision, "view"
+		req.IDs = []string{review.Features[0].ID, review.Features[1].ID}
+		manual := homeassistant.EntityPermission{FamilyID: familyID, IntegrationID: integrationID,
+			EntityID: review.Features[1].EntityID, EntityRowID: req.IDs[1], Role: homeassistant.RoleMember, UserID: memberID, CanView: true}
+		if err := store.Upsert(ctx, manual); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ReviewGrants(ctx, actor, req); err == nil {
+			t.Fatal("accepted a stale account snapshot")
+		}
+		if _, err := store.Get(ctx, familyID, integrationID, review.Features[0].EntityID, homeassistant.RoleMember, memberID); err == nil {
+			t.Fatal("partial grant after stale review")
+		}
+		preview, err := store.ReviewGrants(ctx, actor, homeassistant.GrantRequest{
+			Operation: "preview", IntegrationID: integrationID, UserID: memberID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Revision, req.IDs = preview.Revision, req.IDs[:1]
+		if result, err := store.ReviewGrants(ctx, actor, req); err != nil || result.Applied != 1 {
+			t.Fatalf("apply = %+v %v", result, err)
+		}
+		if _, err := store.ReviewGrants(ctx, actor, req); err == nil {
+			t.Fatal("replayed review")
+		}
+		get := func(id string) (homeassistant.EntityPermission, error) {
+			return store.Get(ctx, familyID, integrationID, review.Features[0].EntityID, homeassistant.RoleMember, id)
+		}
+		if p, err := get(memberID); err != nil || !p.CanView || p.UserID != memberID {
+			t.Fatalf("missing personal grant: %+v %v", p, err)
+		}
+		if _, err := get(peerID); err == nil {
+			t.Fatal("permission leaked to another member")
+		}
+		outside := homeassistant.GrantRequest{Operation: "preview", IntegrationID: integrationID, UserID: productID}
+		if _, err := store.ReviewGrants(ctx, actor, outside); err == nil {
+			t.Fatal("review for a non-member succeeded")
+		}
+		shared := manual
+		shared.UserID, shared.EntityID, shared.EntityRowID = "", review.Features[0].EntityID, req.IDs[0]
+		if err := store.Upsert(ctx, shared); err != nil {
+			t.Fatal(err)
+		}
+		deny := shared
+		deny.UserID, deny.CanView = peerID, false
+		if err := store.Upsert(ctx, deny); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := get(peerID); err != nil || p.CanView || p.UserID != peerID {
+			t.Fatalf("explicit deny lost to shared grant: %+v %v", p, err)
+		}
+		for _, change := range []string{"deleted_at=now()", "deleted_at=NULL, joined_at=now()", "role='admin'", "role='member'"} {
+			if _, err := db.ExecContext(ctx, "UPDATE family_members SET "+change+" WHERE family_id=$1 AND user_id=$2", familyID, memberID); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := get(memberID); err == nil && p.UserID != "" {
+				t.Fatal("retired personal grant was reused")
+			}
+		}
+		if p, err := get(memberID); err != nil || p.UserID != "" || !p.CanView {
+			t.Fatalf("role default missing after rejoin: %+v %v", p, err)
+		}
+	})
+
 	t.Run("manual climate and volume commands persist audit records", func(t *testing.T) {
 		for _, item := range []struct {
 			id, entity string
@@ -201,7 +303,7 @@ SELECT family_id,id,'owner',true FROM ha_entities WHERE family_id=$1`, familyID)
 			IntegrationID: integrationID, EntityID: "sensor.washer", Kind: "cycle",
 			StartState: "running", EndState: "completed", CycleLimit: 1,
 		}
-		saved, err := events.SaveObservationRule(ctx, familyID, "owner", policy)
+		saved, err := events.SaveObservationRule(ctx, familyID, userID, policy)
 		if err != nil || !saved {
 			t.Fatalf("save observation rule: %v", err)
 		}
@@ -225,23 +327,32 @@ WHERE family_id=$1`, familyID); err != nil {
 			t.Fatal(err)
 		}
 		day := observed.In(zone).Format(time.DateOnly)
-		result, err := events.ObservationReport(ctx, familyID, "owner", day)
+		result, err := events.ObservationReport(ctx, familyID, userID, day)
 		if err != nil || len(result.Events) != 1 || result.Events[0].Count != 1 ||
 			len(result.Maintenance) != 1 || !result.Maintenance[0].Due {
 			t.Fatalf("wrong daily report or cycle total: %#v %v", result, err)
 		}
-		hidden, err := events.ObservationReport(ctx, familyID, "member", day)
+		grant := homeassistant.EntityPermission{FamilyID: familyID, IntegrationID: integrationID,
+			EntityID: "sensor.washer", Role: homeassistant.RoleMember, UserID: memberID, CanView: true}
+		if err := NewPermissionRepository(db).Upsert(ctx, grant); err != nil {
+			t.Fatal(err)
+		}
+		visible, err := events.ObservationReport(ctx, familyID, memberID, day)
+		if err != nil || len(visible.Events) != 1 || len(visible.Maintenance) != 1 {
+			t.Fatalf("personal grant missing from report: %#v %v", visible, err)
+		}
+		hidden, err := events.ObservationReport(ctx, familyID, peerID, day)
 		if err != nil || len(hidden.Events) > 0 || len(hidden.Maintenance) > 0 {
 			t.Fatalf("invisible HA entity in report: %#v %v", hidden, err)
 		}
 		completion := homeassistant.MaintenanceRequest{IntegrationID: integrationID, EntityID: "sensor.washer"}
 		for i := 0; i < 2; i++ {
-			saved, err := events.CompleteMaintenance(ctx, familyID, "owner", completion, productID)
+			saved, err := events.CompleteMaintenance(ctx, familyID, userID, completion, productID)
 			if err != nil || !saved {
 				t.Fatalf("save or retry maintenance: %v", err)
 			}
 		}
-		after, err := events.ObservationReport(ctx, familyID, "owner", day)
+		after, err := events.ObservationReport(ctx, familyID, userID, day)
 		if err != nil || len(after.Maintenance) != 1 || after.Maintenance[0].Due || after.Maintenance[0].Cycles != 0 {
 			t.Fatalf("maintenance did not reset cycles: %#v %v", after, err)
 		}
@@ -251,20 +362,20 @@ WHERE family_id=$1`, familyID); err != nil {
 			t.Fatal(err)
 		}
 		policy.CycleLimit, policy.DayLimit = 0, 1
-		saved, err = events.SaveObservationRule(ctx, familyID, "owner", policy)
+		saved, err = events.SaveObservationRule(ctx, familyID, userID, policy)
 		if err != nil || !saved {
 			t.Fatalf("update observation threshold: %v", err)
 		}
-		beforeChange, err := events.ObservationReport(ctx, familyID, "owner", day)
+		beforeChange, err := events.ObservationReport(ctx, familyID, userID, day)
 		if err != nil || len(beforeChange.Maintenance) != 1 || !beforeChange.Maintenance[0].Due {
 			t.Fatalf("updating only the threshold reset the due date: %#v %v", beforeChange, err)
 		}
 		policy.EndState = "idle"
-		saved, err = events.SaveObservationRule(ctx, familyID, "owner", policy)
+		saved, err = events.SaveObservationRule(ctx, familyID, userID, policy)
 		if err != nil || !saved {
 			t.Fatalf("change the observed end state: %v", err)
 		}
-		reset, err := events.ObservationReport(ctx, familyID, "owner", day)
+		reset, err := events.ObservationReport(ctx, familyID, userID, day)
 		if err != nil || len(reset.Maintenance) != 1 || reset.Maintenance[0].Due {
 			t.Fatalf("changing the observed state did not reset the due date: %#v %v", reset, err)
 		}

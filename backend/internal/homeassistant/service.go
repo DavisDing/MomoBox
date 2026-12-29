@@ -218,6 +218,58 @@ func (s *Service) integrationWithToken(ctx context.Context, familyID, integratio
 	return integration, token, nil
 }
 
+// ProbeConnection is read-only, including for a saved integration. The normal
+// refresh path uses TestIntegration to record the integration's health.
+func (s *Service) ProbeConnection(ctx context.Context, actor Actor, req ConnectionProbe) (ConnectionTestDTO, error) {
+	if err := validateActor(actor); err != nil {
+		return ConnectionTestDTO{}, err
+	}
+	if !actor.Role.CanManageIntegration() {
+		return ConnectionTestDTO{}, businessError(CodeForbidden, "only owner or admin can test Home Assistant", nil)
+	}
+	saved := req.IntegrationID != nil
+	if saved == (req.AccessToken != nil) {
+		return ConnectionTestDTO{}, businessError(CodeInvalidArgument, "provide either access_token or integration_id", nil)
+	}
+	if err := s.readyFor(saved, false, false, false, false, saved, true); err != nil {
+		return ConnectionTestDTO{}, err
+	}
+	if err := ValidateBaseURL(req.BaseURL); err != nil {
+		return ConnectionTestDTO{}, err
+	}
+	address := NormalizeBaseURL(req.BaseURL)
+	var token string
+	if saved {
+		integration, stored, err := s.integrationWithToken(ctx, actor.FamilyID, *req.IntegrationID)
+		if err != nil {
+			return ConnectionTestDTO{}, err
+		}
+		if address != NormalizeBaseURL(integration.BaseURL) {
+			return ConnectionTestDTO{}, businessError(CodeInvalidURL, "a changed address requires a new token", nil)
+		}
+		address, token = integration.BaseURL, stored
+	} else {
+		if err := ValidateAccessToken(*req.AccessToken); err != nil {
+			return ConnectionTestDTO{}, err
+		}
+		token = strings.TrimSpace(*req.AccessToken)
+	}
+
+	result, err := s.Client.Test(ctx, address, token)
+	if err != nil {
+		return ConnectionTestDTO{}, businessError(CodeIntegrationUnavailable, "Home Assistant connection failed", nil)
+	}
+	// Never echo an upstream payload or server-supplied free text to the app.
+	response := ConnectionTestDTO{Connected: result.Connected, CheckedAt: s.now()}
+	if !result.Connected {
+		response.ErrorCode = "unavailable"
+		if result.ErrorCode == "invalid_credentials" {
+			response.ErrorCode = "invalid_credentials"
+		}
+	}
+	return response, nil
+}
+
 func (s *Service) TestIntegration(ctx context.Context, actor Actor, integrationID string) (ConnectionTestDTO, error) {
 	if err := s.readyFor(true, false, false, false, false, true, true); err != nil {
 		return ConnectionTestDTO{}, err
@@ -434,14 +486,14 @@ func (s *Service) ListEntities(ctx context.Context, actor Actor, integrationID s
 		if entity.FamilyID != actor.FamilyID || (integrationID != "" && entity.IntegrationID != integrationID) {
 			continue
 		}
-		permission, permissionErr := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role)
+		permission, permissionErr := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role, actor.UserID)
 		if permissionErr != nil {
 			if isNotFound(permissionErr) {
 				continue
 			}
 			return nil, permissionErr
 		}
-		if (permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || !permission.CanView || !entity.IsVisible || (controllableOnly && (!permission.CanControl || !entity.IsControllable)) {
+		if !permission.appliesTo(actor, entity) || !permission.CanView || !entity.IsVisible || (controllableOnly && (!permission.CanControl || !entity.IsControllable)) {
 			continue
 		}
 		result = append(result, entityDTO(entity))
@@ -473,11 +525,11 @@ func (s *Service) GetState(ctx context.Context, actor Actor, integrationID, enti
 	if integration.FamilyID != actor.FamilyID || entity.FamilyID != actor.FamilyID || entity.IntegrationID != integrationID {
 		return StateDTO{}, businessError(CodeNotFound, "Home Assistant entity was not found", nil)
 	}
-	permission, err := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role)
+	permission, err := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role, actor.UserID)
 	if err != nil {
 		return StateDTO{}, err
 	}
-	if (permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || !permission.CanView || !entity.IsVisible {
+	if !permission.appliesTo(actor, entity) || !permission.CanView || !entity.IsVisible {
 		return StateDTO{}, businessError(CodeForbidden, "entity is not visible to this member", nil)
 	}
 	integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, entity.IntegrationID)
@@ -518,7 +570,7 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 	if integration.FamilyID != actor.FamilyID || entity.FamilyID != actor.FamilyID || entity.IntegrationID != integrationID {
 		return CommandDTO{}, businessError(CodeNotFound, "Home Assistant entity was not found", nil)
 	}
-	permission, permissionErr := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role)
+	permission, permissionErr := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role, actor.UserID)
 	if permissionErr != nil {
 		// A missing role/entity whitelist is a denied command attempt. Keep the
 		// external error semantics unchanged while still recording the audit
@@ -531,7 +583,7 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		return CommandDTO{}, permissionErr
 	}
 	if strings.TrimSpace(entity.Source.RegistryID) == "" || (req.ExpectedEntityID != "" && req.ExpectedEntityID != entity.ID) ||
-		(permission.EntityRowID != "" && permission.EntityRowID != entity.ID) || entity.Source.ManagementOnly || !permission.CanControl || !entity.IsControllable || !commandInPermission(req.Command, permission.AllowedCommands) ||
+		!permission.appliesTo(actor, entity) || entity.Source.ManagementOnly || !permission.CanControl || !entity.IsControllable || !commandInPermission(req.Command, permission.AllowedCommands) ||
 		!permission.CanView || !entity.IsVisible {
 		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeForbidden)); auditErr != nil {
 			return CommandDTO{}, auditErr
@@ -560,7 +612,7 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 	}
 	// The network round trip can overlap rediscovery, revocation or reconnect.
 	current, rowErr := s.Entities.Get(ctx, actor.FamilyID, integrationID, entityID)
-	grant, grantErr := s.Permissions.Get(ctx, actor.FamilyID, integrationID, entityID, actor.Role)
+	grant, grantErr := s.Permissions.Get(ctx, actor.FamilyID, integrationID, entityID, actor.Role, actor.UserID)
 	connection, connErr := s.Integrations.Get(ctx, actor.FamilyID, integrationID)
 	if rowErr != nil || grantErr != nil || connErr != nil || current.ID != entity.ID ||
 		current.FamilyID != actor.FamilyID || current.IntegrationID != integrationID ||
@@ -568,7 +620,7 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		current.Source != entity.Source || !current.IsVisible || !current.IsControllable ||
 		!commandAllowedForEntity(current, req.Command, req.Parameters) ||
 		!grant.CanView || !grant.CanControl || !commandInPermission(req.Command, grant.AllowedCommands) ||
-		(grant.EntityRowID != "" && grant.EntityRowID != entity.ID) ||
+		!grant.appliesTo(actor, entity) ||
 		connection.ID != integration.ID || connection.FamilyID != actor.FamilyID ||
 		!connection.Enabled || connection.Status == IntegrationDisabled || connection.BaseURL != integration.BaseURL ||
 		connection.KeyVersion != integration.KeyVersion ||
@@ -654,6 +706,13 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 	return dto, nil
 }
 
+func (p EntityPermission) appliesTo(actor Actor, entity HAEntity) bool {
+	return p.FamilyID == actor.FamilyID && p.Role == actor.Role &&
+		(p.UserID == "" || p.UserID == actor.UserID) &&
+		p.IntegrationID == entity.IntegrationID && p.EntityID == entity.EntityID &&
+		(p.EntityRowID == "" || p.EntityRowID == entity.ID)
+}
+
 func (s *Service) ListPermissions(ctx context.Context, actor Actor) ([]PermissionDTO, error) {
 	if err := s.readyFor(false, false, false, true, false, false, false); err != nil {
 		return nil, err
@@ -666,8 +725,19 @@ func (s *Service) ListPermissions(ctx context.Context, actor Actor) ([]Permissio
 		return nil, err
 	}
 	result := make([]PermissionDTO, 0, len(items))
+	overrides := make(map[[2]string]bool)
+	for _, p := range items {
+		if p.FamilyID == actor.FamilyID && p.Role == actor.Role && p.UserID == actor.UserID {
+			overrides[[2]string{p.IntegrationID, p.EntityID}] = true
+		}
+	}
 	for _, item := range items {
-		if item.FamilyID == actor.FamilyID && (actor.Role.CanManagePermissions() || (item.Role == actor.Role && item.CanView)) {
+		if item.FamilyID != actor.FamilyID {
+			continue
+		}
+		personal := item.UserID == actor.UserID
+		inherited := item.UserID == "" && !overrides[[2]string{item.IntegrationID, item.EntityID}]
+		if actor.Role.CanManagePermissions() || (item.Role == actor.Role && item.CanView && (personal || inherited)) {
 			result = append(result, permissionDTO(item))
 		}
 	}
@@ -683,6 +753,9 @@ func (s *Service) UpdatePermission(ctx context.Context, actor Actor, req Permiss
 	}
 	if !actor.Role.CanManagePermissions() {
 		return PermissionDTO{}, businessError(CodeForbidden, "only owner or admin can modify Home Assistant permissions", nil)
+	}
+	if req.UserID != "" && !validateUUIDLike(req.UserID) {
+		return PermissionDTO{}, businessError(CodeInvalidArgument, "invalid account id", nil)
 	}
 	if !req.Role.Valid() {
 		return PermissionDTO{}, businessError(CodeInvalidRole, "role is invalid", nil)
@@ -714,7 +787,7 @@ func (s *Service) UpdatePermission(ctx context.Context, actor Actor, req Permiss
 	if entity.Source.ManagementOnly && req.CanControl {
 		return PermissionDTO{}, businessError(CodeForbidden, "management entities are read-only", nil)
 	}
-	permission := EntityPermission{EntityRowID: entity.ID, FamilyID: actor.FamilyID, IntegrationID: entity.IntegrationID, EntityID: entity.EntityID, Role: req.Role, CanView: req.CanView, CanControl: req.CanControl, AllowedCommands: append([]Command(nil), req.AllowedCommands...)}
+	permission := EntityPermission{UserID: req.UserID, EntityRowID: entity.ID, FamilyID: actor.FamilyID, IntegrationID: entity.IntegrationID, EntityID: entity.EntityID, Role: req.Role, CanView: req.CanView, CanControl: req.CanControl, AllowedCommands: append([]Command(nil), req.AllowedCommands...)}
 	if err := s.Permissions.Upsert(ctx, permission); err != nil {
 		return PermissionDTO{}, err
 	}
@@ -730,7 +803,7 @@ func (s *Service) appendAudit(ctx context.Context, actor Actor, entity HAEntity,
 }
 
 func permissionDTO(p EntityPermission) PermissionDTO {
-	return PermissionDTO{IntegrationID: p.IntegrationID, EntityID: p.EntityID, Role: p.Role, CanView: p.CanView, CanControl: p.CanControl, AllowedCommands: append([]Command(nil), p.AllowedCommands...)}
+	return PermissionDTO{UserID: p.UserID, IntegrationID: p.IntegrationID, EntityID: p.EntityID, Role: p.Role, CanView: p.CanView, CanControl: p.CanControl, AllowedCommands: append([]Command{}, p.AllowedCommands...)}
 }
 
 func normalizeCapabilities(values []string) []string {

@@ -69,7 +69,7 @@ func TestPostgresHADiscoveryRestoresIdentityAndPermissions(t *testing.T) {
 		if err != nil || stored.ID != importProduct {
 			t.Fatalf("identity changed: %#v %v", stored, err)
 		}
-		got, err := permissions.Get(f.ctx, importFamily, importPlan, entity.EntityID, homeassistant.RoleMember)
+		got, err := permissions.Get(f.ctx, importFamily, importPlan, entity.EntityID, homeassistant.RoleMember, "")
 		if err != nil || !reflect.DeepEqual(got, grant) {
 			t.Fatalf("grant lost: %#v %v", got, err)
 		}
@@ -219,10 +219,10 @@ func TestPostgresHARegisteredRenameRetainsGroupWithoutTransferringGrant(t *testi
 	if err != nil || got.ID != importProduct || got.DeviceID != importCategory || got.Layout != layout {
 		t.Fatalf("lost registered identity: %+v, %v", got, err)
 	}
-	if _, err := permissions.Get(f.ctx, importFamily, importPlan, item.EntityID, grant.Role); err != nil {
+	if _, err := permissions.Get(f.ctx, importFamily, importPlan, item.EntityID, grant.Role, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := permissions.Get(f.ctx, importFamily, importPlan, replacement.EntityID, grant.Role); err == nil {
+	if _, err := permissions.Get(f.ctx, importFamily, importPlan, replacement.EntityID, grant.Role, ""); err == nil {
 		t.Fatal("reused address inherited previous grant")
 	}
 }

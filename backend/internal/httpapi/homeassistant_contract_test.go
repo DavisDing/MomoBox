@@ -18,6 +18,7 @@ type contractHAVerifier struct { claims auth.AccessTokenClaims; err error }
 func (v contractHAVerifier) Verify(string, time.Time) (auth.AccessTokenClaims, error) { return v.claims, v.err }
 
 type contractHAHTTPService struct {
+	probe homeassistant.ConnectionProbe
 	create homeassistant.IntegrationDTO
 	createErr error
 	catalog []homeassistant.EntityDTO
@@ -41,6 +42,11 @@ func (s *contractHAHTTPService) ChangeLayout(_ context.Context, actor homeassist
 func (s *contractHAHTTPService) ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error) { return s.catalog, nil }
 func (*contractHAHTTPService) GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error) { return homeassistant.StateDTO{}, nil }
 func (s *contractHAHTTPService) ExecuteCommand(_ context.Context, actor homeassistant.Actor, _ string, _ string, request homeassistant.CommandRequest) (homeassistant.CommandDTO, error) { s.commandCalls++; s.lastCommand = request; s.lastActor = actor; return homeassistant.CommandDTO{}, nil }
+func (s *contractHAHTTPService) ReviewGrants(_ context.Context, actor homeassistant.Actor, req homeassistant.GrantRequest) (homeassistant.GrantResult, error) {
+	s.lastActor = actor
+	return homeassistant.GrantResult{Applied: len(req.IDs)}, nil
+}
+
 func (*contractHAHTTPService) ListPermissions(context.Context, homeassistant.Actor) ([]homeassistant.PermissionDTO, error) { return nil, nil }
 func (*contractHAHTTPService) ListConsumableGroups(context.Context, homeassistant.Actor) ([]homeassistant.ConsumableGroup, error) { return nil, nil }
 func (*contractHAHTTPService) ListConsumableRecipes(context.Context, homeassistant.Actor) ([]homeassistant.ConsumableRecipe, error) { return nil, nil }
@@ -106,6 +112,44 @@ func TestHAEntityCatalogRouteReturnsDiscoveryMetadata(t *testing.T) {
 	var body struct { Entities []entityJSON `json:"entities"` }
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil { t.Fatal(err) }
 	if len(body.Entities) != 1 || body.Entities[0].EntityID != "light.kitchen" { t.Fatalf("catalog = %#v", body.Entities) }
+}
+
+func (s *contractHAHTTPService) ProbeConnection(_ context.Context, actor homeassistant.Actor, input homeassistant.ConnectionProbe) (homeassistant.ConnectionTestDTO, error) {
+	s.probe, s.lastActor = input, actor
+	return homeassistant.ConnectionTestDTO{Connected: true, CheckedAt: time.Now().UTC()}, nil
+}
+
+func TestHAConnectionProbeHTTP(t *testing.T) {
+	service := &contractHAHTTPService{}
+	claims := contractHAClaims()
+	claims.Role = string(homeassistant.RoleOwner)
+	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: claims}})
+	const body = `{"base_url":"http://ha.local:8123","access_token":"temporary-token-for-test"}`
+	send := func(payload string, authenticated bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/connection-test", strings.NewReader(payload))
+		if authenticated {
+			req.Header.Set("Authorization", "Bearer session")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	if send(body, false).Code != http.StatusUnauthorized ||
+		send(`{"unexpected":true}`, true).Code != http.StatusBadRequest || service.probe.BaseURL != "" {
+		t.Fatal("invalid request reached the service")
+	}
+	resp := send(body, true)
+	if resp.Code != http.StatusOK || service.lastActor.FamilyID != claims.FamilyID ||
+		service.probe.BaseURL != "http://ha.local:8123" || service.probe.AccessToken == nil ||
+		*service.probe.AccessToken != "temporary-token-for-test" || service.probe.IntegrationID != nil {
+		t.Fatal("draft connection request was not forwarded correctly")
+	}
+	var response connectionTestJSON
+	if json.Unmarshal(resp.Body.Bytes(), &response) != nil || !response.Connected || response.CheckedAt.IsZero() ||
+		strings.Contains(resp.Body.String(), "temporary-token") || strings.Contains(resp.Body.String(), "ha.local") {
+		t.Fatal("invalid connection test response")
+	}
 }
 
 func TestHACommandHTTPRejectsRawServiceDataAndPreservesTypedRequestID(t *testing.T) {
@@ -177,6 +221,38 @@ func TestHACommandPreservesAuthenticatedDeviceIdentity(t *testing.T){
  req.Header.Set("Authorization","Bearer token");req.Header.Set("Content-Type","application/json")
  resp:=httptest.NewRecorder();handler.ServeHTTP(resp,req)
  if resp.Code!=http.StatusOK||service.lastActor.DeviceID!="device-1"{t.Fatalf("HTTP command lost device identity: %#v %d",service.lastActor,resp.Code)}
+}
+
+func TestReviewGrantsRouteRejectsClientCommandsAndIdentity(t *testing.T) {
+	service := &contractHAHTTPService{}
+	claims := contractHAClaims()
+	claims.Role = string(homeassistant.RoleOwner)
+	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: claims}})
+	for _, tc := range []struct {
+		body string
+		auth bool
+		code int
+	}{
+		{`{"operation":"preview","user_id":"10000000-0000-4000-8000-000000000002","integration_id":"30000000-0000-4000-8000-000000000001"}`, false, 401},
+		{`{"operation":"preview","family_id":"other"}`, true, 400},
+		{`{"operation":"preview","role":"member"}`, true, 400},
+		{`{"operation":"apply","allowed_commands":["turn_on"]}`, true, 400},
+		{`{"operation":"preview","user_id":"10000000-0000-4000-8000-000000000002","integration_id":"30000000-0000-4000-8000-000000000001"}`, true, 200},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/permission-grants", strings.NewReader(tc.body))
+		request.Header.Set("Content-Type", "application/json")
+		if tc.auth {
+			request.Header.Set("Authorization", "Bearer token")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tc.code {
+			t.Fatalf("grant status = %d, want %d", response.Code, tc.code)
+		}
+	}
+	if service.lastActor.Role != homeassistant.RoleOwner || service.lastActor.FamilyID != claims.FamilyID {
+		t.Fatal("review lost the authenticated actor")
+	}
 }
 
 func TestDeviceLayoutRouteRequiresAuthenticationAndRejectsPermissionFields(t *testing.T) {

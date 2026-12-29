@@ -1,6 +1,7 @@
 import '../../application/nas_auth_service.dart';
 import '../../data/nas/nas_api_client.dart';
 import '../../data/nas/nas_api_error.dart';
+import '../../domain/models/ha_grant_review.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import '../../services/nas_credentials_service.dart';
 import '../nas/nas_homeassistant_api.dart';
@@ -97,6 +98,9 @@ class NasSmartHomeRepository {
   Future<void> deleteIntegration(String integrationId) =>
       _withApi((api) => api.deleteIntegration(integrationId));
 
+  Future<NasHaConnectionTestResult> probeConnection(NasHaConnectionProbe probe) =>
+      _withApi((api) => api.probeConnection(probe));
+
   Future<NasHaConnectionTestResult> testIntegration(String integrationId) =>
       _withApi((api) => api.testIntegration(integrationId));
 
@@ -177,6 +181,12 @@ class NasSmartHomeRepository {
         suggestionId: suggestionId,
         decision: decision,
       ));
+
+  Future<HaGrantReview> previewGrants(String integrationId, String userId) =>
+      _withApi((api) => api.previewGrants(integrationId, userId));
+
+  Future<void> applyGrants(HaGrantPlan plan) =>
+      _withApi((api) => api.applyGrants(plan));
 
   Future<List<NasHaEntityPermission>> listPermissions() =>
       _withApi((api) => api.listPermissions());

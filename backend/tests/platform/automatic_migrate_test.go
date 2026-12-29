@@ -21,22 +21,62 @@ func TestAutomaticMigrationsInitializeResumeAndPreserveAppliedData(t *testing.T)
 	writeMigration(t, dir, "0001_first.sql", "CREATE TABLE fixture (value text);")
 	db := newMigrationFakeDB()
 	runner := automaticRunner(dir, db)
-	if err := runner.Run(context.Background()); err != nil {
-		t.Fatal(err)
+	assertTransactions := func(want int) {
+		t.Helper()
+		if db.beginCount != want || db.lockCount != want || db.bootstrapChecks != want ||
+			db.ensureCount != want || db.commitCount != want || db.rollbackCount != 0 {
+			t.Fatalf("want one write transaction per pending version (%d total), got %#v", want, db)
+		}
 	}
 	if err := runner.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	assertTransactions(1)
+	first := db.records[1]
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertTransactions(1)
 	if len(db.executed) != 1 {
 		t.Fatalf("restart reexecuted migration: %v", db.executed)
 	}
-	first := db.records[1]
 	writeMigration(t, dir, "0002_second.sql", "ALTER TABLE fixture ADD COLUMN label text;")
 	if err := runner.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(db.executed) != 2 || len(db.records) != 2 || db.records[1] != first || db.bootstrapChecks == 0 {
+	assertTransactions(2)
+	if len(db.executed) != 2 || len(db.records) != 2 || db.records[1] != first {
 		t.Fatalf("pending migration did not preserve applied history: %#v", db)
+	}
+}
+
+func TestAutomaticMigrationsRefuseUnreadableLedgerWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	writeMigration(t, dir, "0001_first.sql", "SELECT 1;")
+	db := newMigrationFakeDB()
+	db.startupReadErr = errors.New("cannot read ledger")
+	err := automaticRunner(dir, db).Run(context.Background())
+	if !errors.Is(err, db.startupReadErr) || db.beginCount != 0 {
+		t.Fatalf("unreadable ledger treated as empty: err=%v db=%#v", err, db)
+	}
+}
+
+func TestAutomaticMigrationsRecheckPrerequisitesUnderLock(t *testing.T) {
+	dir := t.TempDir()
+	writeMigration(t, dir, "0001_first.sql", "SELECT 1;")
+	writeMigration(t, dir, "0002_second.sql", "SELECT 2;")
+	db := newMigrationFakeDB()
+	runner := automaticRunner(dir, db)
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	writeMigration(t, dir, "0003_third.sql", "SELECT 3;")
+	db.afterRead = func() { delete(db.records, 2) }
+	if err := runner.Run(context.Background()); !errors.Is(err, platform.ErrMigrationHistoryGap) {
+		t.Fatalf("missing prerequisite accepted: %v", err)
+	}
+	if len(db.executed) != 2 || db.rollbackCount != 1 {
+		t.Fatalf("unexpected migration after history changed: %#v", db)
 	}
 }
 

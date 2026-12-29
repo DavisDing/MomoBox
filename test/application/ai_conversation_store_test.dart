@@ -27,6 +27,35 @@ class ControlledAssistant implements AiAssistantService {
 }
 
 void main() {
+  test('设备授权提交时退出，恢复后要求核实且不会重放', () async {
+    final settings = MemorySettingsRepository();
+    addTearDown(settings.close);
+    final store = AiConversationStore(settings);
+    addTearDown(store.dispose);
+    await store.load();
+    final service = ControlledAssistant();
+    service.result.complete('{"reply":"","haPermissions":{"account":"小明","access":"control","targets":["灯"]}}');
+    String? pending;
+    var attempts = 0;
+    await store.send('给小明授权灯并允许控制', service, reviewGrants: (intent, id, check) async {
+      attempts++;
+      check();
+      store.actionReceipts[id] = AiConversationStore.pendingGrant;
+      await store.save();
+      pending = settings.values[AiConversationStore.storageKey];
+      return '授权结果待核实';
+    });
+    await store.save();
+    expect(pending, isNotNull);
+    expect(pending, isNot(contains('haPermissions')));
+    settings.values[AiConversationStore.storageKey] = pending!;
+    final restored = AiConversationStore(settings);
+    addTearDown(restored.dispose);
+    await restored.load();
+    expect(restored.current.messages.last.content, contains('结果未确认'));
+    expect(attempts, 1);
+  });
+
   test('重置工作区后旧会话迟到的回复不会写回本机', () async {
     final settings = MemorySettingsRepository();
     addTearDown(settings.close);

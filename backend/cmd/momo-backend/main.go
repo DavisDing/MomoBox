@@ -83,6 +83,7 @@ type homeAssistantApplication interface {
 	UpdateIntegration(context.Context, homeassistant.Actor, string, homeassistant.UpdateIntegrationRequest) (homeassistant.IntegrationDTO, error)
 	DeleteIntegration(context.Context, homeassistant.Actor, string) error
 	TestIntegration(context.Context, homeassistant.Actor, string) (homeassistant.ConnectionTestDTO, error)
+	ProbeConnection(context.Context, homeassistant.Actor, homeassistant.ConnectionProbe) (homeassistant.ConnectionTestDTO, error)
 	Discover(context.Context, homeassistant.Actor, string) (homeassistant.DiscoveryDTO, error)
 	ReviewDiscovery(context.Context, homeassistant.Actor, string, *string) (homeassistant.DiscoveryDTO, error)
 	ListEntities(context.Context, homeassistant.Actor, string, bool) ([]homeassistant.EntityDTO, error)
@@ -90,6 +91,7 @@ type homeAssistantApplication interface {
 	ListEntityCatalog(context.Context, homeassistant.Actor, string) ([]homeassistant.EntityDTO, error)
 	GetState(context.Context, homeassistant.Actor, string, string) (homeassistant.StateDTO, error)
 	ExecuteCommand(context.Context, homeassistant.Actor, string, string, homeassistant.CommandRequest) (homeassistant.CommandDTO, error)
+	ReviewGrants(context.Context, homeassistant.Actor, homeassistant.GrantRequest) (homeassistant.GrantResult, error)
 	ListPermissions(context.Context, homeassistant.Actor) ([]homeassistant.PermissionDTO, error)
 	UpdatePermission(context.Context, homeassistant.Actor, homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error)
 	ListConsumableGroups(context.Context, homeassistant.Actor) ([]homeassistant.ConsumableGroup, error)
@@ -127,6 +129,10 @@ func (s *attributedHomeAssistantService) DeleteIntegration(ctx context.Context, 
 	return s.service.DeleteIntegration(contextWithHomeAssistantActor(ctx, actor), actor, integrationID)
 }
 
+func (s *attributedHomeAssistantService) ProbeConnection(ctx context.Context, actor homeassistant.Actor, request homeassistant.ConnectionProbe) (homeassistant.ConnectionTestDTO, error) {
+	return s.service.ProbeConnection(contextWithHomeAssistantActor(ctx, actor), actor, request)
+}
+
 func (s *attributedHomeAssistantService) TestIntegration(ctx context.Context, actor homeassistant.Actor, integrationID string) (homeassistant.ConnectionTestDTO, error) {
 	return s.service.TestIntegration(contextWithHomeAssistantActor(ctx, actor), actor, integrationID)
 }
@@ -157,6 +163,10 @@ func (s *attributedHomeAssistantService) GetState(ctx context.Context, actor hom
 
 func (s *attributedHomeAssistantService) ExecuteCommand(ctx context.Context, actor homeassistant.Actor, integrationID, entityID string, request homeassistant.CommandRequest) (homeassistant.CommandDTO, error) {
 	return s.service.ExecuteCommand(contextWithHomeAssistantActor(ctx, actor), actor, integrationID, entityID, request)
+}
+
+func (s *attributedHomeAssistantService) ReviewGrants(ctx context.Context, actor homeassistant.Actor, request homeassistant.GrantRequest) (homeassistant.GrantResult, error) {
+	return s.service.ReviewGrants(contextWithHomeAssistantActor(ctx, actor), actor, request)
 }
 
 func (s *attributedHomeAssistantService) ListPermissions(ctx context.Context, actor homeassistant.Actor) ([]homeassistant.PermissionDTO, error) {

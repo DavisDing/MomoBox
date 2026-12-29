@@ -1,3 +1,4 @@
+import '../../domain/models/ha_grant_review.dart';
 import '../../domain/models/nas_homeassistant_models.dart';
 import 'nas_api_client.dart';
 
@@ -58,6 +59,15 @@ class NasHomeAssistantApi {
       path: '/home-assistant/integrations/${_pathSegment(integrationId)}',
       expectBody: false,
     );
+  }
+
+  Future<NasHaConnectionTestResult> probeConnection(NasHaConnectionProbe probe) async {
+    final json = await _requestJson(
+      method: 'POST',
+      path: '/home-assistant/connection-test',
+      body: probe.toJson(),
+    );
+    return NasHaConnectionTestResult.fromJson(json);
   }
 
   Future<NasHaConnectionTestResult> testIntegration(String integrationId) async {
@@ -244,6 +254,26 @@ class NasHomeAssistantApi {
       body: {'decision': nasHaSuggestionDecisionValue(decision)},
     );
     return NasHaLinkageSuggestion.fromJson(json['suggestion'] ?? json);
+  }
+
+  Future<HaGrantReview> previewGrants(String integrationId, String userId) async {
+    final json = await _requestJson(
+      method: 'POST',
+      path: '/home-assistant/permission-grants',
+      body: {'operation': 'preview', 'integration_id': integrationId, 'user_id': userId},
+    );
+    return HaGrantReview.fromJson(integrationId, userId, json);
+  }
+
+  Future<void> applyGrants(HaGrantPlan plan) async {
+    final json = await _requestJson(
+      method: 'POST',
+      path: '/home-assistant/permission-grants',
+      body: plan.toJson(),
+    );
+    if (json['applied'] != plan.changes.length) {
+      throw const FormatException('授权结果未确认。');
+    }
   }
 
   Future<List<NasHaEntityPermission>> listPermissions() async {

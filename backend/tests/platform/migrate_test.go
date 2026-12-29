@@ -21,6 +21,8 @@ type migrationFakeDB struct {
 	commitCount     int
 	rollbackCount   int
 	pingErr         error
+	startupReadErr  error
+	afterRead       func()
 	executeErr      error
 	bootstrapErr    error
 	bootstrapChecks int
@@ -36,6 +38,17 @@ func newMigrationFakeDB(records ...platform.MigrationRecord) *migrationFakeDB {
 
 func (db *migrationFakeDB) PingContext(context.Context) error { return db.pingErr }
 func (db *migrationFakeDB) Close() error                      { return nil }
+
+func (db *migrationFakeDB) StartupLedger(ctx context.Context) ([]platform.MigrationRecord, error) {
+	if db.startupReadErr != nil {
+		return nil, db.startupReadErr
+	}
+	records, err := (&migrationFakeTx{db: db, working: db.records}).AppliedMigrations(ctx)
+	if db.afterRead != nil {
+		db.afterRead()
+	}
+	return records, err
+}
 
 func (db *migrationFakeDB) BeginMigration(context.Context) (platform.MigrationTransaction, error) {
 	db.beginCount++

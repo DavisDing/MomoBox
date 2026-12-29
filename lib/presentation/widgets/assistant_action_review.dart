@@ -77,6 +77,7 @@ class AssistantActionReviewDialog extends StatelessWidget {
     final destructive = kind == 'discard' || kind.endsWith('_delete');
     final (title, icon) = switch (kind) {
       'product_update' => ('确认修改物品资料', Icons.edit_outlined),
+      'ha_permissions' => ('确认设备授权', Icons.admin_panel_settings_outlined),
       'device_control' => ('确认控制设备', Icons.devices_outlined),
       'consume_many' => ('确认记录消耗', Icons.inventory_2_outlined),
       _ => ('确认操作', destructive
