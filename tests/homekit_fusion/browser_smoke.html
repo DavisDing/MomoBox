@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fusion frontend smoke test</title>
+<body style="max-width: 340px">
+<pre id="result">PENDING</pre>
+<script type="module">
+  const result = document.querySelector("#result");
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  try {
+    await import("../../custom_components/homekit_fusion/panel.js");
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { get: () => hidden });
+    const states = {
+      "sensor.water": { state: "32 °C", attributes: { friendly_name: "Kettle Water temperature", device_class: "temperature" } },
+      "sensor.remaining": { state: "0 min", attributes: { friendly_name: "Kettle Time left" } },
+      "light.bed": { state: "On", attributes: { friendly_name: "Bedside light" } },
+    };
+    const kitchen = { group: "kettle", area: "Kitchen", name: "Kettle" };
+    const entities = {
+      "sensor.water": { ...kitchen, proof: "water" },
+      "sensor.remaining": { ...kitchen, proof: "time" },
+      "light.bed": { group: "light", area: "Bedroom", name: "Bedside light", proof: "light" },
+    };
+    let revision = 0;
+    let pairReply;
+    let writes = 0;
+    const hass = {
+      user: { id: "admin", is_admin: true }, language: "en", states,
+      formatEntityState: state => state.state,
+      callApi: async (method, path, body) => {
+        if (method === "GET" && path === "homekit_fusion/status") {
+          return { paired: false, blocked: false, devices: [], backup: {} };
+        }
+        if (method === "GET" && path === "homekit_fusion/shared") {
+          return { revision, entities: { ...entities } };
+        }
+        if (method === "GET" && path === "homekit_fusion/shared/cards") {
+          return { revision, entities: { "sensor.water": kitchen } };
+        }
+        if (method === "POST" && path === "homekit_fusion/shared") {
+          check(body.revision === revision && body.action === "group" && body.name === "Tea kettle"
+            && body.entities["sensor.water"] === "water", "Incorrect selected entity or revision");
+          writes++;
+          revision++;
+          entities["sensor.water"] = { ...entities["sensor.water"], name: body.name };
+          return { saved: true };
+        }
+        if (method === "POST" && path === "homekit_fusion/pairing") {
+          check(body.reveal === true, "Unexpected pairing poll");
+          return new Promise(resolve => { pairReply = resolve; });
+        }
+        throw new Error("Unexpected request " + method + " " + path);
+      },
+    };
+
+    const panel = document.createElement("homekit-fusion");
+    panel.hass = hass;
+    document.body.append(panel);
+    await settle();
+    const root = panel.shadowRoot;
+    const cards = root.querySelector("fusion-devices");
+    const cardRoot = cards.shadowRoot;
+    const one = selector => cardRoot.querySelector(selector);
+    const kettle = () => one('[data-entity="sensor.water"]').closest("article");
+    check(cardRoot.querySelectorAll("article").length === 2, "One device should equal one card");
+    check(!kettle().textContent.includes("Boil"), "A mode cannot be inferred from read-only states");
+    check(kettle().querySelector(".label").textContent === "Water temperature", "Keep meaningful source names");
+    const room = one('[data-focus="room"]');
+    room.value = "Kitchen";
+    room.dispatchEvent(new Event("change"));
+    check(cardRoot.querySelectorAll("article:not([hidden])").length === 1, "Room filtering");
+
+    states["select.mode"] = { state: "Boil", attributes: { friendly_name: "Kettle Mode", options: ["Boil", "Tea"] } };
+    entities["select.mode"] = { ...kitchen, proof: "mode" };
+    revision++;
+    await cards.refresh();
+    const mode = one('[data-focus="entity:select.mode"]');
+    check(mode && !mode.closest("details"), "An actual HA selector belongs on the same card");
+    let opened;
+    panel.addEventListener("hass-more-info", event => { opened = event.detail.entityId; });
+    mode.click();
+    check(opened === "select.mode" && writes === 0, "Open native details without sending a write");
+    check(kettle().scrollWidth <= kettle().clientWidth + 1, "Narrow card must fit");
+
+    one('[data-focus="edit"]').click();
+    one('[data-focus="check:sensor.water"]').click();
+    one('[data-focus="name"]').value = "Tea kettle";
+    one('[data-focus="save"]').click();
+    await settle();
+    check(writes === 1 && kettle().querySelector("h3").textContent === "Tea kettle", "Save grouping via existing revision-checked API");
+
+    const reveal = root.querySelector(".reveal");
+    const qr = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    check(!reveal.hidden && !root.querySelector(".secret code"), "Pairing code must start hidden");
+    reveal.click();
+    pairReply({ paired: false, pin: "fixture code", qr });
+    await settle();
+    check(root.querySelector(".secret code")?.textContent === "fixture code", "Explicit reveal");
+    reveal.click();
+    check(!root.querySelector(".secret code,.secret img"), "Manual hide removes pairing material");
+    reveal.click();
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    pairReply({ paired: false, pin: "late fixture code", qr });
+    await settle();
+    check(!root.querySelector(".secret code,.secret img"), "Late pairing response cannot reveal on a hidden tab");
+    hidden = false;
+    reveal.click();
+    pairReply({ paired: true });
+    await settle();
+    check(reveal.hidden && !root.querySelector(".secret code,.secret img"), "Paired bridge has no reveal action");
+
+    const memberHass = { ...hass, user: { id: "member", is_admin: false } };
+    panel.hass = memberHass;
+    check(!root.querySelector(".reveal") && !root.querySelector("fusion-devices"), "Admin panel cleared on role change");
+    const memberCard = document.createElement("fusion-devices");
+    memberCard.hass = memberHass;
+    document.body.append(memberCard);
+    await settle();
+    check(memberCard.shadowRoot.querySelectorAll("[data-entity]").length === 1 &&
+      !memberCard.shadowRoot.querySelector('[data-focus="edit"]'), "Use only member catalog rows");
+    memberCard.remove();
+    panel.remove();
+    result.textContent = "FUSION_FRONTEND_PASS";
+  } catch (error) {
+    result.textContent = error.stack || String(error);
+  }
+</script>
+</body>
+</html>

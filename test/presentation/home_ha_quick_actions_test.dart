@@ -208,7 +208,7 @@ void main() {
     const id = 'ha::$source';
     const attrs = <String, dynamic>{
       'min_temp': 16.0, 'max_temp': 30.0, 'target_temp_step': 0.5,
-      'target_temp_low': 21.0, 'target_temp_high': 27.0, 'supported_features': 2,
+      'target_temp_low': 21, 'target_temp_high': 27, 'supported_features': 2,
     };
     final repository = _FakeHaRepository()
       ..entities = [_entity(entityId: source, domain: 'climate',
@@ -222,6 +222,11 @@ void main() {
         attributes: {...attrs, 'target_temp_high': 26.5});
     await controller.updateClimateTemperatureRange(id, -1, lower: false);
     expect(repository.commandParameters.single, {'target_temp_low': 21.0, 'target_temp_high': 26.5});
+    repository.result = _result(entityId: source, stateEntityId: source,
+        value: 'heat_cool', command: 'set_temperature',
+        attributes: {...attrs, 'target_temp_low': 21.5, 'target_temp_high': 26.5});
+    await controller.updateClimateTemperatureRange(id, 1, lower: true);
+    expect(repository.commandParameters.last, {'target_temp_low': 21.5, 'target_temp_high': 26.5});
   });
 
   test('取消静音显式发送 false，音量根据远端状态更新', () async {

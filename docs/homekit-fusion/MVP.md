@@ -17,7 +17,7 @@
 
 - 保留当前 HA 的 host 网络和 `/config` 持久卷。替换 `/config/custom_components/homekit_fusion` 的插件程序后重启 HA，保留配置条目和 `.storage` 中原有桥状态。升级前对 HA 配置和桥状态做私有备份。
 - 手机登录 MomoBox，NAS 继续使用已配置的 HA 地址及管理员凭据。Fusion 的 `21284` 作为 Apple 家庭配对和访问桥的端口。无需增加服务或端口映射。
-- HA 管理员可在 Fusion 侧栏看到组合卡。要在现有 HA 仪表盘也显示同一套组合，可加一次 `type: custom:fusion-devices`。卡片按 HA 实体读取权限展示。
+- HA 管理员可在 Fusion 侧栏看到组合卡和桥接状态。发布详情与映射备份位于组合卡下方。要在现有 HA 仪表盘显示同一套组合，可加一次 `type: custom:fusion-devices`。卡片按 HA 实体读取权限展示，可按房间筛选。已进入组合的 `select` 和 `water_heater` 实体直接出现在设备卡中，点选后打开 HA 原生详情。只读的食谱编号不会生成烹饪模式入口。Fusion 不新增加热命令或改变 Apple 家庭的发布映射。
 - 更新现有 NAS 后端，启动时应用缺失迁移。新增 `0018` 扩充设备命令审计。重新发现设备后，可为选定账号逐项授权色温、颜色、灯效、风速和摆风，或在同一实体一次授予其支持的详细控制。图源和点位仍保存在 HA。
 
 ## MomoBox 家居

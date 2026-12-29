@@ -159,9 +159,15 @@ class FusionDriver(AccessoryDriver):
                 self.coordinator.temperature_command(binding, mode, values)
                 temperature_batch[source] = mode, values
                 temperature_keys[source] = binding.key
-            color_batch = {source: (binding.key, self.coordinator.color_target(binding, requested))
-                           for source, (binding, requested) in colors.items()
-                           if source not in light_off and source not in light_temp}
+            color_batch = {}
+            for source, (binding, requested) in colors.items():
+                if source in light_off or source in light_temp:
+                    continue
+                # Validate every write now, but only freeze an explicit pair.
+                # Single coordinates need the latest readback under the source lock.
+                target = self.coordinator.color_target(binding, requested)
+                if COLOR_KEYS.issubset(requested):
+                    color_batch[source] = binding.key, target
         except INVALID:
             return {"characteristics": [
                 {"aid": q["aid"], "iid": q["iid"],

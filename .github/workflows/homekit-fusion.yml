@@ -32,8 +32,25 @@ jobs:
       - name: Check panel and unpack an allowlisted temporary ZIP
         run: |
           node --input-type=module --check < custom_components/homekit_fusion/panel.js
-          node --check custom_components/homekit_fusion/cards.js
+          node --input-type=module --check < custom_components/homekit_fusion/cards.js
           python3 tests/homekit_fusion/package_check.py "$RUNNER_TEMP/fusion"
+      - name: Exercise the packaged panel and cards in headless Chrome
+        run: |
+          site="$RUNNER_TEMP/fusion/unpacked"
+          fixture="tests/homekit_fusion/browser_smoke.html"
+          install -D "$fixture" "$site/$fixture"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$site" > "$RUNNER_TEMP/fusion-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          url="http://127.0.0.1:8765/$fixture"
+          curl --fail --silent --show-error --retry 5 --retry-connrefused --output /dev/null "$url"
+          google-chrome --headless --no-sandbox --disable-background-networking \
+            --user-data-dir="$RUNNER_TEMP/fusion-chrome" --virtual-time-budget=5000 --dump-dom "$url" \
+            > "$RUNNER_TEMP/fusion-ui.html"
+          grep -F '<pre id="result">FUSION_FRONTEND_PASS</pre>' "$RUNNER_TEMP/fusion-ui.html" || {
+            cat "$RUNNER_TEMP/fusion-ui.html"
+            exit 1
+          }
       - name: Resolve the current official stable image
         run: |
           docker pull "$IMAGE"

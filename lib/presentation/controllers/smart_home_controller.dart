@@ -1236,8 +1236,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     final attrs = remote.attributes;
     final min = _numberAttribute(attrs, 'min_temp') ?? entity.temperatureMin;
     final max = _numberAttribute(attrs, 'max_temp') ?? entity.temperatureMax;
-    final low = _numberAttribute(attrs, 'target_temp_low');
-    final high = _numberAttribute(attrs, 'target_temp_high');
+    final low = _numberAttribute(attrs, 'target_temp_low')?.toDouble();
+    final high = _numberAttribute(attrs, 'target_temp_high')?.toDouble();
     final step = _numberAttribute(attrs, 'target_temp_step') ?? 1.0;
     if (min == null || max == null || low == null || high == null ||
         ![min, max, low, high, step].every((v) => v.isFinite) ||

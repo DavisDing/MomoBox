@@ -85,7 +85,7 @@ class StatusView(HomeAssistantView):
             devices.append({"name": device["name"], "sources": sources})
         return web.json_response({
             "paired": runtime.driver.state.paired,
-            "blocked": coordinator.blocked or coordinator.storage_failed,
+            "blocked": coordinator.blocked or coordinator.storage_failed or runtime.driver.failed,
             "devices": devices, "backup": backup(hass, coordinator.config),
         }, headers={"Cache-Control": "no-store, private"})
 

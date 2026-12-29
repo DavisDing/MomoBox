@@ -279,7 +279,10 @@ class Coordinator:
         key = (binding.ref["id"], "color" if binding.key in COLOR_KEYS
                else "temperature" if temperature is not None else binding.key)
         existing = self.pending.get(key)
-        if existing and existing[0] == args and existing[1] == service:
+        # A partial color and an explicit pair can have the same preview
+        # while an earlier write is still waiting for confirmation.
+        intent = requested_color if requested_color is not None else args
+        if existing and existing[0] == intent and existing[1] == service:
             return
         pending_mode_change = binding.ref["slot"] == "climate" and self.has_pending_source(binding)
         if not existing and not pending_mode_change and (
@@ -291,7 +294,7 @@ class Coordinator:
                           mode if temperature is not None else None), eager_start=False
         )
         self.tasks.add(task)
-        self.pending[key] = (args, service, task)
+        self.pending[key] = (intent, service, task)
 
         def done(finished):
             self.tasks.discard(finished)
