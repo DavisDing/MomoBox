@@ -4,9 +4,10 @@
     "step": {
       "user": {
         "title": "Choose bridge sources",
-        "description": "Select an HA device or paste a mobile draft for suggestions. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. Outlet needs power and both thresholds. Energy stays in HA. Only Celsius cooling is supported.",
+        "description": "Select an HA device or paste a mobile draft for suggestions. To add several new devices at once, select them in the batch field and leave the single-device fields empty. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. An outlet can be published as a switch. To show load state, select power and two measured thresholds. W and kWh stay in HA. Celsius climate maps reported cool, heat and auto modes.",
         "data": {
           "device": "Suggest from HA device",
+          "batch_devices": "Add several Home Assistant devices",
           "import_json": "Mobile draft or mapping backup JSON",
           "light": "Light",
           "template": "Template",
@@ -45,6 +46,7 @@
       "threshold": "Provide both thresholds with 0 ≤ idle < active.",
       "duplicate": "An entity can only be used once.",
       "conflict": "Check native HomeKit filters, linked entities, bridge name and port.",
+      "card_split": "This HA device spans multiple cards. Publish the existing cards from Device Groups or adjust the grouping first.",
       "excluded": "A selected source is excluded."
     },
     "abort": {
@@ -56,11 +58,12 @@
     "step": {
       "init": {
         "title": "Choose bridge sources",
-        "description": "Select ＋ to add, submit an existing device to load it, or select IP / Port / ⊘ for bridge settings. Select an HA device or paste a mobile draft for suggestions. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. Outlet needs power and both thresholds. Energy stays in HA. Only Celsius cooling is supported.",
+        "description": "Select ＋ to add, submit an existing device to load it, or select IP / Port / ⊘ for bridge settings. Select an HA device or paste a mobile draft for suggestions. To add several new devices at once, select them in the batch field and leave the single-device fields empty. Restoring a backup replaces all mappings. Use a LAN IP assigned to HA. Select complete groups only. Use two to eight safe switch channels. An outlet can be published as a switch. To show load state, select power and two measured thresholds. W and kWh stay in HA. Celsius climate maps reported cool, heat and auto modes.",
         "data": {
           "target": "Target",
           "remove": "Remove this accessory",
           "device": "Suggest from HA device",
+          "batch_devices": "Add several Home Assistant devices",
           "import_json": "Mobile draft or mapping backup JSON",
           "light": "Light",
           "template": "Template",
@@ -99,6 +102,7 @@
       "threshold": "Provide both thresholds with 0 ≤ idle < active.",
       "duplicate": "An entity can only be used once.",
       "conflict": "Check native HomeKit filters, linked entities, bridge name and port.",
+      "card_split": "This HA device spans multiple cards. Publish the existing cards from Device Groups or adjust the grouping first.",
       "excluded": "A selected source is excluded."
     },
     "abort": {
@@ -114,7 +118,7 @@
         "environment": "Temperature and humidity",
         "channels": "Switches",
         "outlet": "Outlet and load",
-        "climate": "Cooling",
+        "climate": "Air conditioning",
         "mixed": "Custom light, switches and sensors"
       }
     }

@@ -14,6 +14,8 @@ from uuid import uuid4
 
 from aiohttp import web
 from homeassistant.components.http import KEY_HASS, KEY_HASS_USER
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components import homekit_fusion as integration
@@ -23,7 +25,8 @@ from custom_components.homekit_fusion.shared import CardsView, catalog, selected
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.helpers import area_registry as ar
 from custom_components.homekit_fusion.config_flow import (
-    FusionFlow, backup, binding_proof, form_schema, form_values, preview, propose, restore, retain_anchor,
+    FusionFlow, FusionOptions, backup, binding_proof, form_schema, form_values, preview, propose,
+    restore, retain_anchor,
 )
 from custom_components.homekit_fusion.const import DOMAIN
 from custom_components.homekit_fusion.identity import Identity, IdentityError
@@ -77,6 +80,54 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
                                            {"action": "publish", "name": "Climate", **approval})
         rows, _ = catalog(self.hass, entry)
         self.assertTrue(all(rows[k]["published"] and rows[k]["name"] == "Climate" for k in keys))
+
+    async def test_batch_publish_preserves_manual_cards_and_offline_meters(self):
+        await ar.async_load(self.hass, load_empty=True)
+        existing = assemble(self.hass, FORM, [
+            d for d in self.config["devices"] if d["template"] == "environment"
+        ], [])
+        entry = SimpleNamespace(entry_id="shared", options=existing, data={})
+        registry = er.async_get(self.hass)
+        registry.async_update_entity("sensor.watts", device_class="power")
+        self.hass.states.async_remove("sensor.watts")
+        self.hass.states.async_set("sensor.total", "unavailable", SOURCES["sensor.total"][1])
+        groups = [
+            ("Plug", ["switch.plug", "sensor.watts", "sensor.total"]),
+            ("AC", ["climate.study"]),
+        ]
+        for name, members in groups:
+            rows, _ = catalog(self.hass, entry)
+            entry.data, entry.options = update(self.hass, entry, rows, {k: rows[k] for k in members},
+                                               {"action": "group", "name": name})
+        before, _ = catalog(self.hass, entry)
+        selected = {k: before[k] for _, members in groups for k in members}
+        approve = {"action": "publish_batch", "approved": True, "exclusive": True}
+        with self.assertRaises(Invalid):
+            update(self.hass, entry, before, selected, {**approve, "exclusive": False})
+        with self.assertRaises(Invalid):
+            update(self.hass, entry, before, selected, {**approve, "idle_w": 1})
+        self.hass.states.async_set("climate.study", "unavailable")
+        with self.assertRaises(Invalid):
+            update(self.hass, entry, before, selected, approve)
+        self.assertEqual(entry.options, existing)
+        self.hass.states.async_set("climate.study", *SOURCES["climate.study"])
+        entry.data, entry.options = update(self.hass, entry, before, selected, approve)
+        self.assertEqual(entry.options["devices"][0], existing["devices"][0])
+        after, _ = catalog(self.hass, entry)
+        for key in selected:
+            self.assertEqual(after[key]["group"], before[key]["group"])
+            self.assertEqual(after[key]["name"], before[key]["name"])
+        self.assertEqual(restore(self.hass, FORM, backup(self.hass, entry.options), after), entry.options)
+        self.config = entry.options
+        await self.prepare()
+        self.coord.attach()
+        self.assertTrue(self.read("switch.plug")["value"])
+        self.assertFalse(any(b.key == "OutletInUse" for b in self.coord.bindings.values()))
+        members = {key: after[key] for key in groups[0][1]}
+        entry.data, entry.options = update(self.hass, entry, after, members,
+                                           {**approve, "action": "unpublish"})
+        restored, _ = catalog(self.hass, entry)
+        self.assertTrue(all(restored[key]["group"] == before[key]["group"] for key in members))
 
     async def test_floor_reads_current_lovelace_and_ignores_ambiguous_targets(self):
         await ar.async_load(self.hass, load_empty=True)
@@ -149,8 +200,13 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         return self.driver.get_characteristics([f"{aid}.{iid}"])["characteristics"][0]
 
     def write(self, entity, value, key="On"):
-        aid, iid = self.path(entity, key)
-        query = {"characteristics": [{"aid": aid, "iid": iid, "value": value}]}
+        return self.write_batch(entity, {key: value})
+
+    def write_batch(self, entity, values):
+        query = {"characteristics": [
+            {"aid": aid, "iid": iid, "value": value}
+            for key, value in values.items() for aid, iid in (self.path(entity, key),)
+        ]}
         return self.driver.set_characteristics(query, ("127.0.0.1", 12345))
 
     async def settle(self):
@@ -216,6 +272,126 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.path("switch.east")[0], self.path("switch.west")[0])
         self.assertEqual(len(self.driver.accessory.accessories), 2)
 
+    async def test_options_add_lamp_ac_and_plug_in_one_preview(self):
+        await ar.async_load(self.hass, load_empty=True)
+        registry = er.async_get(self.hass)
+        devices = dr.async_get(self.hass)
+        fixture_devices = {}
+        registry.async_get_or_create("light", "fixture", "bedside", suggested_object_id="bedside")
+        self.hass.states.async_set("light.bedside", "on", {
+            "supported_color_modes": ["hs", "color_temp"],
+            "min_color_temp_kelvin": 2700, "max_color_temp_kelvin": 6500,
+        })
+        # Supply a registered config entry for the test device registry.
+        entry = ConfigEntry(
+            version=1, minor_version=1, domain="fixture", title="Fixture", data={}, options={},
+            source="user", unique_id=None, discovery_keys={}, subentries_data=None,
+        )
+        with patch.object(type(self.hass.config_entries), "async_setup", new_callable=AsyncMock):
+            await self.hass.config_entries.async_add(entry)
+        for name, sources in {
+            "Bedside": ["light.bedside"], "AC": ["climate.study"],
+            "Router": [], "Plug": ["switch.plug", "sensor.watts", "sensor.total"],
+        }.items():
+            device = devices.async_get_or_create(
+                config_entry_id=entry.entry_id, identifiers={("fixture", name)}, name=name
+            )
+            fixture_devices[name] = device.id
+            for source in sources:
+                registry.async_update_entity(source, device_id=device.id)
+
+        existing = assemble(self.hass, FORM, [
+            d for d in self.config["devices"] if d["template"] == "environment"
+        ], [])
+        self.hass.config_entries.async_update_entry(entry, options=existing)
+        rows, _ = catalog(self.hass, entry)
+        plug = ["switch.plug", "sensor.watts", "sensor.total"]
+        layout, _ = update(self.hass, entry, rows, {k: rows[k] for k in plug},
+                           {"action": "group", "name": "Desk"})
+        self.hass.config_entries.async_update_entry(entry, data=layout)
+        rows, _ = catalog(self.hass, entry)
+        self.hass.states.async_set("sensor.watts", "unknown", SOURCES["sensor.watts"][1])
+        flow = FusionOptions()
+        flow.hass = self.hass
+        flow.handler = entry.entry_id
+        flow.flow_id = "batch"
+        flow.context = {"source": "user"}
+        initial = await flow.async_step_init()
+        fields = {key: FORM[key] for key in ("address", "port")}
+        result = await flow.async_step_init(initial["data_schema"]({
+            **fields, "batch_devices": list(fixture_devices.values()),
+        }))
+        self.assertEqual(result["step_id"], "confirm")
+        self.assertEqual(len(flow.pending["devices"]), 4)
+        self.assertEqual(flow.pending["devices"][0], existing["devices"][0])
+        self.assertIn("ColorTemperature", result["description_placeholders"]["plan"])
+        self.assertIn("Switch ↔ On", result["description_placeholders"]["plan"])
+        self.assertIn("⊘ **Router**", result["description_placeholders"]["plan"])
+        self.assertNotIn("idle_w", flow.pending["devices"][-1])
+        self.assertEqual(flow.pending["devices"][-1]["card_group"], rows["switch.plug"]["group"])
+        self.assertEqual(flow.pending["devices"][-1]["name"], "Desk")
+        pending = flow.pending
+        denied = await flow.async_step_confirm({"approved": True, "exclusive": False})
+        self.assertEqual(denied["errors"]["base"], "approval")
+        self.assertEqual(flow.config_entry.options, existing)
+        self.assertEqual(pending, flow.pending)
+        approved = await flow.async_step_confirm({"approved": True, "exclusive": True})
+        self.assertEqual(approved["data"], pending)
+        self.hass.states.async_set("climate.study", "unavailable")
+        stale = await flow.async_step_confirm({"approved": True, "exclusive": True})
+        self.assertEqual(stale["step_id"], "init")
+        self.assertTrue(stale["errors"])
+
+    async def test_combined_mode_setpoint_and_real_heat_cool_range(self):
+        entity = "climate.study"
+        attrs = {**SOURCES[entity][1], "supported_features": 43,
+                 "hvac_modes": ["off", "cool", "heat", "heat_cool", "auto"]}
+        self.hass.states.async_set(entity, "off", attrs)
+        self.config = compile_config(self.hass, FORM)
+        self.assertIn("heat_cool", self.config["devices"][-1]["ac"]["modes"])
+        self.assertNotIn("auto", self.config["devices"][-1]["ac"]["modes"])
+
+        async def apply(call):
+            state = self.hass.states.get(entity)
+            data = {key: value for key, value in call.data.items() if key != "entity_id"}
+            self.calls.append((call.service, data))
+            self.hass.states.async_set(entity, data.get("hvac_mode", state.state),
+                                       {**state.attributes, **data})
+
+        self.hass.services.async_register("climate", "set_temperature", apply)
+        await self.prepare()
+        self.coord.attach()
+        self.assertIsNone(self.write_batch(entity, {"HeatingThresholdTemperature": 21,
+                                                     "TargetHeaterCoolerState": 1, "Active": 1}))
+        await self.settle()
+        self.assertEqual(self.calls, [("set_temperature", {"hvac_mode": "heat", "temperature": 21})])
+        self.assertEqual(self.read(entity, "HeatingThresholdTemperature")["value"], 21)
+        for invalid in (
+            {"TargetHeaterCoolerState": 2, "HeatingThresholdTemperature": 21},
+            {"TargetHeaterCoolerState": 0, "HeatingThresholdTemperature": 25,
+             "CoolingThresholdTemperature": 22},
+            {"TargetHeaterCoolerState": 0, "HeatingThresholdTemperature": 20},
+            {"Active": 0, "HeatingThresholdTemperature": 20},
+        ):
+            self.assertIsNotNone(self.write_batch(entity, invalid))
+        self.assertEqual(len(self.calls), 1)
+        self.assertIsNone(self.write_batch(entity, {"CoolingThresholdTemperature": 26,
+                            "TargetHeaterCoolerState": 0, "HeatingThresholdTemperature": 20}))
+        await self.settle()
+        self.assertEqual(self.calls[-1], ("set_temperature", {
+            "hvac_mode": "heat_cool", "target_temp_high": 26, "target_temp_low": 20,
+        }))
+        self.assertIsNone(self.write(entity, 27, "CoolingThresholdTemperature"))
+        await self.settle()
+        self.assertEqual(self.calls[-1], ("set_temperature", {"target_temp_high": 27, "target_temp_low": 20}))
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.read(entity, "CoolingThresholdTemperature")["value"], 27)
+        self.assertIsNone(self.write_batch(entity, {"CoolingThresholdTemperature": 23,
+                                                     "TargetHeaterCoolerState": 2}))
+        await self.settle()
+        self.assertEqual(self.calls[-1], ("set_temperature", {"hvac_mode": "cool", "temperature": 23}))
+        self.assertEqual(self.read(entity, "CoolingThresholdTemperature")["value"], 23)
+
     async def test_backup_restore_revalidates_registry_and_never_exports_pairing(self):
         data = json.loads(json.dumps(backup(self.hass, self.config)))
         self.assertEqual(set(data), {"version", "devices", "exclude"})
@@ -271,15 +447,75 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set("light.lamp", "unavailable")
         self.assertIsNotNone(self.write("light.lamp", 30, "Brightness"))
 
-    async def test_outlet_suggestions_require_a_switch_and_power(self):
-        for entities in (["switch.plug"], ["sensor.watts"], ["sensor.total"],
-                         ["switch.plug", "sensor.total"], ["sensor.watts", "sensor.total"]):
+    async def test_light_color_and_temperature_readback(self):
+        entity = "light.color_lamp"
+        er.async_get(self.hass).async_get_or_create("light", "fixture", "color_lamp",
+                                                  suggested_object_id="color_lamp")
+        attrs = {"brightness": 128, "supported_color_modes": ["hs", "color_temp"],
+                 "min_color_temp_kelvin": 2700, "max_color_temp_kelvin": 6500,
+                 "color_mode": "color_temp", "color_temp_kelvin": 4000}
+        self.hass.states.async_set(entity, "on", attrs)
+        self.config = compile_config(self.hass, {"address": FORM["address"], "port": 21284,
+                                                 "light": entity})
+
+        async def turn_on(call):
+            self.calls.append(dict(call.data))
+            new = {**attrs, **call.data}
+            if "hs_color" in call.data:
+                new.pop("color_temp_kelvin", None)
+                new["color_mode"] = "hs"
+            self.hass.states.async_set(entity, "on", new)
+
+        async def turn_off(call):
+            self.calls.append({"power": False})
+            self.hass.states.async_set(entity, "off", attrs)
+
+        self.hass.services.async_register("light", "turn_on", turn_on)
+        self.hass.services.async_register("light", "turn_off", turn_off)
+        await self.prepare()
+        self.coord.attach()
+        self.assertEqual(self.read(entity, "ColorTemperature")["value"], 250)
+        self.assertNotIn("value", self.read(entity, "Hue"))
+        self.assertIsNotNone(self.write(entity, 120, "Hue"))
+        self.assertIsNotNone(self.write(entity, 0, "ColorTemperature"))
+        self.assertFalse(self.calls)
+        self.assertIsNone(self.write(entity, 200, "ColorTemperature"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()["color_temp_kelvin"], 5000)
+        self.assertEqual(self.read(entity, "ColorTemperature")["value"], 200)
+        self.assertIsNone(self.write_batch(entity, {"Hue": 120, "Saturation": 80}))
+        await self.settle()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0]["hs_color"], (120, 80))
+        self.assertEqual(self.read(entity, "Hue")["value"], 120)
+        self.assertEqual(self.read(entity, "Saturation")["value"], 80)
+        self.assertIsNone(self.write(entity, 140, "Hue"))
+        self.assertIsNone(self.write(entity, 45, "Saturation"))
+        await self.settle()
+        self.assertEqual([call["hs_color"] for call in self.calls[-2:]], [(140, 80), (140, 45)])
+        self.calls.clear()
+        self.assertIsNone(self.write_batch(entity, {"Brightness": 0, "Hue": 215, "On": False}))
+        await self.settle()
+        self.assertEqual(self.calls, [{"power": False}])
+        self.assertFalse(self.read(entity, "On")["value"])
+
+    async def test_outlet_switch_without_guessed_power_calibration(self):
+        for entities in (["sensor.watts"], ["sensor.total"], ["sensor.watts", "sensor.total"]):
             with self.subTest(entities=entities), self.assertRaises(Invalid):
                 propose(self.hass, entities, "Plug", True)
-        draft = propose(self.hass, ["switch.plug", "sensor.watts"], "Plug", True)
-        self.assertEqual(draft["template"], "outlet")
-        conn = {k: FORM[k] for k in ("address", "port", "idle_w", "active_w")}
-        compile_config(self.hass, {**conn, **draft})
+        for entities in (["switch.plug"], ["switch.plug", "sensor.watts", "sensor.total"]):
+            draft = propose(self.hass, entities, "Plug", True)
+            self.assertEqual(draft["template"], "outlet")
+            self.config = compile_config(self.hass, {**draft, "address": FORM["address"], "port": 21284})
+            self.assertIn("Switch ↔ On", preview(self.hass, self.config, {}))
+        await self.prepare()
+        self.coord.attach()
+        self.register_switches()
+        self.assertFalse(any(b.key == "OutletInUse" for b in self.coord.bindings.values()))
+        self.assertTrue(self.read("switch.plug")["value"])
+        self.assertIsNone(self.write("switch.plug", False))
+        await self.settle()
+        self.assertFalse(self.read("switch.plug")["value"])
 
     async def test_household_template_suggestions(self):
         groups = json.loads(Path(__file__).with_name("household.json").read_text())
@@ -444,6 +680,58 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
                          ["set_temperature", "set_fan_mode", "set_swing_mode", "set_hvac_mode"])
         self.assertEqual(self.calls[1][1]["fan_mode"], "high")
         self.assertEqual(self.calls[3][1]["hvac_mode"], "off")
+
+    async def test_heater_cooler_exposes_confirmed_modes_in_one_accessory(self):
+        entity = "climate.study"
+        attrs = {**SOURCES[entity][1],
+                 "hvac_modes": ["off", "cool", "heat", "auto", "dry", "fan_only"],
+                 "hvac_action": "heating", "swing_modes": ["off", "vertical"]}
+        self.hass.states.async_set(entity, "heat", attrs)
+        self.config = compile_config(self.hass, FORM)
+
+        async def climate(call):
+            self.calls.append((call.service, dict(call.data)))
+            state = self.hass.states.get(entity)
+            mode = call.data.get("hvac_mode", state.state)
+            current_action = {"heat": "heating", "cool": "cooling", "dry": "drying"}
+            self.hass.states.async_set(entity, mode, {**state.attributes, **call.data,
+                "hvac_action": current_action.get(mode, "idle")})
+
+        for service in ("set_temperature", "set_hvac_mode", "set_swing_mode"):
+            self.hass.services.async_register("climate", service, climate)
+        await self.prepare()
+        self.coord.attach()
+        self.assertEqual(self.read(entity, "CurrentHeaterCoolerState")["value"], 2)
+        self.assertEqual(self.read(entity, "TargetHeaterCoolerState")["value"], 1)
+        self.assertEqual(self.read(entity, "HeatingThresholdTemperature")["value"], 24)
+        self.assertIsNone(self.write(entity, 21.5, "HeatingThresholdTemperature"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()[1]["temperature"], 21.5)
+        self.assertIsNone(self.write(entity, 1, "SwingMode"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()[1]["swing_mode"], "vertical")
+        self.assertIsNone(self.write(entity, 0, "Active"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()[1]["hvac_mode"], "off")
+        self.assertEqual(self.read(entity, "TargetHeaterCoolerState")["value"], 1)
+        self.assertIsNone(self.write(entity, 1, "Active"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()[1]["hvac_mode"], "heat")
+        self.hass.states.async_set(entity, "off", attrs)
+        await self.settle()
+        self.assertIsNone(self.write_batch(entity, {"Active": 1, "TargetHeaterCoolerState": 0}))
+        await self.settle()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls.pop()[1]["hvac_mode"], "auto")
+        self.assertNotIn("value", self.read(entity, "CoolingThresholdTemperature"))
+        self.assertIsNotNone(self.write(entity, 22, "CoolingThresholdTemperature"))
+        self.hass.states.async_set(entity, "dry", attrs)
+        await self.settle()
+        self.assertNotIn("value", self.read(entity, "TargetHeaterCoolerState"))
+        self.assertEqual(self.read(entity, "Active")["value"], 1)
+        self.assertIsNone(self.write(entity, 2, "TargetHeaterCoolerState"))
+        await self.settle()
+        self.assertEqual(self.calls.pop()[1]["hvac_mode"], "cool")
 
     async def test_loopback_restart_storage_reorder_and_rename(self):
         runtime = await self.prepare()

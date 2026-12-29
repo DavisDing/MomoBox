@@ -19,6 +19,7 @@ import '../widgets/home_environment_card.dart';
 import 'home_assistant_settings_screen.dart';
 
 part 'home_floor_plan.dart';
+part 'home_device_controls.dart';
 
 class SmartHomeScreen extends ConsumerStatefulWidget {
   const SmartHomeScreen({super.key});
@@ -641,12 +642,21 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
   final controller = modalRef.read(smartHomeControllerProvider.notifier);
   Widget featureControls(SmartDevice latestDevice) {
     final remote = homeState.entityStates[latestDevice.id];
-    final muted = remote?.attributes['is_volume_muted'];
-    final volume = remote?.attributes['volume_level'];
+    final attrs = remote?.attributes ?? const <String, dynamic>{};
+    final muted = attrs['is_volume_muted'];
+    final volume = attrs['volume_level'];
+    final features = attrs['supported_features'];
     final fanModes = controller.climateFanModes(latestDevice.id);
     bool canUse(NasHaCommand command) =>
         latestDevice.isReachable &&
-        (latestDevice.isOn || command == NasHaCommand.setBrightness) &&
+        (latestDevice.isOn ||
+            const {
+              NasHaCommand.setBrightness,
+              NasHaCommand.setColorTemp,
+              NasHaCommand.setLightColor,
+              NasHaCommand.setLightEffect,
+              NasHaCommand.setHvacMode,
+            }.contains(command)) &&
         controller.commandUnavailableReason(
           latestDevice.id,
           command: command,
@@ -687,7 +697,11 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
         )
         else
           ListTile(
-            title: Text(latestDevice.name),
+            title: Text(switch (latestDevice.deviceClass) {
+              'power' => '实时功率',
+              'energy' => '累计电量',
+              _ => latestDevice.name,
+            }),
             subtitle: Text(latestDevice.statusText),
             trailing: latestDevice.isReachable ? null : const Icon(Icons.cloud_off_outlined),
           ),
@@ -746,8 +760,43 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
                 );
               }).toList(),
             ),
+          _DeviceOptionChips(
+            label: '摆风',
+            options: _deviceOptions(attrs['swing_modes']),
+            selected: attrs['swing_mode'],
+            labels: const {'on': '开启', 'off': '关闭', 'both': '双向',
+              'vertical': '上下', 'horizontal': '左右'},
+            onSelect: canUse(NasHaCommand.setSwingMode)
+                ? (mode) => controller.setClimateSwingMode(latestDevice.id, mode)
+                : null,
+          ),
           const SizedBox(height: 16),
-          if (latestDevice.hasTarget) Wrap(
+          if (_finiteAttribute(attrs['current_temperature']) case final current?)
+            Text('室温 · $current°C'),
+          if (remote?.state == 'heat_cool' &&
+              _finiteAttribute(attrs['target_temp_low']) != null &&
+              _finiteAttribute(attrs['target_temp_high']) != null)
+            for (final lower in [true, false])
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(lower ? '设定下限' : '设定上限'),
+                subtitle: Text('${attrs[lower ? 'target_temp_low' : 'target_temp_high']}°C'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final delta in [-1.0, 1.0])
+                      IconButton(
+                        tooltip: '${delta < 0 ? '降低' : '提高'}${lower ? '设定下限' : '设定上限'}',
+                        icon: Icon(delta < 0 ? Icons.remove_circle_outline : Icons.add_circle_outline),
+                        onPressed: canUse(NasHaCommand.setTemperature) &&
+                            features is int && (features & 2) != 0
+                            ? () => controller.updateClimateTemperatureRange(latestDevice.id, delta, lower: lower)
+                            : null,
+                      ),
+                  ],
+                ),
+              ),
+          if (latestDevice.hasTarget && remote?.state != 'heat_cool') Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 12,
@@ -777,6 +826,35 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
                 ],
               ),
             ],
+          ),
+        ],
+        if (latestDevice.type == DeviceType.light) ...[
+          if (_deviceColorTemp(attrs) case (final low, final high))
+            _LightTemperatureControl(
+              key: ValueKey('color-temperature-${latestDevice.id}'),
+              low: low,
+              high: high,
+              value: _finiteAttribute(attrs['color_temp_kelvin'])?.round(),
+              onSubmit: canUse(NasHaCommand.setColorTemp)
+                  ? (kelvin) => controller.setLightColorTemperature(latestDevice.id, kelvin)
+                  : null,
+            ),
+          if (_deviceOptions(attrs['supported_color_modes']).any(
+              const {'hs', 'rgb', 'rgbw', 'rgbww', 'xy'}.contains))
+            _LightColorControl(
+              key: ValueKey('light-color-${latestDevice.id}'),
+              color: _reportedLightColor(attrs['hs_color']),
+              onSubmit: canUse(NasHaCommand.setLightColor)
+                  ? (hue, saturation) => controller.setLightColor(latestDevice.id, hue, saturation)
+                  : null,
+            ),
+          _DeviceOptionChips(
+            label: '灯效',
+            options: _deviceOptions(attrs['effect_list']),
+            selected: attrs['effect'],
+            onSelect: canUse(NasHaCommand.setLightEffect)
+                ? (effect) => controller.setLightEffect(latestDevice.id, effect)
+                : null,
           ),
         ],
 

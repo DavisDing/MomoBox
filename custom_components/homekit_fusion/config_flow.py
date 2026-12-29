@@ -21,6 +21,9 @@ def form_schema(previous=None):
         ),
         vol.Optional("name"): str,
         vol.Optional("device"): selector.DeviceSelector(),
+        vol.Optional("batch_devices"): selector.DeviceSelector(
+            selector.DeviceSelectorConfig(multiple=True)
+        ),
         vol.Optional("import_json"): selector.TextSelector(
             selector.TextSelectorConfig(multiline=True)
         ),
@@ -75,7 +78,7 @@ def binding_proof(entry):
     return hashlib.sha256("\x00".join(x or "" for x in fields).encode()).hexdigest()
 
 
-def propose(hass, entities, name, strict):
+def propose(hass, entities, name, strict, *, reject_ambiguity=False):
     """Only suggest unambiguous safe slots. No proposal is ever committed here."""
     draft = {"name": name[:48]}
     registry = er.async_get(hass)
@@ -86,8 +89,9 @@ def propose(hass, entities, name, strict):
         entry = registry.async_get(entity)
         state = hass.states.get(entity)
         slot = None
-        if entry and state:
-            cls = state.attributes.get("device_class")
+        if entry:
+            cls = ((state and state.attributes.get("device_class")) or entry.device_class
+                   or entry.original_device_class)
             if entry.domain == "switch":
                 slot = "outlet" if cls == "outlet" else "channels"
             elif entry.domain == "sensor" and cls in ("temperature", "humidity", "power", "energy"):
@@ -104,13 +108,13 @@ def propose(hass, entities, name, strict):
             draft[slot] = sorted(items)
         elif len(items) == 1:
             draft[slot] = items[0]
-        elif strict:
+        elif strict or reject_ambiguity:
             raise Invalid("duplicate")
     slots = set(draft) & SLOTS.keys()
     if not slots:
         raise Invalid("incomplete")
     for template, fields in TEMPLATES.items():
-        if template == "outlet" and not {"outlet", "power"}.issubset(slots):
+        if template == "outlet" and "outlet" not in slots:
             continue
         if template == "environment" and slots != set(fields):
             continue
@@ -127,11 +131,72 @@ def exclusions(hass, config):
     })
 
 
+def batch_accessories(hass, form, existing, rows=None, *, skipped=None):
+    """Compile a single reviewed update from whole registered devices."""
+    ids = form["batch_devices"]
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
+            or any(not isinstance(key, str) for key in ids) or len(set(ids)) != len(ids)
+            or form.get("target", "add") != "add" or form.get("template", "auto") != "auto"
+            or any(form.get(k) for k in ("name", "remove", "device", "import_json", *SLOTS))
+            or any(form.get(k) is not None for k in ("idle_w", "active_w"))):
+        raise Invalid("incomplete")
+    devices = dr.async_get(hass)
+    registry = er.async_get(hass)
+    used = {ref["device"] for item in existing for ref in item["sources"] if ref["device"]}
+    excluded = set(form.get("exclude", []))
+    connection = {key: form[key] for key in ("address", "port")}
+    result = list(existing)
+    for key in ids:
+        device = devices.async_get(key)
+        if not device or device.disabled_by:
+            raise Invalid("source_changed")
+        if key in used:
+            continue
+        entries = er.async_entries_for_device(registry, key)
+        name = device.name_by_user or device.name or ""
+        # Multiple entities competing for the same slot require a named,
+        # manual selection. Never publish a partial guess in a batch.
+        sources = [e.entity_id for e in entries if e.entity_id not in excluded
+                   and (rows is None or e.entity_id in rows and not rows[e.entity_id]["hidden"])]
+        try:
+            draft = propose(hass, sources, name, False, reject_ambiguity=True)
+        except Invalid as exc:
+            if str(exc) in ("incomplete", "unsupported"):
+                if skipped is not None:
+                    skipped.append((key, name))
+                continue
+            raise
+        if rows is not None:
+            selected = [draft[slot] for slot in SLOTS if slot != "channels" and slot in draft]
+            selected.extend(draft.get("channels", []))
+            registry_rows = [rows[source] for source in selected]
+            groups = {row["group"] for row in registry_rows}
+            if len(groups) != 1:
+                raise Invalid("card_split")
+            group, = groups
+            if any(row["published"] and row["group"] == group for row in rows.values()):
+                raise Invalid("duplicate")
+            if any(device.get("card_group") == group for device in result):
+                raise Invalid("duplicate")
+            card_name = registry_rows[0]["name"]
+            if not card_name.strip() or not card_name.isprintable() or len(card_name) > 48:
+                raise Invalid("incomplete")
+            draft["name"] = card_name
+        item, = compile_config(hass, {**connection, **draft})["devices"]
+        if rows is not None:
+            item["card_group"] = group
+        result.append(item)
+    if len(result) == len(existing):
+        raise Invalid("incomplete")
+    return result
+
+
 def backup(hass, config):
     # Explicit projection. No driver state, host, token, pairing or runtime objects.
     return {"version": 1, "exclude": exclusions(hass, config), "devices": [
         {**form_values(hass, device), "template": device["template"], "name": device["name"],
-         "anchor": device["anchor"], "refs": device["sources"]}
+         "anchor": device["anchor"], "refs": device["sources"],
+         **({"card_group": device["card_group"]} if "card_group" in device else {})}
         for device in config["devices"]
     ]}
 
@@ -148,7 +213,7 @@ def decode(text):
     return payload
 
 
-def restore(hass, form, data):
+def restore(hass, form, data, rows=None):
     try:
         if set(data) != {"version", "exclude", "devices"} or not 1 <= len(data["devices"]) <= 100:
             raise Invalid("incomplete")
@@ -170,6 +235,17 @@ def restore(hass, form, data):
             if len(device["sources"]) != len(refs):
                 raise Invalid("duplicate")
             retain_anchor(device, item["anchor"])
+            if "card_group" in item:
+                from .floorplan import digest
+
+                group = item["card_group"]
+                if not isinstance(group, str) or not re.fullmatch(r"[0-9a-f]{32}(?:[0-9a-f]{32})?", group):
+                    raise Invalid("source_changed")
+                if any((rows.get(resolve(hass, ref), {}).get("group") if rows is not None else
+                        digest(["auto", ref["device"] or ref["id"]])) != group
+                       for ref in device["sources"]):
+                    raise Invalid("source_changed")
+                device["card_group"] = group
             devices.append(device)
         return assemble(hass, form, devices, data["exclude"])
     except Invalid:
@@ -184,7 +260,7 @@ def retain_anchor(device, anchor):
         device["anchor"] = anchor
 
 
-def preview(hass, config, previous):
+def preview(hass, config, previous, skipped=()):
     descriptions = {
         "light": "Lightbulb ↔ On",
         "temperature": "TemperatureSensor → °C",
@@ -193,7 +269,7 @@ def preview(hass, config, previous):
         "outlet": "Outlet ↔ On",
         "power": "W → OutletInUse",
         "energy": "kWh → HA only",
-        "climate": "HeaterCooler ↔ off/cool",
+        "climate": "HeaterCooler",
     }
     def keys(plan):
         return {(d["anchor"], r["slot"], r["id"])
@@ -208,10 +284,18 @@ def preview(hass, config, previous):
             slot = ref["slot"]
             mark = "=" if (device["anchor"], slot, ref["id"]) in old else "+"
             extra = " / Brightness" if ref["dimmable"] else ""
-            lines.append(f"{mark} `{resolve(hass, ref)}` {descriptions[slot]}{extra}")
+            if ref.get("light", {}).get("color"):
+                extra += " / Hue / Saturation"
+            if "kelvin" in ref.get("light", {}):
+                extra += " / ColorTemperature"
+            label = descriptions[slot]
+            if "idle_w" not in device:
+                label = {"outlet": "Switch ↔ On", "power": "W → HA only"}.get(slot, label)
+            lines.append(f"{mark} `{resolve(hass, ref)}` {label}{extra}")
         if "ac" in device:
             ac = device["ac"]
-            lines.append(f'{ac["min"]}–{ac["max"]} °C / {ac["step"]} °C '
+            lines.append(f'HeaterCooler ↔ off/{"/".join(ac.get("modes", ["cool"]))} · '
+                         f'{ac["min"]}–{ac["max"]} °C / {ac["step"]} °C '
                          f'fan={",".join(ac["speeds"]) or "—"} swing={ac["swing"]}')
         if "idle_w" in device:
             lines.append(f'≤ {device["idle_w"]} W → 0 · ≥ {device["active_w"]} W → 1')
@@ -224,23 +308,46 @@ def preview(hass, config, previous):
                     source = "?"
                 lines.append(f'− `{source}` ({ref["slot"]})')
     lines.extend(f"⊘ `{entity}`" for entity in config["exclude"])
+    for key, name in skipped:
+        name = re.sub(r"[^\w .-]", " ", name or key)
+        lines.append(f"⊘ **{name}**")
     return "  \n".join(lines)
 
 
 class MappingSteps:
     editing = False
 
+    def _shared_rows(self):
+        if not self.editing:
+            return None
+        from .shared import catalog
+
+        rows, self.layout_revision = catalog(self.hass, self.config_entry)
+        return rows
+
     def _compile(self):
+        self.layout_revision = None
+        self.skipped = []
         form = self.form
         for entity, expected in self.draft_bindings.items():
             entry = er.async_get(self.hass).async_get(entity)
             if not entry or binding_proof(entry) != expected:
                 raise Invalid("source_changed")
         if form.get("import_json"):
-            return restore(self.hass, form, decode(form["import_json"]))
+            if form.get("batch_devices"):
+                raise Invalid("incomplete")
+            data = decode(form["import_json"])
+            return restore(self.hass, form, data, self._shared_rows())
         devices = list(self.previous.get("devices", []))
         target = form.get("target", "add")
-        if target == "add":
+        excluded = form.get("exclude", [])
+        if self.previous and form.get("batch_devices"):
+            # Use the reviewed deny list when adding a batch.
+            excluded = sorted(set(excluded) | set(exclusions(self.hass, self.previous)))
+        if form.get("batch_devices"):
+            devices = batch_accessories(self.hass, {**form, "exclude": excluded},
+                                        devices, self._shared_rows(), skipped=self.skipped)
+        elif target == "add":
             devices.extend(compile_config(self.hass, form)["devices"])
         elif target != "bridge":
             index = int(target)
@@ -251,8 +358,21 @@ class MappingSteps:
                 if len(updated) != 1:
                     raise Invalid("incomplete")
                 retain_anchor(updated[0], devices[index]["anchor"])
+                if "card_group" in devices[index]:
+                    rows = self._shared_rows()
+                    group = devices[index]["card_group"]
+                    if any(rows.get(resolve(self.hass, ref), {}).get("group") != group
+                           for ref in updated[0]["sources"]):
+                        raise Invalid("card_split")
+                    updated[0]["card_group"] = group
                 devices[index] = updated[0]
-        return assemble(self.hass, form, devices, form.get("exclude", []))
+        config = assemble(self.hass, form, devices, excluded)
+        if form.get("batch_devices"):
+            denied = set(self.previous.get("denied", ()))
+            config["denied"] = sorted(set(config["denied"]) | denied)
+            if any(ref["id"] in denied for ref in config["sources"]):
+                raise Invalid("excluded")
+        return config
 
     def _suggest(self):
         form = self.form
@@ -260,6 +380,8 @@ class MappingSteps:
         values = {k: form[k] for k in ("address", "port", "exclude", "target") if k in form}
         if form.get("remove") and not target.isdigit():
             raise Invalid("incomplete")
+        if form.get("batch_devices"):
+            return False
         if form.get("import_json"):
             if target != "add" or form.get("remove") or form.get("device"):
                 raise Invalid("incomplete")
@@ -299,6 +421,7 @@ class MappingSteps:
             self.previous = dict(self.config_entry.options) if self.editing else {}
             self.loaded = None
             self.draft_bindings = {}
+            self.layout_revision = None
             self.form = {}
             if self.previous:
                 self.form = {k: self.previous[k] for k in ("address", "port")}
@@ -309,6 +432,8 @@ class MappingSteps:
                 try:
                     if not self._suggest():
                         self.pending = self._compile()
+                        self.reviewed_layout_revision = self.layout_revision
+                        self.reviewed_skipped = self.skipped
                         return await self.async_step_confirm()
                 except Invalid as exc:
                     error = str(exc)
@@ -322,7 +447,8 @@ class MappingSteps:
         if self.editing and self.config_entry.options != self.previous:
             return self.async_abort(reason="changed")
         try:
-            if self._compile() != self.pending:
+            if (self._compile() != self.pending or self.layout_revision != self.reviewed_layout_revision
+                    or self.skipped != self.reviewed_skipped):
                 raise Invalid("source_changed")
         except Invalid as exc:
             return await self._select("init" if self.editing else "user", self.form, str(exc))
@@ -333,7 +459,9 @@ class MappingSteps:
             return self.async_create_entry(title=TITLE, data={}, options=self.pending)
         return self.async_show_form(
             step_id="confirm",
-            description_placeholders={"plan": preview(self.hass, self.pending, self.previous)},
+            description_placeholders={"plan": preview(
+                self.hass, self.pending, self.previous, self.skipped
+            )},
             data_schema=vol.Schema({
                 vol.Required("approved", default=False): bool,
                 vol.Required("exclusive", default=False): bool,

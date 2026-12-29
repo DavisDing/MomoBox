@@ -57,29 +57,61 @@ def sensor_value(slot, state):
     return number(value)
 
 
+COLOR_MODES = frozenset({"hs", "rgb", "rgbw", "rgbww", "xy"})
+CLIMATE_TARGETS = {"auto": 0, "heat_cool": 0, "heat": 1, "cool": 2}
+CLIMATE_SWING_ENABLED = frozenset({"on", "both", "vertical", "horizontal"})
+
+
+def light_profile(state):
+    attrs = state.attributes
+    modes = set(attrs.get("supported_color_modes") or ())
+    profile = {}
+    if modes & COLOR_MODES:
+        profile["color"] = True
+    if "color_temp" in modes:
+        try:
+            low = number(attrs["min_color_temp_kelvin"])
+            high = number(attrs["max_color_temp_kelvin"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return profile
+        if low.is_integer() and high.is_integer() and 1000 <= low < high <= 40000:
+            profile["kelvin"] = [int(low), int(high)]
+    return profile
+
+
 def climate_profile(hass, state):
-    """Only a Celsius single-setpoint AC. Never expose heating or auto mode."""
+    """Expose a real heat/cool range when available, otherwise keep HA Auto."""
     attrs = state.attributes
     features = int(attrs.get("supported_features", 0))
     modes = attrs.get("hvac_modes", [])
     lo, hi = number(attrs.get("min_temp")), number(attrs.get("max_temp"))
     step = number(attrs.get("target_temp_step"))
+    dual = ("heat_cool" in modes
+            and bool(features & ClimateEntityFeature.TARGET_TEMPERATURE_RANGE))
+    single = bool(features & ClimateEntityFeature.TARGET_TEMPERATURE)
+    targets = [mode for mode in ("heat", "cool") if mode in modes and single]
+    if dual:
+        targets.insert(0, "heat_cool")
+    elif "auto" in modes and single:
+        targets.insert(0, "auto")
     if (hass.config.units.temperature_unit != "°C"
-            or not {"cool", "off"}.issubset(modes)
-            or not features & ClimateEntityFeature.TARGET_TEMPERATURE
-            or features & (ClimateEntityFeature.TARGET_HUMIDITY
-                           | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
-            or not 10 <= lo < hi <= 35 or step not in (0.1, 0.5, 1)
+            or "off" not in modes or not (dual or set(targets) & {"heat", "cool"})
+            or not 0 <= lo < hi <= 35 or step not in (0.1, 0.5, 1)
             or not round(lo / step, 6).is_integer()
             or not round(hi / step, 6).is_integer()):
         raise Invalid("unsupported")
     speeds = []
     if features & ClimateEntityFeature.FAN_MODE:
         speeds = [v for v in ("low", "medium", "high") if v in attrs.get("fan_modes", [])]
-    swing = bool(features & ClimateEntityFeature.SWING_MODE
-                 and {"on", "off"}.issubset(attrs.get("swing_modes", [])))
-    return {"min": lo, "max": hi, "step": step,
-            "speeds": speeds if len(speeds) > 1 else [], "swing": swing}
+    swings = set(attrs.get("swing_modes") or ())
+    enabled_swing = swings & CLIMATE_SWING_ENABLED
+    swing_on = next((mode for mode in ("on", "both") if mode in swings), None)
+    if swing_on is None and len(enabled_swing) == 1:
+        swing_on = next(iter(enabled_swing))
+    swing = bool(features & ClimateEntityFeature.SWING_MODE and "off" in swings and swing_on)
+    return {"min": lo, "max": hi, "step": step, "modes": targets,
+            "speeds": speeds if len(speeds) > 1 else [], "swing": swing,
+            **({"swing_on": swing_on} if swing and swing_on != "on" else {})}
 
 
 def eligible(entry, slot):
@@ -182,23 +214,40 @@ def compile_config(hass, form):
             entry = registry.async_get(entity_id)
             state = hass.states.get(entity_id)
             if (not eligible(entry, slot) or not device_allowed(hass, entry)
-                    or not state or state.attributes.get("restored")
-                    or UNSAFE.search(state.name)):
+                    or state and UNSAFE.search(state.name)):
+                raise Invalid("source_changed")
+            optional_meter = (slot == "energy" or slot == "power"
+                              and form.get("idle_w") is None and form.get("active_w") is None)
+            offline = not state or state.state in ("unknown", "unavailable") or state.attributes.get("restored")
+            if offline and not optional_meter:
                 raise Invalid("source_changed")
             try:
-                if slot in UNITS:
+                if offline:
+                    attrs = state.attributes if state else {}
+                    device_class = attrs.get("device_class") or entry.device_class or entry.original_device_class
+                    unit = attrs.get("unit_of_measurement") or entry.unit_of_measurement
+                    if device_class != slot or unit is not None and unit not in UNITS[slot]:
+                        raise Invalid("unsupported")
+                elif slot in UNITS:
                     sensor_value(slot, state)
                 elif slot == "climate":
                     result["ac"] = climate_profile(hass, state)
-                    if state.state not in ("off", "cool"):
+                    if state.state not in state.attributes["hvac_modes"]:
                         raise Invalid("unsupported")
-                    current = number(state.attributes.get("current_temperature"))
-                    target = number(state.attributes.get("temperature"))
                     ac = result["ac"]
-                    if (not -273.1 <= current <= 1000
-                            or not ac["min"] <= target <= ac["max"]
-                            or not round(target / ac["step"], 6).is_integer()):
+                    current = state.attributes.get("current_temperature")
+                    target = state.attributes.get("temperature")
+                    if (current is not None and not -273.1 <= number(current) <= 1000
+                            or target is not None and (not ac["min"] <= number(target) <= ac["max"]
+                                or not round(number(target) / ac["step"], 6).is_integer())):
                         raise Invalid("unsupported")
+                    if state.state == "heat_cool" and "heat_cool" in ac["modes"]:
+                        low, high = (state.attributes.get(k) for k in ("target_temp_low", "target_temp_high"))
+                        if any(v is not None and (not ac["min"] <= number(v) <= ac["max"]
+                               or not round(number(v) / ac["step"], 6).is_integer()) for v in (low, high)):
+                            raise Invalid("unsupported")
+                        if low is not None and high is not None and number(low) > number(high):
+                            raise Invalid("unsupported")
                 elif state.state not in ("off", "on"):
                     raise Invalid("unsupported")
             except (TypeError, ValueError, OverflowError):
@@ -206,16 +255,16 @@ def compile_config(hass, form):
             result["sources"].append({
                 "slot": slot, "id": entry.id, "device": entry.device_id,
                 "platform": entry.platform, "config": entry.config_entry_id,
-                "name": state.name[:48],
+                "name": (state.name if state else entry.name or entry.original_name or entity_id)[:48],
                 "dimmable": slot == "light" and bool(
                     set(state.attributes.get("supported_color_modes") or ())
                     - {"onoff", "unknown"}
                 ),
+                **({"light": light_profile(state)} if slot == "light" else {}),
             })
     slots = {ref["slot"] for ref in result["sources"]}
     if (not slots or (not mixed and ("temperature" in slots) != ("humidity" in slots))
-            or ("power" in slots) != ("outlet" in slots)
-            or ("energy" in slots and "outlet" not in slots)):
+            or ({"power", "energy"} & slots and "outlet" not in slots)):
         raise Invalid("incomplete")
     if template != "auto" and not slots.issubset(TEMPLATES[template]):
         raise Invalid("incomplete")
@@ -224,8 +273,10 @@ def compile_config(hass, form):
                    if r["slot"] in GROUPS[group] and r["device"]}
         if len(devices) > 1:
             raise Invalid("mismatch")
-    if "outlet" in slots:
+    if "outlet" in slots and (form.get("idle_w") is not None or form.get("active_w") is not None):
         try:
+            if "power" not in slots:
+                raise ValueError
             low, high = number(form.get("idle_w")), number(form.get("active_w"))
             if not 0 <= low < high:
                 raise ValueError
@@ -243,7 +294,7 @@ def compile_config(hass, form):
         if not isinstance(name, str) or not name.strip() or len(name) > 48 or not name.isprintable():
             raise Invalid("incomplete")
         device = {"template": kind, "name": name.strip(), "sources": refs}
-        if kind == "outlet":
+        if kind == "outlet" and "idle_w" in result:
             device.update(idle_w=result["idle_w"], active_w=result["active_w"])
         if kind == "climate":
             device["ac"] = result["ac"]
@@ -257,6 +308,9 @@ def compile_config(hass, form):
 def assemble(hass, connection, devices, exclude):
     if not 1 <= len(devices) <= 100 or not isinstance(exclude, list):
         raise Invalid("incomplete")
+    groups = [device["card_group"] for device in devices if "card_group" in device]
+    if len(groups) != len(set(groups)):
+        raise Invalid("duplicate")
     if any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", item)
            for item in exclude):
         raise Invalid("source_changed")

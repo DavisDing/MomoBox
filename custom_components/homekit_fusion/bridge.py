@@ -8,7 +8,7 @@ from pyhap.accessory_driver import AccessoryDriver
 from pyhap.const import HAP_SERVER_STATUS
 from pyhap.util import callback as hap_callback
 
-from .accessories import build_tree
+from .accessories import COLOR_KEYS, TEMPERATURE_KEYS, build_tree
 from .coordinator import Coordinator, INVALID
 from .identity import Identity, atomic_write
 
@@ -104,6 +104,17 @@ class FusionDriver(AccessoryDriver):
         queries = chars_query["characteristics"]
         try:
             seen = set()
+            colors = {}
+            active_on = set()
+            active_off = set()
+            targets = {}
+            powered_modes = {}
+            temperatures = {}
+            temperature_batch = {}
+            temperature_keys = {}
+            light_off = {}
+            light_temp = set()
+            light_details = set()
             for query in queries:
                 if "value" not in query:
                     continue
@@ -117,14 +128,89 @@ class FusionDriver(AccessoryDriver):
                     if getattr(char, "display_name", None) != "Identify":
                         raise ValueError
                 else:
-                    self.coordinator.validate(binding, query["value"])
+                    key, source = binding.key, binding.ref["id"]
+                    if key in TEMPERATURE_KEYS:
+                        _, values = temperatures.setdefault(source, (binding, {}))
+                        values[key] = query["value"]
+                        continue
+                    _, args = self.coordinator.validate(binding, query["value"])
+                    if key in COLOR_KEYS:
+                        _, requested = colors.setdefault(source, (binding, {}))
+                        requested[key] = query["value"]
+                    if binding.ref["slot"] == "light":
+                        if key in COLOR_KEYS | {"Brightness", "ColorTemperature"}:
+                            light_details.add(source)
+                        if key in ("On", "Brightness") and query["value"] == 0:
+                            if source not in light_off or key == "On":
+                                light_off[source] = key
+                        if key == "ColorTemperature":
+                            light_temp.add(source)
+                    if key == "Active" and query["value"] == 1:
+                        active_on.add(source)
+                        powered_modes[source] = args["hvac_mode"]
+                    if key == "Active" and query["value"] == 0:
+                        active_off.add(source)
+                    if key == "TargetHeaterCoolerState":
+                        targets[source] = args["hvac_mode"]
+            for source, (binding, values) in temperatures.items():
+                if source in active_off:
+                    raise ValueError
+                mode = targets.get(source, powered_modes.get(source))
+                self.coordinator.temperature_command(binding, mode, values)
+                temperature_batch[source] = mode, values
+                temperature_keys[source] = binding.key
+            color_batch = {source: (binding.key, self.coordinator.color_target(binding, requested))
+                           for source, (binding, requested) in colors.items()
+                           if source not in light_off and source not in light_temp}
         except INVALID:
             return {"characteristics": [
                 {"aid": q["aid"], "iid": q["iid"],
                  "status": HAP_SERVER_STATUS.SERVICE_COMMUNICATION_FAILURE}
                 for q in queries
             ]}
-        return super().set_characteristics(chars_query, client_addr)
+        # Mode and temperature already travel in one HA service call.
+        # Keep event subscriptions even when dropping a duplicate write.
+        combined = active_on & (targets.keys() | temperature_batch.keys())
+        updates = []
+        for query in queries:
+            binding = self.coordinator.bindings.get((query["aid"], query["iid"]))
+            skip = False
+            if binding and "value" in query:
+                key, source = binding.key, binding.ref["id"]
+                if binding.ref["slot"] == "light":
+                    # Match the native bridge when power and styling arrive
+                    # together. Off must never be followed by a turn_on.
+                    if source in light_off:
+                        skip = key != light_off[source]
+                    else:
+                        skip = ((key == "On" and source in light_details)
+                                or (key in COLOR_KEYS and source in light_temp))
+                elif binding.ref["slot"] == "climate":
+                    skip = ((key == "Active" and source in combined)
+                            or (key != "Active" and source in active_off)
+                            or (source in temperature_batch and (
+                                key == "TargetHeaterCoolerState"
+                                or key in TEMPERATURE_KEYS and key != temperature_keys[source])))
+            if skip:
+                if "ev" in query:
+                    updates.append({k: v for k, v in query.items() if k != "value"})
+            else:
+                updates.append(query)
+
+        def climate_order(query):
+            binding = self.coordinator.bindings.get((query["aid"], query["iid"]))
+            return int(not ("value" in query and binding
+                            and binding.ref["slot"] == "climate"
+                            and binding.key in TEMPERATURE_KEYS.keys() | {"Active", "TargetHeaterCoolerState"}))
+
+        updates.sort(key=climate_order)
+        self.coordinator.color_batch = color_batch
+        self.coordinator.temperature_batch = temperature_batch
+        try:
+            return super().set_characteristics({**chars_query, "characteristics": updates}, client_addr)
+        finally:
+            self.coordinator.color_batch = {}
+            self.coordinator.temperature_batch = {}
 
 
 class Runtime:

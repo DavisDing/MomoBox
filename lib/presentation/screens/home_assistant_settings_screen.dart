@@ -834,6 +834,10 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final commands = ref.read(smartHomeControllerProvider.notifier).grantableCommands(entity);
     const individualCommands = {
       'set_fan_mode': '设置空调风速',
+      'set_swing_mode': '设置空调摆风',
+      'set_color_temp': '设置灯光色温',
+      'set_light_color': '设置灯光颜色',
+      'set_light_effect': '设置灯光效果',
       'volume_down': '降低音量',
       'volume_up': '提高音量',
       'volume_mute': '静音与取消静音',
@@ -841,6 +845,10 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final defaultCommands = commands
         .where((command) => !individualCommands.containsKey(command))
         .toList(growable: false);
+    const deviceDetailCommands = {
+      'set_color_temp', 'set_light_color', 'set_light_effect', 'set_fan_mode', 'set_swing_mode',
+    };
+    final detailCommands = commands.where(deviceDetailCommands.contains).toList();
     final remoteState = _stateFor(state, entity);
     final key = '${entity.integrationId}::${entity.entityId}';
     final stale = state.staleEntityIds.contains(key);
@@ -954,6 +962,17 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                                 allowedCommands: next.toList());
                           },
                   ),
+            if (permission.canView && permission.canControl &&
+                detailCommands.any((command) => !permission.allowedCommands.contains(command)))
+              TextButton(
+                onPressed: state.isLoading || state.isCommandLoading || !_canManageIntegration
+                    ? null
+                    : () => _updatePermission(permission, canControl: true, allowedCommands: {
+                        ...permission.allowedCommands,
+                        ...detailCommands,
+                      }.toList()),
+                child: const Text('允许此设备的全部详细控制'),
+              ),
           ],
         ],
       ),

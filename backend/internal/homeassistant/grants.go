@@ -99,7 +99,8 @@ func grantCommands(e HAEntity) []Command {
 			commands = append(commands, CommandSetBrightness)
 		}
 	case "climate":
-		if slices.Contains(e.Capabilities, "temperature") || slices.Contains(e.Capabilities, "temperature_control") {
+		if slices.Contains(e.Capabilities, "temperature") || slices.Contains(e.Capabilities, "temperature_control") ||
+			slices.Contains(e.Capabilities, "temperature_range") {
 			commands = append(commands, CommandSetTemperature)
 		}
 		if len(e.HVACModes) > 0 && (slices.Contains(e.Capabilities, "hvac_mode") || slices.Contains(e.Capabilities, "hvac_modes")) {

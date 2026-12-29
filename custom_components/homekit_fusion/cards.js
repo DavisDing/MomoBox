@@ -5,6 +5,7 @@ class FusionDevices extends HTMLElement {
     this.attachShadow({mode: "open"});
     this.serial = 0;
     this.selection = new Set();
+    this.expanded = new Set();
   }
   setConfig() {}
   getCardSize() { return 5; }
@@ -15,6 +16,7 @@ class FusionDevices extends HTMLElement {
     if (reset) {
       this.edit = false;
       this.selection.clear();
+      this.expanded.clear();
       this.data = null;
       this.shadowRoot.replaceChildren();
       if (this.isConnected) this.refresh();
@@ -69,6 +71,8 @@ class FusionDevices extends HTMLElement {
       button{cursor:pointer}label,footer{display:flex;align-items:center;gap:6px;margin-top:6px}
       label button{flex:1;display:flex;justify-content:space-between;gap:8px;text-align:left;overflow-wrap:anywhere}
       strong{white-space:nowrap;color:var(--primary-color)}footer{flex-wrap:wrap}input{max-width:100%}
+      header{display:flex;align-items:start;justify-content:space-between;gap:8px}
+      details summary{cursor:pointer;padding:8px 0;color:var(--secondary-text-color)}
     `);
     const groups = new Map();
     for (const [id, row] of Object.entries(this.data.entities)) {
@@ -86,22 +90,54 @@ class FusionDevices extends HTMLElement {
       };
     }
     const grid = make(root, "section");
-    for (const group of groups.values()) {
+    for (const [groupId, group] of groups) {
       const card = make(grid, "article");
-      make(card, "h3", group[0][1].name);
-      make(card, "small", [...new Set(group.map(([,r]) => r.area).filter(Boolean))].join(" · "));
-      for (const [id, row] of group) {
-        const line = make(card, "label");
+      const header = make(card, "header");
+      const title = make(header, "div");
+      make(title, "h3", group[0][1].name);
+      make(title, "small", [...new Set(group.map(([,r]) => r.area).filter(Boolean))].join(" · "));
+      const names = {power: "实时功率", energy: "累计电量", temperature: "温度", humidity: "湿度"};
+      const open = id => this.dispatchEvent(new CustomEvent("hass-more-info",
+        {detail: {entityId: id}, bubbles: true, composed: true}));
+      const primary = group.filter(([id]) => /^(light|climate|switch)\./.test(id));
+      const main = primary.length === 1 ? primary[0][0] : null;
+      if (!this.edit && main) {
+        const controls = make(header, "button", "详情");
+        controls.setAttribute("aria-label", `${group[0][1].name}详情`);
+        controls.onclick = () => open(main);
+      }
+      const rank = id => {
+        const kind = this.ha.states[id].attributes.device_class;
+        return id === main ? 0 : kind && Object.hasOwn(names, kind) ? 1 : 2;
+      };
+      const ordered = [...group].sort(([a], [b]) => rank(a) - rank(b));
+      const overview = this.edit ? ordered : ordered.filter(([id]) =>
+        id === main || Object.hasOwn(names, this.ha.states[id].attributes.device_class));
+      const rest = this.edit ? [] : ordered.filter(([id]) => !overview.some(([shown]) => shown === id));
+      const addRow = (parent, [id, row]) => {
+        const line = make(parent, "label");
         if (this.edit) {
           const check = make(line, "input");
           check.type = "checkbox";
           check.onchange = () => check.checked ? this.selection.add(id) : this.selection.delete(id);
         }
+        const attrs = this.ha.states[id].attributes;
         const btn = make(line, "button", (row.hidden ? "已隐藏 · " : "") +
-          (this.ha.states[id].attributes.friendly_name || id));
-        btn.onclick = () => this.dispatchEvent(new CustomEvent("hass-more-info",
-          {detail: {entityId: id}, bubbles: true, composed: true}));
+          (!this.edit && Object.hasOwn(names, attrs.device_class) ? names[attrs.device_class]
+            : attrs.friendly_name || id));
+        btn.onclick = () => open(id);
         make(btn, "strong").dataset.entity = id;
+      };
+      for (const pair of overview) addRow(card, pair);
+      if (rest.length) {
+        if (!overview.length) addRow(card, rest.shift());
+        if (rest.length) {
+          const details = make(card, "details");
+          details.open = this.expanded.has(groupId);
+          make(details, "summary", `更多功能（${rest.length}）`);
+          details.ontoggle = () => details.open ? this.expanded.add(groupId) : this.expanded.delete(groupId);
+          for (const pair of rest) addRow(details, pair);
+        }
       }
     }
     if (this.edit) {

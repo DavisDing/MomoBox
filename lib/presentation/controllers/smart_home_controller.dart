@@ -619,7 +619,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
               (hasBrightnessReading || _supportsCommand(entity, NasHaCommand.setBrightness)),
           hasBrightnessReading: hasBrightnessReading,
           hasTarget: entity.domain == 'climate' && hasTarget,
-          modes: entity.hvacModes.where((mode) => mode != 'off')
+          modes: entity.hvacModes
               .map((mode) => _displayHvacMode(mode, const {})).toList(growable: false),
           name: entity.name,
           room: entity.areaName?.trim().isNotEmpty == true ? entity.areaName! : '未分区',
@@ -721,6 +721,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       'dry': '除湿',
       'fan_only': '送风',
       'auto': '自动',
+      'heat_cool': '冷热自动',
       'running': '运行中',
       'completed': '已完成',
     };
@@ -752,6 +753,12 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         return '送风';
       case 'dry':
         return '除湿';
+      case 'auto':
+        return '自动';
+      case 'heat_cool':
+        return '冷热自动';
+      case 'off':
+        return '关闭';
       default:
         return raw ?? '未知';
     }
@@ -850,7 +857,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       case NasHaCommand.setBrightness:
         return entity.domain == 'light' && has(['brightness']);
       case NasHaCommand.setTemperature:
-        return entity.domain == 'climate' && has(['temperature', 'temperature_control']);
+        return entity.domain == 'climate' && has(['temperature', 'temperature_control', 'temperature_range']);
       case NasHaCommand.setHvacMode:
         return entity.domain == 'climate' && has(['hvac_mode', 'hvac_modes']) &&
             entity.hvacModes.isNotEmpty;
@@ -858,6 +865,12 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         return entity.domain == 'climate' &&
             caps.contains('set_fan_mode') &&
             entity.fanModes.isNotEmpty;
+      case NasHaCommand.setColorTemp:
+      case NasHaCommand.setLightColor:
+      case NasHaCommand.setLightEffect:
+        return entity.domain == 'light' && caps.contains(nasHaCommandValue(command));
+      case NasHaCommand.setSwingMode:
+        return entity.domain == 'climate' && caps.contains(nasHaCommandValue(command));
       case NasHaCommand.volumeUp:
       case NasHaCommand.volumeDown:
       case NasHaCommand.volumeMute:
@@ -1143,6 +1156,22 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     );
   }
 
+  Future<void> setLightColorTemperature(String id, int kelvin) =>
+      _sendCommandForDevice(id, NasHaCommand.setColorTemp,
+          parameters: NasHaColorTempParameters(kelvin));
+
+  Future<void> setLightColor(String id, double hue, double saturation) =>
+      _sendCommandForDevice(id, NasHaCommand.setLightColor,
+          parameters: NasHaLightColorParameters(hue, saturation));
+
+  Future<void> setLightEffect(String id, String effect) =>
+      _sendCommandForDevice(id, NasHaCommand.setLightEffect,
+          parameters: NasHaLightEffectParameters(effect));
+
+  Future<void> setClimateSwingMode(String id, String mode) =>
+      _sendCommandForDevice(id, NasHaCommand.setSwingMode,
+          parameters: NasHaSwingModeParameters(mode));
+
   Future<void> stepMediaVolume(String id, {required bool increase}) =>
       _sendCommandForDevice(
         id,
@@ -1173,14 +1202,55 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       _commandFailure('未找到对应的设备状态。');
       return;
     }
-    final min = entity.temperatureMin ?? 16;
-    final max = entity.temperatureMax ?? 30;
-    final temperature = (device.temperature + delta).clamp(min, max).toDouble();
+    final attrs = state.entityStates[id]?.attributes ?? const <String, dynamic>{};
+    final min = _numberAttribute(attrs, 'min_temp') ?? entity.temperatureMin;
+    final max = _numberAttribute(attrs, 'max_temp') ?? entity.temperatureMax;
+    final step = _numberAttribute(attrs, 'target_temp_step');
+    final target = _numberAttribute(attrs, 'temperature');
+    if (min == null || max == null || target == null ||
+        !min.isFinite || !max.isFinite || !target.isFinite || min >= max) {
+      _commandFailure('空调尚未报告可用的设定温度范围。');
+      return;
+    }
+    final adjustment = step != null && step.isFinite && step > 0
+        ? step * delta
+        : delta;
+    final next = double.parse((target + adjustment).toStringAsFixed(3));
+    final temperature = next.clamp(min, max).toDouble();
+    if (temperature == target) return;
     await _sendCommandForDevice(
       id,
       NasHaCommand.setTemperature,
       parameters: NasHaTemperatureParameters(temperature),
     );
+  }
+
+  Future<void> updateClimateTemperatureRange(String id, double delta, {required bool lower}) async {
+    final entity = _entityFor(id);
+    final remote = state.entityStates[id];
+    if (entity == null || remote == null || remote.state != 'heat_cool' ||
+        !entity.capabilities.contains('temperature_range')) {
+      _commandFailure('当前模式无法设置温度区间。');
+      return;
+    }
+    final attrs = remote.attributes;
+    final min = _numberAttribute(attrs, 'min_temp') ?? entity.temperatureMin;
+    final max = _numberAttribute(attrs, 'max_temp') ?? entity.temperatureMax;
+    final low = _numberAttribute(attrs, 'target_temp_low');
+    final high = _numberAttribute(attrs, 'target_temp_high');
+    final step = _numberAttribute(attrs, 'target_temp_step') ?? 1.0;
+    if (min == null || max == null || low == null || high == null ||
+        ![min, max, low, high, step].every((v) => v.isFinite) ||
+        min > low || low > high || high > max || step <= 0 || min < -100 || max > 200) {
+      _commandFailure('空调尚未报告可用的温度上下限。');
+      return;
+    }
+    final next = double.parse(((lower ? low : high) + step * delta).toStringAsFixed(3));
+    final nextLow = lower ? next.clamp(min, high).toDouble() : low;
+    final nextHigh = lower ? high : next.clamp(low, max).toDouble();
+    if (nextLow == low && nextHigh == high) return;
+    await _sendCommandForDevice(id, NasHaCommand.setTemperature,
+        parameters: NasHaTemperatureRangeParameters(nextLow, nextHigh));
   }
 
   Future<void> updateLightBrightness(String id, int brightness) =>
@@ -1299,6 +1369,8 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       '送风': 'fan_only',
       '除湿': 'dry',
       '自动': 'auto',
+      '冷热自动': 'heat_cool',
+      '关闭': 'off',
     };
     final candidate = aliases[displayMode] ?? displayMode;
     if (entity.hvacModes.contains(displayMode)) return displayMode;

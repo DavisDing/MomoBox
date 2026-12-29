@@ -120,4 +120,15 @@ func TestFusionVisibilityAndRevision(t *testing.T) {
 	if svc.ChangeLayout(ctx, owner, "ha", req) == nil || len(adapter.edits) != 1 {
 		t.Fatal("allowed stale local override")
 	}
+	req.Action, req.Name, req.Members[0].Revision = "publish_batch", "", snap.Revision
+	if svc.ChangeLayout(ctx, admin, "ha", req) == nil || len(adapter.edits) != 1 {
+		t.Fatal("batch action bypassed entity control permission")
+	}
+	if err := svc.ChangeLayout(ctx, owner, "ha", req); err != nil {
+		t.Fatal(err)
+	}
+	if len(adapter.edits) != 2 || adapter.edits[1].Action != "publish_batch" ||
+		adapter.edits[1].Name != "" || adapter.edits[1].Entities[row.EntityID] != sourceProof(row.EntityID, row.Source) {
+		t.Fatal("batch action lost server-owned source identity")
+	}
 }

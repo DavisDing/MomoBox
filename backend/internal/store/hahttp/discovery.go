@@ -40,10 +40,13 @@ func toHAState(state stateResponse, fetchedAt time.Time) homeassistant.HAState {
 }
 
 const (
-	climateFanMode  = 8
-	mediaVolumeSet  = 4
-	mediaVolumeMute = 8
-	mediaVolumeStep = 1024
+	climateTemperatureRange = 2
+	climateFanMode          = 8
+	climateSwingMode        = 32
+	lightEffect             = 4
+	mediaVolumeSet          = 4
+	mediaVolumeMute         = 8
+	mediaVolumeStep         = 1024
 )
 
 func deriveCapabilities(domain string, attributes map[string]any) []string {
@@ -60,10 +63,26 @@ func deriveCapabilities(domain string, attributes map[string]any) []string {
 	case "light":
 		appendCapability("turn_on", "turn_off", "toggle")
 		dimmable := attributeFloat(attributes, "brightness") != nil
+		color := false
 		for _, mode := range attributeStrings(attributes, "supported_color_modes") {
 			if mode != "onoff" && mode != "unknown" {
 				dimmable = true
 			}
+			switch mode {
+			case "color_temp":
+				low, high := attributeFloat(attributes, "min_color_temp_kelvin"), attributeFloat(attributes, "max_color_temp_kelvin")
+				if low != nil && high != nil && *low >= 1000 && *low < *high && *high <= 40000 {
+					appendCapability("set_color_temp")
+				}
+			case "hs", "rgb", "rgbw", "rgbww", "xy":
+				color = true
+			}
+		}
+		if color {
+			appendCapability("set_light_color")
+		}
+		if features&lightEffect != 0 && len(attributeStrings(attributes, "effect_list")) > 0 {
+			appendCapability("set_light_effect")
 		}
 		if dimmable {
 			appendCapability("brightness")
@@ -75,11 +94,17 @@ func deriveCapabilities(domain string, attributes map[string]any) []string {
 		if attributeFloat(attributes, "min_temp") != nil || attributeFloat(attributes, "max_temp") != nil {
 			appendCapability("temperature")
 		}
+		if features&climateTemperatureRange != 0 {
+			appendCapability("temperature_range")
+		}
 		if len(attributeStrings(attributes, "hvac_modes")) > 0 {
 			appendCapability("hvac_mode")
 		}
 		if features&climateFanMode != 0 && len(attributeStrings(attributes, "fan_modes")) > 0 {
 			appendCapability("set_fan_mode")
+		}
+		if features&climateSwingMode != 0 && len(attributeStrings(attributes, "swing_modes")) > 0 {
+			appendCapability("set_swing_mode")
 		}
 	case "media_player":
 		appendCapability("turn_on", "turn_off", "play", "pause")

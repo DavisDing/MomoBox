@@ -22,6 +22,10 @@ DOMAINS = frozenset("light switch climate media_player washer fan input_boolean 
                     "vacuum valve lock event device_tracker".split())
 
 
+def published_group(device):
+    return device.get("card_group") or digest(["published", device["anchor"]])
+
+
 def catalog(hass, entry):
     registry = er.async_get(hass)
     devices = dr.async_get(hass)
@@ -36,11 +40,11 @@ def catalog(hass, entry):
             except Invalid:
                 continue
             approved[entity] = device["anchor"]
-            if ref["device"]:
+            if ref["device"] and "card_group" not in device:
                 names.setdefault(ref["device"], set()).add(device["anchor"])
     result = {}
     by_anchor = {d["anchor"]: d for d in entry.options["devices"]}
-    published_names = {digest(["published", k]): v["name"] for k, v in by_anchor.items()}
+    published_names = {published_group(device): device["name"] for device in by_anchor.values()}
     for src in registry.entities.values():
         if src.domain not in DOMAINS or src.disabled_by or src.hidden_by or src.entity_category:
             continue
@@ -59,8 +63,9 @@ def catalog(hass, entry):
                 or src.original_name or src.entity_id)
         group = custom.get("group") or digest(["auto", src.device_id or src.id])
         if anchor:
-            group = digest(["published", anchor])
-            name = by_anchor[anchor]["name"]
+            accessory = by_anchor[anchor]
+            group = published_group(accessory)
+            name = accessory["name"]
         elif group in published_names:
             name = published_names[group]
         elif custom.get("name"):
@@ -94,10 +99,30 @@ def update(hass, entry, rows, selected, body):
     devices = deepcopy(config["devices"])
     layout = dict(entry.data.get("layout", {}))
     published = {row["group"] for row in selected.values() if row["published"]}
-    if action in ("publish", "unpublish"):
+    if action in ("publish", "publish_batch", "unpublish"):
         if body.get("approved") is not True or body.get("exclusive") is not True:
             raise Invalid("approval")
-        if action == "publish":
+        if action == "publish_batch":
+            if published or any(key in body for key in ("idle_w", "active_w")):
+                raise Invalid("incomplete")
+            by_group = {}
+            for key, row in selected.items():
+                if row["hidden"]:
+                    raise Invalid("source_changed")
+                by_group.setdefault(row["group"], []).append(key)
+            for group, keys in by_group.items():
+                if len(keys) > 11:
+                    raise Invalid("incomplete")
+                if any(published_group(device) == group for device in devices):
+                    raise Invalid("duplicate")
+                card_name = rows[keys[0]]["name"]
+                if len(card_name) > 48:
+                    raise Invalid("incomplete")
+                form = propose(hass, keys, card_name, True)
+                device, = compile_config(hass, {**form, "address": config["address"],
+                                              "port": config["port"]})["devices"]
+                devices.append({**device, "card_group": group})
+        elif action == "publish":
             if published or len(selected) > 11:
                 raise Invalid("duplicate")
             form = propose(hass, selected, name, True)
@@ -108,11 +133,14 @@ def update(hass, entry, rows, selected, body):
                                         "port": config["port"]})
             if len(new["devices"]) != 1:
                 raise Invalid("incomplete")
-            devices.extend(new["devices"])
             previous = {row["group"] for row in selected.values()}
-            if any(row["published"] and row["group"] in previous for row in rows.values()):
+            if any(published_group(device) in previous for device in devices):
                 raise Invalid("duplicate")
-            group = digest(["published", devices[-1]["anchor"]])
+            device = new["devices"][0]
+            if len(previous) == 1:
+                device["card_group"], = previous
+            devices.append(device)
+            group = published_group(device)
             # A narrower Apple selection does not detach other card functions.
             for key, row in rows.items():
                 if key in selected or (len(previous) == 1 and row["group"] in previous):
@@ -124,12 +152,14 @@ def update(hass, entry, rows, selected, body):
             members = {k for k, r in rows.items() if r["group"] in published and r["published"]}
             if set(selected) != members:
                 raise Invalid("incomplete")
-            group = uuid4().hex
-            for row in rows.values():
-                if row["group"] in published:
-                    proof = row["proof"]
-                    layout[proof] = {**layout.get(proof, {}), "group": group, "name": row["name"]}
-            devices = [d for d in devices if digest(["published", d["anchor"]]) not in published]
+            legacy = {published_group(d) for d in devices if "card_group" not in d}
+            if published & legacy:
+                group = uuid4().hex
+                for row in rows.values():
+                    if row["group"] in published:
+                        proof = row["proof"]
+                        layout[proof] = {**layout.get(proof, {}), "group": group, "name": row["name"]}
+            devices = [d for d in devices if published_group(d) not in published]
             if not devices:
                 raise Invalid("incomplete")
     elif action in ("group", "split", "reset", "hide", "show"):
@@ -138,7 +168,7 @@ def update(hass, entry, rows, selected, body):
             if action != "group" or len(published) != 1 or not required.issubset(selected):
                 raise Invalid("conflict")
             for item in devices:
-                if digest(["published", item["anchor"]]) in published:
+                if published_group(item) in published:
                     item["name"] = name
         group = next(iter(published), uuid4().hex)
         for key, row in rows.items():

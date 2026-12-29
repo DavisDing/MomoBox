@@ -194,6 +194,13 @@ void main() {
     expect(payload['approved'],false);
     expect(payload['exclusive'],false);
     expect(payload['members'].single['revision'],f.fusion!['revision']);
+    await f.repository.changeLayout('ha', 'publish_batch', rows, '', approved: true, exclusive: true);
+    final batch = jsonDecode(f.requests.last.body);
+    expect(batch['action'], 'publish_batch');
+    expect(batch['approved'], isTrue);
+    expect(batch['exclusive'], isTrue);
+    expect(batch['name'], isEmpty);
+    expect(batch['members'].single['revision'], f.fusion!['revision']);
   });
 
   test('首次配置可先测试，不创建集成、不发现设备、不更新在线状态', () async {

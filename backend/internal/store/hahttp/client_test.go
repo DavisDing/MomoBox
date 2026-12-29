@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,6 +181,62 @@ func TestDeriveMediaVolumeCapabilitiesFromFeatures(t *testing.T) {
 			contains(caps, "volume_mute") != mute {
 			t.Fatalf("features %v produced %v", features, caps)
 		}
+	}
+}
+
+func TestDeviceDetailDiscoveryAndFixedTypedPayloads(t *testing.T) {
+	kelvin, effect, swing := 4200, "Warm Pulse", "vertical"
+	tests := []struct {
+		command homeassistant.Command
+		domain, service, body string
+		parameters homeassistant.CommandParameters
+	}{
+		{homeassistant.CommandSetColorTemp, "light", "turn_on", `{"entity_id":"light.test","color_temp_kelvin":4200}`,
+			homeassistant.CommandParameters{ColorTempKelvin: &kelvin}},
+		{homeassistant.CommandSetLightColor, "light", "turn_on", `{"entity_id":"light.test","hs_color":[120,80]}`,
+			homeassistant.CommandParameters{HSColor: []float64{120, 80}}},
+		{homeassistant.CommandSetLightEffect, "light", "turn_on", `{"entity_id":"light.test","effect":"Warm Pulse"}`,
+			homeassistant.CommandParameters{Effect: &effect}},
+		{homeassistant.CommandSetSwingMode, "climate", "set_swing_mode", `{"entity_id":"climate.test","swing_mode":"vertical"}`,
+			homeassistant.CommandParameters{SwingMode: &swing}},
+	}
+	attrs := map[string]map[string]any{
+		"light": {"supported_color_modes": []any{"rgb", "color_temp"},
+			"min_color_temp_kelvin": 2200.0, "max_color_temp_kelvin": 6500.0,
+			"supported_features": 4.0, "effect_list": []any{effect}},
+		"climate": {"supported_features": 32.0, "swing_modes": []any{"off", swing}},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.command), func(t *testing.T) {
+			if !slices.Contains(deriveCapabilities(tc.domain, attrs[tc.domain]), string(tc.command)) ||
+				slices.Contains(deriveCapabilities(tc.domain, nil), string(tc.command)) {
+				t.Fatal("capability must require actual advertised attributes")
+			}
+			invocation := homeassistant.CommandInvocation{EntityID: tc.domain + ".test",
+				Domain: tc.domain, Command: tc.command, Parameters: tc.parameters}
+			domain, service, payload, err := typedServiceCall(invocation)
+			body, marshalErr := json.Marshal(payload)
+			if err != nil || marshalErr != nil || domain != tc.domain || service != tc.service || string(body) != tc.body {
+				t.Fatalf("unexpected typed action %s/%s %s (%v, %v)", domain, service, body, err, marshalErr)
+			}
+			invocation.Parameters.HVACMode = "auto"
+			if _, _, _, err := typedServiceCall(invocation); err == nil {
+				t.Fatal("mixed command parameters accepted")
+			}
+		})
+	}
+}
+
+func TestTypedTemperatureRangePayload(t *testing.T) {
+	low, high := 20.0, 27.5
+	domain, service, payload, err := typedServiceCall(homeassistant.CommandInvocation{
+		EntityID: "climate.room", Domain: "climate", Command: homeassistant.CommandSetTemperature,
+		Parameters: homeassistant.CommandParameters{TargetTempLow: &low, TargetTempHigh: &high},
+	})
+	body, marshalErr := json.Marshal(payload)
+	if err != nil || marshalErr != nil || domain != "climate" || service != "set_temperature" ||
+		string(body) != `{"entity_id":"climate.room","target_temp_low":20,"target_temp_high":27.5}` {
+		t.Fatalf("invalid temperature range call: %s/%s %s (%v, %v)", domain, service, body, err, marshalErr)
 	}
 }
 

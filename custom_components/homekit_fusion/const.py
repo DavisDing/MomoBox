@@ -2,6 +2,7 @@
 
 DOMAIN = "homekit_fusion"
 TITLE = "HomeKit Fusion"
+VERSION = "0.3.0"
 PANEL = "homekit-fusion"
 DEFAULT_PORT = 21284
 SLOTS = {

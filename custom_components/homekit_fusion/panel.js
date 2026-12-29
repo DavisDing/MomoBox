@@ -81,7 +81,7 @@ class FusionPairing extends HTMLElement {
       for (const device of info.devices) {
         line("h4", device.name);
         for (const item of device.sources) {
-          const marker = item.slot === "energy" ? "HA" : item.available ? "✓" : "⚠";
+          const marker = !item.bridged ? "HA" : item.available ? "✓" : "⚠";
           line("div", marker + " · " + item.slot + " · " + (item.entity || "—"));
         }
       }

@@ -280,15 +280,18 @@ func (s *Service) editFusion(ctx context.Context, a Actor, id string, req Layout
 	if !ok {
 		return businessError(CodeNotConfigured, "Fusion unavailable", nil)
 	}
-	isPublish := req.Action == "publish" || req.Action == "unpublish"
+	isPublish := req.Action == "publish" || req.Action == "publish_batch"
+	isApple := isPublish || req.Action == "unpublish"
 	name := strings.TrimSpace(req.Name)
 	if !fusionRevision.MatchString(req.Members[0].Revision) || utf8.RuneCountInString(name) > 48 ||
 		strings.IndexFunc(name, unicode.IsControl) >= 0 || (req.Action == "group" || req.Action == "publish") != (name != "") ||
-		(isPublish && (!req.Approved || !req.Exclusive || len(req.Members) > 11)) {
+		(isApple && (!req.Approved || !req.Exclusive)) ||
+		(isApple && req.Action != "publish_batch" && len(req.Members) > 11) ||
+		(req.Action == "publish_batch" && (req.Idle != nil || req.Active != nil)) {
 		return businessError(CodeInvalidArgument, "invalid Fusion edit", nil)
 	}
 	switch req.Action {
-	case "group", "hide", "show", "reset", "split", "publish", "unpublish":
+	case "group", "hide", "show", "reset", "split", "publish", "publish_batch", "unpublish":
 	default:
 		return businessError(CodeInvalidArgument, "invalid Fusion action", nil)
 	}
@@ -300,7 +303,7 @@ func (s *Service) editFusion(ctx context.Context, a Actor, id string, req Layout
 			m.Revision != edit.Revision || edit.Entities[row.EntityID] != "" {
 			return businessError(CodeInvalidArgument, "Fusion source changed", nil)
 		}
-		if req.Action == "publish" {
+		if isPublish {
 			grant, e := s.Permissions.Get(ctx, a.FamilyID, id, row.EntityID, a.Role, a.UserID)
 			if e != nil || !grant.appliesTo(a, row) || !row.IsVisible || !grant.CanView ||
 				(row.Domain != "sensor" && (!row.IsControllable || !grant.CanControl || !hasBridgeCommands(row, grant))) {
@@ -326,12 +329,18 @@ func hasBridgeCommands(row HAEntity, grant EntityPermission) bool {
 			if c == "brightness" {
 				required = append(required, CommandSetBrightness)
 			}
+			if c == string(CommandSetColorTemp) || c == string(CommandSetLightColor) {
+				required = append(required, Command(c))
+			}
 		}
 	}
 	if row.Domain == "climate" {
 		required = []Command{CommandSetHVACMode, CommandSetTemperature}
 		if slices.Contains(row.Capabilities, "set_fan_mode") || len(row.FanModes) > 0 {
 			required = append(required, CommandSetFanMode)
+		}
+		if slices.Contains(row.Capabilities, string(CommandSetSwingMode)) {
+			required = append(required, CommandSetSwingMode)
 		}
 	}
 	for _, command := range required {

@@ -27,6 +27,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
     'show': '取消隐藏',
     'reset': '恢复自动分组并显示',
     'publish': '发布到 Apple 家庭',
+    'publish_batch': '按卡片批量发布',
     'unpublish': '取消 Apple 家庭发布',
   };
   final _selected = <NasHaEntity>{};
@@ -37,27 +38,53 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
       (ref.read(smartHomeControllerProvider).fusion == null || item.revision.startsWith('fusion-')) &&
       !item.managementOnly && !{'scene', 'script'}.contains(item.domain);
 
-  Future<void> _review(String action, List<NasHaEntity> items) async {
-    final publish = action == 'publish';
+  Future<void> _review(String action, List<NasHaEntity> selection) async {
+    final batch = action == 'publish_batch';
+    final publish = action == 'publish' || batch;
     final apple = publish || action == 'unpublish';
+    bool supported(NasHaEntity item) => const {'switch', 'light', 'climate'}.contains(item.domain) ||
+        item.domain == 'sensor' &&
+            const {'power', 'energy', 'temperature', 'humidity'}.contains(item.deviceClass);
+    final existing = {
+      for (final item in ref.read(smartHomeControllerProvider).entityCatalog)
+        if (item.published) item.cardKey,
+    };
+    final items = batch
+        ? selection.where((item) => supported(item) && !item.hidden &&
+            !existing.contains(item.cardKey)).toList()
+        : selection;
+    if (items.isEmpty) {
+      setState(() => _feedback = '所选设备中没有待发布的功能。');
+      return;
+    }
+    final omitted = batch ? selection.where((item) => !items.contains(item)).toList() : const <NasHaEntity>[];
     final shared = items.first.revision.startsWith('fusion-');
-    final needsPower = publish && items.any((e) => e.deviceClass == 'power');
-    double? idle, active;
+    final needsPower = publish && !batch && items.any((e) => e.deviceClass == 'power');
+    final selectedPerCard = <String, int>{};
+    for (final item in items) {
+      selectedPerCard.update(item.cardKey, (count) => count + 1, ifAbsent: () => 1);
+    }
+    var idleText = '', activeText = '';
     var approved = false;
     var exclusive = false;
-    if (apple && (!shared || items.length > 11 ||
-        items.any((item) => item.published == publish ||
-        !{'switch', 'sensor', 'light', 'climate'}.contains(item.domain)))) {
-      setState(() => _feedback = publish
+    final tooMany = batch
+        ? selectedPerCard.values.any((count) => count > 11)
+        : items.length > 11;
+    if (apple && (!shared || tooMany || items.any((item) =>
+        !item.revision.startsWith('fusion-') || item.published == publish || !supported(item)))) {
+      setState(() => _feedback = batch
+          ? '请选择可发布的未隐藏功能，每张卡片最多 11 项，已发布卡片请单独调整。'
+          : publish
           ? '请选择同一配件支持的未发布功能，最多 11 项。'
           : '请选择同一配件的所有已发布功能。');
       return;
     }
-    final named = publish || action == 'group';
+    final named = action == 'publish' || action == 'group';
     final maxLength = shared ? 48 : 64;
     var name = items.first.cardName;
     String destination(NasHaEntity item) => switch (action) {
       'group' || 'publish' => name,
+      'publish_batch' => item.cardName,
       'split' => item.name,
       'reset' => item.deviceName ?? item.name,
       _ => actions[action]!,
@@ -66,7 +93,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
       context: context,
       builder: (context) => Consumer(builder: (context, ref, _) {
         final current = ref.watch(smartHomeControllerProvider).entityCatalog;
-        if (!_manager(ref) || !items.every(current.contains)) {
+        if (!_manager(ref) || !selection.every(current.contains)) {
           return const AlertDialog(content: Text('身份或目录已变化，请返回重新选择。'));
         }
         return StatefulBuilder(builder: (context, update) => AlertDialog(
@@ -88,13 +115,18 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
                 ),
               if (apple) ...[
                 const Divider(),
+                if (batch)
+                  Text('将选中的 ${selectedPerCard.length} 张设备卡片分别发布，保留原分组、名称和户型点位。插座发布为开关。'),
+                if (omitted.isNotEmpty)
+                  Text('保留现状：${omitted.map((item) => item.name).join('、')}'),
                 if (needsPower) ...[
+                  const Text('留空则仅发布开关。功率和电量仍在 MomoBox 显示。'),
                   TextField(key: const ValueKey('fusion-idle'), decoration: const InputDecoration(labelText: '实测空载上限（W）'),
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    onChanged: (v) => update(() => idle = double.tryParse(v))),
+                    onChanged: (v) => update(() => idleText = v.trim())),
                   TextField(key: const ValueKey('fusion-active'), decoration: const InputDecoration(labelText: '实测工作下限（W）'),
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    onChanged: (v) => update(() => active = double.tryParse(v))),
+                    onChanged: (v) => update(() => activeText = v.trim())),
                 ],
                 CheckboxListTile(contentPadding: EdgeInsets.zero, value: approved,
                   title: Text(publish ? '允许 Apple 家庭成员使用所选功能，权限独立于 MomoBox'
@@ -113,7 +145,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
             FilledButton(
               onPressed: (named && (name.trim().isEmpty || name.runes.length > maxLength))
                   || (apple && (!approved || !exclusive)) ||
-                  (needsPower && (idle?.isFinite != true || active?.isFinite != true || idle! < 0 || active! <= idle!))
+                  (needsPower && !_validOutletThresholds(idleText, activeText))
                   ? null : () => Navigator.pop(context, true),
               child: const Text('保存'),
             ),
@@ -124,7 +156,8 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
     if (confirmed != true || !mounted) return;
     try {
       await ref.read(smartHomeControllerProvider.notifier)
-          .changeLayout(action, items, named ? name : '', idle: idle, active: active,
+          .changeLayout(action, items, named ? name : '',
+              idle: double.tryParse(idleText), active: double.tryParse(activeText),
               approved: approved, exclusive: exclusive);
       if (mounted) {
         setState(() {
@@ -207,7 +240,10 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
               for (final item in group) CheckboxListTile(
                 key: ValueKey('ha-layout-${item.id}'),
                 title: Text(item.name),
-                subtitle: Text([item.entityId, if (item.hidden) '已隐藏', if (item.published) 'Apple 家庭已发布',
+                subtitle: Text([item.entityId, if (item.hidden) '已隐藏',
+                  if (item.published)
+                    const {'power', 'energy'}.contains(item.deviceClass)
+                        ? '配件关联读数' : 'Apple 家庭已发布',
                   if (!_editable(item)) '不参与组合'].join(' · ')),
                 value: _selected.contains(item),
                 onChanged: busy || !_editable(item) ? null : (yes) => setState(() {
@@ -234,7 +270,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
               onSelected: (value) => _review(value, selected),
               itemBuilder: (_) => [
                 for (final action in actions.entries)
-                  if (!{'publish','unpublish'}.contains(action.key) || fusion != null)
+                  if (!{'publish', 'publish_batch', 'unpublish'}.contains(action.key) || fusion != null)
                   PopupMenuItem(value: action.key, child: Text(action.value)),
               ],
               child: const Padding(padding: EdgeInsets.all(12), child: Text('预览操作 ▾')),
@@ -244,4 +280,12 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
       ])),
     );
   }
+}
+
+bool _validOutletThresholds(String idleText, String activeText) {
+  if (idleText.isEmpty && activeText.isEmpty) return true;
+  final idle = double.tryParse(idleText);
+  final active = double.tryParse(activeText);
+  return idle != null && active != null && idle.isFinite && active.isFinite &&
+      idle >= 0 && active > idle;
 }

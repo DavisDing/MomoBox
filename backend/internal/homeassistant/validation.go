@@ -136,7 +136,9 @@ func validateCommandRequest(req CommandRequest) error {
 // ValidateCommandParameters checks the typed payload independently of a request ID.
 func ValidateCommandParameters(command Command, p CommandParameters) error {
 	count := 0
-	for _, present := range []bool{p.Brightness != nil, p.Temperature != nil, p.HVACMode != "", p.FanMode != nil, p.Muted != nil} {
+	for _, present := range []bool{p.Brightness != nil, p.Temperature != nil, p.HVACMode != "", p.FanMode != nil, p.Muted != nil,
+		p.ColorTempKelvin != nil, p.HSColor != nil, p.Effect != nil, p.SwingMode != nil,
+		p.TargetTempLow != nil, p.TargetTempHigh != nil} {
 		if present {
 			count++
 		}
@@ -150,11 +152,10 @@ func ValidateCommandParameters(command Command, p CommandParameters) error {
 			return businessError(CodeInvalidParameters, "brightness must be between 0 and 100", nil)
 		}
 	case CommandSetTemperature:
-		if p.Temperature == nil || count != 1 {
-			return businessError(CodeInvalidParameters, "set_temperature requires only temperature", nil)
-		}
-		if math.IsNaN(*p.Temperature) || *p.Temperature < -100 || *p.Temperature > 200 {
-			return businessError(CodeInvalidParameters, "temperature is outside the supported safety range", nil)
+		if !(count == 1 && validClimateTemperature(p.Temperature)) &&
+			!(count == 2 && validClimateTemperature(p.TargetTempLow) &&
+				validClimateTemperature(p.TargetTempHigh) && *p.TargetTempLow <= *p.TargetTempHigh) {
+			return businessError(CodeInvalidParameters, "set_temperature requires a valid setpoint or a complete ordered range", nil)
 		}
 	case CommandSetHVACMode:
 		if p.HVACMode == "" || count != 1 || len(p.HVACMode) > 64 || strings.ContainsAny(p.HVACMode, "\r\n") {
@@ -164,6 +165,23 @@ func ValidateCommandParameters(command Command, p CommandParameters) error {
 		if p.FanMode == nil || count != 1 || strings.TrimSpace(*p.FanMode) == "" ||
 			utf8.RuneCountInString(*p.FanMode) > 64 || strings.ContainsFunc(*p.FanMode, unicode.IsControl) {
 			return businessError(CodeInvalidParameters, "set_fan_mode requires only fan_mode", nil)
+		}
+	case CommandSetColorTemp:
+		if count != 1 || p.ColorTempKelvin == nil || *p.ColorTempKelvin < 1000 || *p.ColorTempKelvin > 40000 {
+			return businessError(CodeInvalidParameters, "set_color_temp requires only color_temp_kelvin between 1000 and 40000", nil)
+		}
+	case CommandSetLightColor:
+		if count != 1 || len(p.HSColor) != 2 || !(0 <= p.HSColor[0] && p.HSColor[0] <= 360 &&
+			0 <= p.HSColor[1] && p.HSColor[1] <= 100) {
+			return businessError(CodeInvalidParameters, "set_light_color requires only hs_color [hue, saturation]", nil)
+		}
+	case CommandSetLightEffect:
+		if count != 1 || !validAdvertisedOption(p.Effect) {
+			return businessError(CodeInvalidParameters, "set_light_effect requires only effect", nil)
+		}
+	case CommandSetSwingMode:
+		if count != 1 || !validAdvertisedOption(p.SwingMode) {
+			return businessError(CodeInvalidParameters, "set_swing_mode requires only swing_mode", nil)
 		}
 	case CommandVolumeMute:
 		if p.Muted == nil || count != 1 {
@@ -206,17 +224,22 @@ func commandAllowedForEntity(entity HAEntity, command Command, p CommandParamete
 		return has("toggle", "on_off", "power", "switch")
 	case CommandSetBrightness:
 		return has("brightness") && p.Brightness != nil
+	case CommandSetColorTemp, CommandSetLightColor, CommandSetLightEffect:
+		return entity.Domain == "light" && has(string(command))
+	case CommandSetSwingMode:
+		return entity.Domain == "climate" && has(string(command))
 	case CommandSetTemperature:
-		if !has("temperature", "temperature_control") || p.Temperature == nil {
+		if entity.Domain != "climate" {
 			return false
 		}
-		if entity.TemperatureMin != nil && *p.Temperature < *entity.TemperatureMin {
-			return false
+		inRange := func(v *float64) bool {
+			return v != nil && (entity.TemperatureMin == nil || *v >= *entity.TemperatureMin) &&
+				(entity.TemperatureMax == nil || *v <= *entity.TemperatureMax)
 		}
-		if entity.TemperatureMax != nil && *p.Temperature > *entity.TemperatureMax {
-			return false
+		if p.Temperature != nil {
+			return has("temperature", "temperature_control") && inRange(p.Temperature)
 		}
-		return true
+		return has("temperature_range") && inRange(p.TargetTempLow) && inRange(p.TargetTempHigh)
 	case CommandSetHVACMode:
 		if entity.Domain != "climate" || !has("hvac_mode", "hvac_modes") || p.HVACMode == "" || len(entity.HVACModes) == 0 {
 			return false
@@ -266,6 +289,9 @@ func safeParameters(p CommandParameters) map[string]any {
 	if p.Temperature != nil {
 		result["temperature"] = *p.Temperature
 	}
+	if p.TargetTempLow != nil && p.TargetTempHigh != nil {
+		result["target_temp_low"], result["target_temp_high"] = *p.TargetTempLow, *p.TargetTempHigh
+	}
 	if p.HVACMode != "" {
 		result["hvac_mode"] = p.HVACMode
 	}
@@ -275,7 +301,93 @@ func safeParameters(p CommandParameters) map[string]any {
 	if p.Muted != nil {
 		result["is_volume_muted"] = *p.Muted
 	}
+	if p.ColorTempKelvin != nil {
+		result["color_temp_kelvin"] = *p.ColorTempKelvin
+	}
+	if p.HSColor != nil {
+		result["hs_color"] = p.HSColor
+	}
+	if p.Effect != nil {
+		result["effect"] = *p.Effect
+	}
+	if p.SwingMode != nil {
+		result["swing_mode"] = *p.SwingMode
+	}
 	return result
+}
+
+func validAdvertisedOption(value *string) bool {
+	return value != nil && strings.TrimSpace(*value) != "" && utf8.RuneCountInString(*value) <= 64 &&
+		!strings.ContainsFunc(*value, unicode.IsControl)
+}
+
+func validClimateTemperature(value *float64) bool {
+	return value != nil && *value >= -100 && *value <= 200
+}
+
+func allowsLiveDeviceDetail(command Command, p CommandParameters, live HAState) bool {
+	attributes := live.Attributes
+	switch command {
+	case CommandSetTemperature:
+		if p.TargetTempLow == nil || p.TargetTempHigh == nil {
+			return live.State != "heat_cool"
+		}
+		lo, loOK := attributes["min_temp"].(float64)
+		hi, hiOK := attributes["max_temp"].(float64)
+		features, _ := attributes["supported_features"].(float64)
+		step, hasStep := attributes["target_temp_step"].(float64)
+		onStep := func(value float64) bool {
+			if !hasStep {
+				return true
+			}
+			if !(step > 0) || math.IsInf(step, 0) {
+				return false
+			}
+			index := (value - lo) / step
+			return math.Abs(index-math.Round(index)) < 1e-6
+		}
+		return live.State == "heat_cool" && features >= 0 && features <= 1<<31-1 &&
+			features == float64(int(features)) && int(features)&2 != 0 &&
+			loOK && hiOK && lo <= *p.TargetTempLow && *p.TargetTempHigh <= hi &&
+			onStep(*p.TargetTempLow) && onStep(*p.TargetTempHigh)
+	case CommandSetColorTemp:
+		lo, okLo := attributes["min_color_temp_kelvin"].(float64)
+		hi, okHi := attributes["max_color_temp_kelvin"].(float64)
+		return p.ColorTempKelvin != nil && okLo && okHi && lo < hi &&
+			lo <= float64(*p.ColorTempKelvin) && float64(*p.ColorTempKelvin) <= hi &&
+			advertises(attributes, "supported_color_modes", "color_temp")
+	case CommandSetLightColor:
+		for _, mode := range []string{"hs", "rgb", "rgbw", "rgbww", "xy"} {
+			if advertises(attributes, "supported_color_modes", mode) {
+				return true
+			}
+		}
+		return false
+	case CommandSetLightEffect:
+		return p.Effect != nil && advertises(attributes, "effect_list", *p.Effect)
+	case CommandSetSwingMode:
+		return p.SwingMode != nil && advertises(attributes, "swing_modes", *p.SwingMode)
+	default:
+		return true
+	}
+}
+
+func advertises(attributes map[string]any, key, item string) bool {
+	switch values := attributes[key].(type) {
+	case []any:
+		for _, value := range values {
+			if str, ok := value.(string); ok && str == item {
+				return true
+			}
+		}
+	case []string:
+		for _, value := range values {
+			if value == item {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ValidateCommandRequest exposes the pure request validation for adapters and

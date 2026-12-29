@@ -25,11 +25,17 @@ type updateIntegrationJSON struct {
 }
 
 type commandParametersJSON struct {
-	Brightness  *int     `json:"brightness"`
-	Temperature *float64 `json:"temperature"`
-	HVACMode    string   `json:"hvac_mode"`
-	FanMode     *string  `json:"fan_mode"`
-	Muted       *bool    `json:"is_volume_muted"`
+	Brightness      *int      `json:"brightness"`
+	Temperature     *float64  `json:"temperature"`
+	TargetTempLow   *float64  `json:"target_temp_low"`
+	TargetTempHigh  *float64  `json:"target_temp_high"`
+	HVACMode        string    `json:"hvac_mode"`
+	FanMode         *string   `json:"fan_mode"`
+	ColorTempKelvin *int      `json:"color_temp_kelvin"`
+	HSColor         []float64 `json:"hs_color"`
+	Effect          *string   `json:"effect"`
+	SwingMode       *string   `json:"swing_mode"`
+	Muted           *bool     `json:"is_volume_muted"`
 }
 
 type commandJSON struct {
@@ -460,7 +466,15 @@ func (h *Handler) executeCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request_id is required", nil)
 		return
 	}
-	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{ExpectedEntityID: input.ExpectedEntityID, Command: input.Command, Parameters: homeassistant.CommandParameters{Brightness: input.Parameters.Brightness, Temperature: input.Parameters.Temperature, HVACMode: input.Parameters.HVACMode, FanMode: input.Parameters.FanMode, Muted: input.Parameters.Muted}, RequestID: input.RequestID})
+	p := input.Parameters
+	value, err := h.deps.HomeAssistant.ExecuteCommand(r.Context(), actor, integrationID, id, homeassistant.CommandRequest{
+		ExpectedEntityID: input.ExpectedEntityID, Command: input.Command, RequestID: input.RequestID,
+		Parameters: homeassistant.CommandParameters{
+			Brightness: p.Brightness, Temperature: p.Temperature, HVACMode: p.HVACMode, FanMode: p.FanMode,
+			TargetTempLow: p.TargetTempLow, TargetTempHigh: p.TargetTempHigh,
+			Muted: p.Muted, ColorTempKelvin: p.ColorTempKelvin, HSColor: p.HSColor, Effect: p.Effect, SwingMode: p.SwingMode,
+		},
+	})
 	if err != nil {
 		h.serviceError(w, r, err)
 		return

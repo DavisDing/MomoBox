@@ -309,6 +309,10 @@ enum NasHaCommand {
   setTemperature,
   setHvacMode,
   setFanMode,
+  setColorTemp,
+  setLightColor,
+  setLightEffect,
+  setSwingMode,
   volumeUp,
   volumeDown,
   volumeMute,
@@ -345,6 +349,20 @@ class NasHaTemperatureParameters extends NasHaCommandParameters {
   Map<String, dynamic> toJson() => {'temperature': temperature};
 }
 
+class NasHaTemperatureRangeParameters extends NasHaCommandParameters {
+  NasHaTemperatureRangeParameters(double low, double high)
+      : low = _checkedTemperature(low),
+        high = _checkedTemperature(high) {
+    if (low > high) throw ArgumentError('Invalid temperature range');
+  }
+
+  final double low;
+  final double high;
+
+  @override
+  Map<String, dynamic> toJson() => {'target_temp_low': low, 'target_temp_high': high};
+}
+
 class NasHaHvacModeParameters extends NasHaCommandParameters {
   NasHaHvacModeParameters(String hvacMode)
       : hvacMode = _checkedHvacMode(hvacMode);
@@ -362,6 +380,39 @@ class NasHaFanModeParameters extends NasHaCommandParameters {
 
   @override
   Map<String, dynamic> toJson() => {'fan_mode': fanMode};
+}
+
+class NasHaColorTempParameters extends NasHaCommandParameters {
+  const NasHaColorTempParameters(this.kelvin);
+  final int kelvin;
+
+  @override
+  Map<String, dynamic> toJson() => {'color_temp_kelvin': kelvin};
+}
+
+class NasHaLightColorParameters extends NasHaCommandParameters {
+  const NasHaLightColorParameters(this.hue, this.saturation);
+  final double hue;
+  final double saturation;
+
+  @override
+  Map<String, dynamic> toJson() => {'hs_color': [hue, saturation]};
+}
+
+class NasHaLightEffectParameters extends NasHaCommandParameters {
+  const NasHaLightEffectParameters(this.effect);
+  final String effect;
+
+  @override
+  Map<String, dynamic> toJson() => {'effect': effect};
+}
+
+class NasHaSwingModeParameters extends NasHaCommandParameters {
+  const NasHaSwingModeParameters(this.mode);
+  final String mode;
+
+  @override
+  Map<String, dynamic> toJson() => {'swing_mode': mode};
 }
 
 class NasHaVolumeMuteParameters extends NasHaCommandParameters {
@@ -411,6 +462,14 @@ String nasHaCommandValue(NasHaCommand command) {
       return 'set_hvac_mode';
     case NasHaCommand.setFanMode:
       return 'set_fan_mode';
+    case NasHaCommand.setColorTemp:
+      return 'set_color_temp';
+    case NasHaCommand.setLightColor:
+      return 'set_light_color';
+    case NasHaCommand.setLightEffect:
+      return 'set_light_effect';
+    case NasHaCommand.setSwingMode:
+      return 'set_swing_mode';
     case NasHaCommand.volumeUp:
       return 'volume_up';
     case NasHaCommand.volumeDown:

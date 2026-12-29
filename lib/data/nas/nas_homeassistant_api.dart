@@ -109,7 +109,8 @@ class NasHomeAssistantApi {
       expectBody: false,
       body: {
         'action': action,
-        if (action == 'publish' || action == 'unpublish') ...{'approved': approved, 'exclusive': exclusive},
+        if (const {'publish', 'publish_batch', 'unpublish'}.contains(action))
+          ...{'approved': approved, 'exclusive': exclusive},
         if (idle != null) 'idle_w': idle,
         if (active != null) 'active_w': active,
         'name': name,

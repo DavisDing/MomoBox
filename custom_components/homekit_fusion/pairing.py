@@ -69,7 +69,8 @@ class StatusView(HomeAssistantView):
         if not runtime or not runtime.started:
             raise web.HTTPServiceUnavailable()
         coordinator = runtime.coordinator
-        failed = {b.ref["id"] for b in coordinator.bindings.values() if b.confirmed is None}
+        bindings = {b.ref["id"] for b in coordinator.bindings.values()}
+        confirmed = {b.ref["id"] for b in coordinator.bindings.values() if b.confirmed is not None}
         devices = []
         for device in coordinator.config["devices"]:
             sources = []
@@ -79,7 +80,8 @@ class StatusView(HomeAssistantView):
                 except Invalid:
                     entity = None
                 sources.append({"slot": ref["slot"], "entity": entity,
-                                "available": bool(entity and ref["id"] not in failed)})
+                                "bridged": ref["id"] in bindings,
+                                "available": bool(entity and ref["id"] in confirmed)})
             devices.append({"name": device["name"], "sources": sources})
         return web.json_response({
             "paired": runtime.driver.state.paired,

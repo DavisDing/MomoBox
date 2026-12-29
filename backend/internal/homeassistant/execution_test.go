@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type memoryExecutionRepo struct {
@@ -131,5 +132,76 @@ func TestHAURLRejectsMetadataButAllowsLANAndLoopback(t *testing.T) {
 		if err := ValidateBaseURL(url); err != nil {
 			t.Fatalf("legitimate HA deployment rejected %q: %v", url, err)
 		}
+	}
+}
+
+func TestLightEffectRequiresCurrentOptionAndCommandGrant(t *testing.T) {
+	integration := contractIntegration("family", "ha")
+	entity := contractEntity(integration.FamilyID, integration.ID, "light.bedside")
+	entity.Capabilities = append(entity.Capabilities, string(CommandSetLightEffect))
+	grant := contractPermission(entity.FamilyID, integration.ID, entity.EntityID, RoleMember, CommandSetLightEffect)
+	service, _, _, permissions, audit, _, client := contractService(integration, entity, grant)
+	actor := Actor{UserID: "member", FamilyID: entity.FamilyID, Role: RoleMember}
+	key := permissionKey(actor.FamilyID, integration.ID, entity.EntityID, actor.Role)
+	effect := "Sunset"
+	request := CommandRequest{RequestID: contractRequestID, Command: CommandSetLightEffect,
+		Parameters: CommandParameters{Effect: &effect}}
+	options := []any{"Reading"}
+	revokeDuringRead := false
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	client.verify = func(HAEntity) (HAState, error) {
+		if revokeDuringRead {
+			revoked := grant
+			revoked.AllowedCommands = nil
+			permissions.items[key] = revoked
+		}
+		return HAState{EntityID: entity.EntityID, State: "on", FetchedAt: now,
+			Attributes: map[string]any{"effect_list": options}}, nil
+	}
+	service.Now = func() time.Time { return now }
+	ctx := context.Background()
+	if _, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request); businessCode(t, err) != CodeUnsupportedCommand || client.executeCalls != 0 {
+		t.Fatalf("removed effect reached HA: %v", err)
+	}
+	options = append(options, effect)
+	revokeDuringRead = true
+	if _, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request); businessCode(t, err) != CodeForbidden || client.executeCalls != 0 {
+		t.Fatalf("revoked effect reached HA: %v", err)
+	}
+	revokeDuringRead = false
+	permissions.items[key] = grant
+	receipt, err := service.ExecuteCommand(ctx, actor, integration.ID, entity.EntityID, request)
+	if err != nil || !receipt.Accepted || client.executeCalls != 1 || len(audit.logs) != 3 {
+		t.Fatalf("granted live effect did not execute once: %#v %v calls=%d audits=%d", receipt, err, client.executeCalls, len(audit.logs))
+	}
+}
+func TestTemperatureRangeRequiresOrderedPairAndLiveCapability(t *testing.T) {
+	low, high := 20.0, 27.0
+	request := CommandParameters{TargetTempLow: &low, TargetTempHigh: &high}
+	row := HAEntity{Domain: "climate", IsControllable: true, Capabilities: []string{"temperature_range"}}
+	state := HAState{State: "heat_cool", Attributes: map[string]any{
+		"min_temp": 16.0, "max_temp": 30.0, "target_temp_step": 0.5, "supported_features": 2.0,
+	}}
+	if err := ValidateCommandParameters(CommandSetTemperature, request); err != nil ||
+		!commandAllowedForEntity(row, CommandSetTemperature, request) ||
+		!allowsLiveDeviceDetail(CommandSetTemperature, request, state) {
+		t.Fatalf("supported range rejected: %v", err)
+	}
+	for _, invalid := range []CommandParameters{
+		{TargetTempLow: &low}, {TargetTempLow: &high, TargetTempHigh: &low},
+		{Temperature: &low, TargetTempLow: &low, TargetTempHigh: &high},
+	} {
+		if ValidateCommandParameters(CommandSetTemperature, invalid) == nil {
+			t.Fatalf("invalid temperature request accepted: %+v", invalid)
+		}
+	}
+	high = 26.2
+	if allowsLiveDeviceDetail(CommandSetTemperature, request, state) {
+		t.Fatal("temperature outside the reported step accepted")
+	}
+	high = 27
+	state.State = "cool"
+	if allowsLiveDeviceDetail(CommandSetTemperature, request, state) {
+		t.Fatal("range accepted in single-setpoint mode")
 	}
 }

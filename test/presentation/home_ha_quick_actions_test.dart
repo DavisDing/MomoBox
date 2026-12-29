@@ -161,6 +161,69 @@ void main() {
     expect(await controller.assistantContext(), isNot(contains('set_fan_mode')));
   });
 
+  test('空调保留六种运行模式和摆风，使用原始设定温度步长', () async {
+    const source = 'climate.room';
+    const id = 'ha::$source';
+    const attrs = <String, dynamic>{
+      'temperature': 24.0,
+      'current_temperature': 27.0,
+      'min_temp': 16.0,
+      'max_temp': 30.0,
+      'target_temp_step': 0.5,
+      'swing_modes': ['off', 'vertical', 'horizontal'],
+      'swing_mode': 'off',
+    };
+    final repository = _FakeHaRepository()
+      ..entities = [_entity(
+        entityId: source, domain: 'climate',
+        capabilities: ['hvac_mode', 'temperature', 'set_swing_mode'],
+        hvacModes: ['off', 'auto', 'heat', 'cool', 'dry', 'fan_only'],
+      )]
+      ..permissions = [_permission(entityId: source,
+        commands: ['set_hvac_mode', 'set_temperature', 'set_swing_mode'])]
+      ..remoteState = _state(entityId: source, value: 'cool', attributes: attrs);
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    expect(controller.state.devices.single.modes,
+      ['关闭', '自动', '制热', '制冷', '除湿', '送风']);
+    repository.result = _result(entityId: source, stateEntityId: source,
+      value: 'cool', command: 'set_temperature',
+      attributes: {...attrs, 'temperature': 24.5});
+    await controller.updateClimateTemperature(id, 1);
+    expect(repository.commandParameters.last, {'temperature': 24.5});
+    repository.result = _result(entityId: source, stateEntityId: source,
+      value: 'cool', command: 'set_swing_mode',
+      attributes: {...attrs, 'temperature': 24.5, 'swing_mode': 'vertical'});
+    await controller.setClimateSwingMode(id, 'vertical');
+    expect(repository.commandParameters.last, {'swing_mode': 'vertical'});
+    repository.result = _result(entityId: source, stateEntityId: source,
+      value: 'dry', command: 'set_hvac_mode', attributes: attrs);
+    await controller.setClimateMode(id, '除湿');
+    expect(repository.commandParameters.last, {'hvac_mode': 'dry'});
+    expect(controller.state.devices.single.mode, '除湿');
+  });
+
+  test('冷热区间调整成对发送并保留另一侧温度', () async {
+    const source = 'climate.room';
+    const id = 'ha::$source';
+    const attrs = <String, dynamic>{
+      'min_temp': 16.0, 'max_temp': 30.0, 'target_temp_step': 0.5,
+      'target_temp_low': 21.0, 'target_temp_high': 27.0, 'supported_features': 2,
+    };
+    final repository = _FakeHaRepository()
+      ..entities = [_entity(entityId: source, domain: 'climate',
+          capabilities: ['temperature_range'], hvacModes: ['off', 'heat_cool'])]
+      ..permissions = [_permission(entityId: source, commands: ['set_temperature'])]
+      ..remoteState = _state(entityId: source, value: 'heat_cool', attributes: attrs);
+    final controller = await _controller(repository);
+    addTearDown(controller.dispose);
+    repository.result = _result(entityId: source, stateEntityId: source,
+        value: 'heat_cool', command: 'set_temperature',
+        attributes: {...attrs, 'target_temp_high': 26.5});
+    await controller.updateClimateTemperatureRange(id, -1, lower: false);
+    expect(repository.commandParameters.single, {'target_temp_low': 21.0, 'target_temp_high': 26.5});
+  });
+
   test('取消静音显式发送 false，音量根据远端状态更新', () async {
     const entityId = 'media_player.tv';
     const deviceId = 'ha::$entityId';
@@ -942,6 +1005,56 @@ void main() {
       });
     }
 
+    testWidgets('灯光详情保留色温、颜色和灯效，撤销单项授权后控件停止发送', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(420, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const attrs = <String, dynamic>{
+        'supported_color_modes': ['hs', 'color_temp'],
+        'min_color_temp_kelvin': 2700,
+        'max_color_temp_kelvin': 6500,
+        'color_temp_kelvin': 4200,
+        'hs_color': [140, 70],
+        'effect': 'Reading',
+        'effect_list': ['Reading', 'Sunset'],
+      };
+      final repository = _FakeHaRepository()
+        ..entities = [_entity(capabilities: [
+          'on_off', 'set_color_temp', 'set_light_color', 'set_light_effect',
+        ])]
+        ..permissions = [_permission(commands: [
+          'turn_on', 'turn_off', 'set_color_temp', 'set_light_effect',
+        ])]
+        ..remoteState = _state(value: 'on', attributes: attrs)
+        ..result = _result(command: 'set_light_effect',
+          attributes: {...attrs, 'effect': 'Sunset'});
+      final controller = await _controller(repository);
+      await _pumpHome(tester, controller, screen: const SmartHomeScreen());
+      await _openControlSheet(tester, _deviceId);
+      final temperature = find.byKey(const ValueKey('color-temperature-$_deviceId'));
+      final slider = find.descendant(of: temperature, matching: find.byType(Slider));
+      final sunset = find.widgetWithText(ChoiceChip, 'Sunset');
+      expect(find.text('色温 · 4200 K'), findsOneWidget);
+      expect(find.text('颜色 · 140° / 70%'), findsOneWidget);
+      expect(find.text('应用颜色'), findsNothing);
+      expect(tester.widget<Slider>(slider).onChangeEnd, isNotNull);
+      await tester.ensureVisible(sunset);
+      await tester.tap(sunset);
+      await tester.pumpAndSettle();
+      expect(repository.commands, [NasHaCommand.setLightEffect]);
+      expect(repository.commandParameters.single, {'effect': 'Sunset'});
+
+      repository
+        ..permissions = [_permission(commands: ['turn_on', 'turn_off', 'set_color_temp'])]
+        ..remoteState = _state(value: 'on', attributes: {...attrs, 'effect': 'Sunset'});
+      await controller.refresh();
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(sunset).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(sunset).onSelected, isNull);
+      expect(tester.widget<Slider>(slider).onChangeEnd, isNotNull);
+      expect(repository.commands, hasLength(1));
+      await _unmountHome(tester);
+    });
+
     for (final attribute in ['brightness', 'brightness_pct']) {
       testWidgets('关闭灯的 $attribute 为零时弹窗安全显示真实零亮度', (tester) async {
         await tester.binding.setSurfaceSize(const Size(420, 1000));
@@ -1388,11 +1501,12 @@ NasHaEntity _entity({
   bool controllable = true,
   List<String> capabilities = const ['on_off'],
   List<String> fanModes = const [],
+  List<String> hvacModes = const [],
 }) => NasHaEntity(
   id: 'row-$entityId', integrationId: 'ha', entityId: entityId,
   domain: domain, name: name, areaName: areaName,
   isVisible: true, isControllable: controllable,
-  capabilities: capabilities, fanModes: fanModes, currentState: 'off',
+  capabilities: capabilities, fanModes: fanModes, hvacModes: hvacModes, currentState: 'off',
 );
 
 NasHaEntityPermission _permission({

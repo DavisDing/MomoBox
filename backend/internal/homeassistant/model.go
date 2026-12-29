@@ -117,6 +117,10 @@ const (
 	CommandSetTemperature Command = "set_temperature"
 	CommandSetHVACMode    Command = "set_hvac_mode"
 	CommandSetFanMode     Command = "set_fan_mode"
+	CommandSetColorTemp   Command = "set_color_temp"
+	CommandSetLightColor  Command = "set_light_color"
+	CommandSetLightEffect Command = "set_light_effect"
+	CommandSetSwingMode   Command = "set_swing_mode"
 	CommandVolumeUp       Command = "volume_up"
 	CommandVolumeDown     Command = "volume_down"
 	CommandVolumeMute     Command = "volume_mute"
@@ -130,6 +134,7 @@ var allowedCommands = map[Command]struct{}{
 	CommandTurnOn: {}, CommandTurnOff: {}, CommandToggle: {},
 	CommandSetBrightness: {}, CommandSetTemperature: {},
 	CommandSetHVACMode: {}, CommandSetFanMode: {},
+	CommandSetColorTemp: {}, CommandSetLightColor: {}, CommandSetLightEffect: {}, CommandSetSwingMode: {},
 	CommandVolumeUp: {}, CommandVolumeDown: {}, CommandVolumeMute: {},
 	CommandPlay: {}, CommandPause: {},
 	CommandActivateScene: {}, CommandRunScript: {},
@@ -144,11 +149,17 @@ func (c Command) Valid() bool {
 // does not contain domain/service/service_data, and therefore cannot be used
 // to tunnel arbitrary Home Assistant calls.
 type CommandParameters struct {
-	Brightness  *int
-	Temperature *float64
-	HVACMode    string
-	FanMode     *string `json:",omitempty"`
-	Muted       *bool   `json:",omitempty"`
+	Brightness      *int
+	Temperature     *float64
+	TargetTempLow   *float64  `json:",omitempty"`
+	TargetTempHigh  *float64  `json:",omitempty"`
+	HVACMode        string
+	FanMode         *string   `json:",omitempty"`
+	ColorTempKelvin *int      `json:",omitempty"`
+	HSColor         []float64 `json:",omitempty"`
+	Effect          *string   `json:",omitempty"`
+	SwingMode       *string   `json:",omitempty"`
+	Muted           *bool     `json:",omitempty"`
 }
 
 type CommandRequest struct {

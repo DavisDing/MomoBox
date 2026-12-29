@@ -608,6 +608,12 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		}
 		return CommandDTO{}, businessError(CodeIntegrationUnavailable, "Home Assistant source or current state unavailable", checkErr)
 	}
+	if !allowsLiveDeviceDetail(req.Command, req.Parameters, live) {
+		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeUnsupportedCommand)); auditErr != nil {
+			return CommandDTO{}, auditErr
+		}
+		return CommandDTO{}, businessError(CodeUnsupportedCommand, "option is not supported by the live device", nil)
+	}
 	// The network round trip can overlap rediscovery, revocation or reconnect.
 	current, rowErr := s.Entities.Get(ctx, actor.FamilyID, integrationID, entityID)
 	grant, grantErr := s.Permissions.Get(ctx, actor.FamilyID, integrationID, entityID, actor.Role, actor.UserID)
@@ -865,7 +871,7 @@ func discoveredControllable(item DiscoveredEntity) bool {
 	}
 	for _, capability := range item.Capabilities {
 		switch strings.ToLower(strings.TrimSpace(capability)) {
-		case "turn_on", "turn_off", "toggle", "on_off", "power", "switch", "brightness", "temperature", "temperature_control", "hvac_mode", "hvac_modes", "play", "pause", "media_playback", "play_pause", "set_fan_mode", "volume_up", "volume_down", "volume_mute":
+		case "turn_on", "turn_off", "toggle", "on_off", "power", "switch", "brightness", "temperature", "temperature_control", "temperature_range", "hvac_mode", "hvac_modes", "play", "pause", "media_playback", "play_pause", "set_fan_mode", "set_color_temp", "set_light_color", "set_light_effect", "set_swing_mode", "volume_up", "volume_down", "volume_mute":
 			return true
 		}
 	}

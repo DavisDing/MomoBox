@@ -148,12 +148,18 @@ func (c *Client) Execute(ctx context.Context, baseURL, accessToken string, invoc
 }
 
 type serviceCallPayload struct {
-	EntityID      string   `json:"entity_id"`
-	BrightnessPct *int     `json:"brightness_pct,omitempty"`
-	Temperature   *float64 `json:"temperature,omitempty"`
-	HVACMode      string   `json:"hvac_mode,omitempty"`
-	FanMode       *string  `json:"fan_mode,omitempty"`
-	Muted         *bool    `json:"is_volume_muted,omitempty"`
+	EntityID        string    `json:"entity_id"`
+	BrightnessPct   *int      `json:"brightness_pct,omitempty"`
+	Temperature     *float64  `json:"temperature,omitempty"`
+	TargetTempLow   *float64  `json:"target_temp_low,omitempty"`
+	TargetTempHigh  *float64  `json:"target_temp_high,omitempty"`
+	HVACMode        string    `json:"hvac_mode,omitempty"`
+	FanMode         *string   `json:"fan_mode,omitempty"`
+	ColorTempKelvin *int      `json:"color_temp_kelvin,omitempty"`
+	HSColor         []float64 `json:"hs_color,omitempty"`
+	Effect          *string   `json:"effect,omitempty"`
+	SwingMode       *string   `json:"swing_mode,omitempty"`
+	Muted           *bool     `json:"is_volume_muted,omitempty"`
 }
 
 func typedServiceCall(invocation homeassistant.CommandInvocation) (string, string, serviceCallPayload, error) {
@@ -194,6 +200,7 @@ func typedServiceCall(invocation homeassistant.CommandInvocation) (string, strin
 			return "", "", serviceCallPayload{}, errors.New("invalid typed set_temperature invocation")
 		}
 		payload.Temperature = parameters.Temperature
+		payload.TargetTempLow, payload.TargetTempHigh = parameters.TargetTempLow, parameters.TargetTempHigh
 		return "climate", "set_temperature", payload, nil
 	case homeassistant.CommandSetHVACMode:
 		if domain != "climate" {
@@ -207,6 +214,18 @@ func typedServiceCall(invocation homeassistant.CommandInvocation) (string, strin
 		}
 		payload.FanMode = parameters.FanMode
 		return "climate", "set_fan_mode", payload, nil
+	case homeassistant.CommandSetColorTemp, homeassistant.CommandSetLightColor, homeassistant.CommandSetLightEffect:
+		if domain != "light" {
+			return "", "", serviceCallPayload{}, errors.New("invalid typed light detail invocation")
+		}
+		payload.ColorTempKelvin, payload.HSColor, payload.Effect = parameters.ColorTempKelvin, parameters.HSColor, parameters.Effect
+		return "light", "turn_on", payload, nil
+	case homeassistant.CommandSetSwingMode:
+		if domain != "climate" {
+			return "", "", serviceCallPayload{}, errors.New("invalid typed swing mode invocation")
+		}
+		payload.SwingMode = parameters.SwingMode
+		return "climate", "set_swing_mode", payload, nil
 	case homeassistant.CommandVolumeUp, homeassistant.CommandVolumeDown:
 		if domain != "media_player" {
 			return "", "", serviceCallPayload{}, errors.New("invalid typed volume step invocation")

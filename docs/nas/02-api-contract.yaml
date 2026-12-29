@@ -830,7 +830,7 @@ paths:
   /home-assistant/integrations/{integration_id}/layout:
     put:
       tags: [home-assistant]
-      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，无 Fusion 时首次编辑传空版本。共享模式使用同一次 fusion 读取的 revision，名称最多 48 字。group 和 publish 需要名称，其他动作传空串。发布或取消发布最多 11 项，需同时明确确认 approved 与 exclusive。权限独立保存。
+      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，无 Fusion 时首次编辑传空版本。共享模式使用同一次 fusion 读取的 revision，名称最多 48 字。group 和 publish 需要名称，其他动作传空串。publish_batch 依据 HA 现有分组及名称发布，每卡最多 11 项，整批最多 150 项，不接受负载阈值。单配件发布和取消发布最多 11 项。所有 Apple 发布操作都需明确确认 approved 与 exclusive。权限独立保存。
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
       requestBody:
@@ -844,7 +844,7 @@ paths:
               properties:
                 action:
                   type: string
-                  enum: [group, split, hide, show, reset, publish, unpublish]
+                  enum: [group, split, hide, show, reset, publish, publish_batch, unpublish]
                 approved: {type: boolean}
                 exclusive: {type: boolean}
                 idle_w: {type: number, minimum: 0}
@@ -2522,7 +2522,7 @@ components:
           type: string
           format: uuid
         parameters:
-          $ref: '#/components/schemas/HACommandParameters'
+          $ref: '#/components/schemas/HASyncCommandParameters'
         idempotency_key:
           type: string
           minLength: 16
@@ -2552,7 +2552,7 @@ components:
         - title: Home Assistant command
           required: [integration_id, entity_id, command]
           description: |
-            只允许固定 typed command 与 HACommandParameters；不得携带 entity、
+            仅允许同步命令及其参数。设备详情的新命令只能在线调用。不得携带 entity、
             base_version、payload、operation_id 或 allocations。
           properties:
             operation:
@@ -2572,11 +2572,26 @@ components:
           format: int64
           minimum: 1
 
+    HASyncCommandParameters:
+      type: object
+      additionalProperties: false
+      properties:
+        brightness:
+          $ref: '#/components/schemas/HACommandParameters/properties/brightness'
+        temperature:
+          $ref: '#/components/schemas/HACommandParameters/properties/temperature'
+        hvac_mode:
+          $ref: '#/components/schemas/HACommandParameters/properties/hvac_mode'
+        fan_mode:
+          $ref: '#/components/schemas/HACommandParameters/properties/fan_mode'
+        is_volume_muted:
+          $ref: '#/components/schemas/HACommandParameters/properties/is_volume_muted'
+
     HACommandParameters:
       type: object
       additionalProperties: false
       description: |
-        HA typed command 参数白名单。只允许 brightness、temperature、hvac_mode、fan_mode、is_volume_muted；
+        HA typed command 参数白名单。只允许 brightness、temperature、target_temp_low、target_temp_high、hvac_mode、fan_mode、color_temp_kelvin、hs_color、effect、swing_mode、is_volume_muted。温度上下限必须成对提交，只用于当前处于 heat_cool 且支持温度区间的实体。新设备详情命令和温度区间仅用于直接在线控制；
         禁止 domain、service、service_data、transition 和任何未知字段。
       properties:
         brightness:
@@ -2587,11 +2602,40 @@ components:
           type: number
           minimum: -100
           maximum: 200
+        target_temp_low:
+          type: number
+          minimum: -100
+          maximum: 200
+        target_temp_high:
+          type: number
+          minimum: -100
+          maximum: 200
         hvac_mode:
           type: string
           minLength: 1
           maxLength: 64
         fan_mode:
+          type: string
+          minLength: 1
+          maxLength: 64
+        color_temp_kelvin:
+          type: integer
+          minimum: 1000
+          maximum: 40000
+        hs_color:
+          type: array
+          minItems: 2
+          maxItems: 2
+          description: 色相 0～360 度和饱和度 0～100%。
+          items:
+            type: number
+            minimum: 0
+            maximum: 360
+        effect:
+          type: string
+          minLength: 1
+          maxLength: 64
+        swing_mode:
           type: string
           minLength: 1
           maxLength: 64
@@ -2912,7 +2956,7 @@ components:
           description: 手机卡片读取到的 NAS 实体主键，地址换源后拒绝旧请求
         command:
           type: string
-          enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, set_fan_mode, volume_up, volume_down, volume_mute, play, pause, activate_scene, run_script]
+          enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, set_fan_mode, set_color_temp, set_light_color, set_light_effect, set_swing_mode, volume_up, volume_down, volume_mute, play, pause, activate_scene, run_script]
         parameters:
           $ref: '#/components/schemas/HACommandParameters'
         request_id:

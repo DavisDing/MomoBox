@@ -8,8 +8,8 @@
 
 | 样本 | 数量 | MomoBox 一卡与详情 | HomeKit 候选及发布选择 | iPhone 核验和缺口 |
 | --- | ---: | --- | --- | --- |
-| D1 床头灯 | 1 | 高。01 主灯，电源和亮度摘要。核实 light 的 supported_color_modes、brightness、颜色表示及色温上下限。 | 优先原生 Lightbulb。On、Brightness、Hue/Saturation、ColorTemperature 按真实支持选用。 | 对照关灯时属性缺失、调光回读、颜色与色温切换。App 现有命令没有调色及色温，不因能读就开放。 |
-| D2 空调 | 1 | 高。02 climate，区分室温、设定温度、模式、风速、扫风。核实 supported_features、hvac_modes、fan_modes、swing_modes、温标、步长和目标湿度。 | 先比较原生 Thermostat 与 HeaterCooler 的适用性。Fusion 仅用相同能力做最小对照。风速候选 RotationSpeed，扫风候选 SwingMode。 | 记录实际入口、档位回读、制冷/制热阈值和 Siri。除湿、送风或多方向扫风不保证无损。App 原有风速需单独授权，扫风写入待扩展。 |
+| D1 床头灯 | 1 | 高。01 主灯，电源和亮度摘要。核实 light 的 supported_color_modes、brightness、颜色表示及色温上下限。 | 优先原生 Lightbulb。On、Brightness、Hue/Saturation、ColorTemperature 按真实支持选用。 | 对照关灯时属性缺失、调光回读、颜色与色温切换。MomoBox 按设备能力显示色温、颜色和灯效。新增命令逐项授权。Apple 家庭不发布灯效。 |
+| D2 空调 | 1 | 高。02 climate，区分室温、设定温度、模式、风速、扫风。核实 supported_features、hvac_modes、fan_modes、swing_modes、温标、步长和目标湿度。 | 先比较原生 Thermostat 与 HeaterCooler 的适用性。Fusion 仅用相同能力做最小对照。风速候选 RotationSpeed，扫风候选 SwingMode。 | 记录实际入口、档位回读、制冷/制热阈值和 Siri。除湿、仅送风、全部可报告风档与摆风档位保留在 HA 和 App。MomoBox 的风速和摆风命令分别授权。 |
 | D3 智能插座 | 3 | 高。03 开关，04 实时功率，05 累计电量。电源快捷操作和两项只读值，核实 power、energy、state_class、量纲及重置周期。 | 原生 Outlet 优先。On 可写。OutletInUse 是布尔值，原生实现未取功率。Fusion 只有在可靠判断负载时才发布 Outlet，否则保留原生或采用真实 Switch。 | 核对 W、kWh 在 App 是否准确，另记 Apple 有无对应数值。不能把接通、耗电和负载在用混为一谈。 |
 | D4 温湿度计 | 2 | 高。06 环境温度、07 相对湿度，各有时间与可用性。不能自动替换已选环境来源。 | 原生两个传感器作基线。Fusion 候选一个 AID，TemperatureSensor 和 HumiditySensor 各一项，只读。 | 记录房间、气候摘要、详情及 Siri 是否可单独查询。两数均可用优先于卡片数。 |
 | D5 路由器 | 3 | 高。08 下载速率、09 上传速率、10 连接设备数。核实接口方向、瞬时速率与累计流量，连接数仅用汇总。 | 建议仅 MomoBox。当前桥及所查服务未提供对应的通用网络遥测面板。 | 不映射为安全路由器、亮度或空气质量。不导出客户端名称、MAC、地址和拓扑。 |
