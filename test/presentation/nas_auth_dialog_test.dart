@@ -9,6 +9,19 @@ import 'package:momo_box/data/nas/nas_api_error.dart';
 import 'package:momo_box/presentation/widgets/nas_auth_dialog.dart';
 
 void main() {
+  test('NAS throttling preserves the session and shows the retry delay', () {
+    final error = NasApiError.fromResponse(http.Response(
+      '{"error":{"code":"RATE_LIMITED","message":"too many requests"}}',
+      429,
+      headers: {'retry-after': '42'},
+    ));
+    expect(error.isUnauthorized, isFalse);
+    expect(error.isRetryable, isTrue);
+    expect(error.message, contains('42 秒'));
+    final fallback = NasApiError.fromResponse(http.Response('', 429));
+    expect(fallback.message, contains('稍后重试'));
+  });
+
   test('NAS family and registration errors give actionable guidance', () {
     final familyError = NasApiError.fromResponse(
       http.Response(

@@ -56,6 +56,13 @@ http.Response _family([String role = 'owner']) => _json({
   'membership': {'family_id': 'family', 'role': role},
 });
 
+http.Response _boundDeviceList() => _json({
+  'devices': [
+    {'id': 'test-phone', 'device_name': '测试手机', 'platform': 'ios',
+     'is_current': true, 'created_at': '2026-11-11T00:00:00Z'},
+  ],
+});
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
@@ -204,6 +211,7 @@ void main() {
         '${join ? 'join' : 'create'} refreshes family scope before members, devices and HA; refresh failure=$refreshFails remains blocked',
         () async {
           var familyCreated = false;
+          String? registeredId;
           var refreshCalls = 0;
           var haCalls = 0;
           var familyCalls = 0;
@@ -222,10 +230,20 @@ void main() {
             }
             if (path.endsWith('/auth/refresh')) {
               refreshCalls++;
+              if (registeredId != null) {
+                expect((jsonDecode(request.body) as Map<String, dynamic>)['device_id'], registeredId);
+                return _auth('with-device');
+              }
               refreshEntered.complete();
               return refreshResult.future;
             }
-            expect(request.headers['Authorization'], 'Bearer with-family');
+            expect(request.headers['Authorization'], path.endsWith('/home-assistant/integrations')
+                ? 'Bearer with-device' : 'Bearer with-family');
+            if (path.endsWith('/devices') && request.method == 'POST') {
+              final body = jsonDecode(request.body) as Map<String, dynamic>;
+              registeredId = body['device_id'] as String;
+              return _json({...body, 'id': registeredId, 'created_at': '2026-11-11T00:00:00Z'}, 201);
+            }
             if (path.endsWith('/families/members')) {
               return _json({'members': []});
             }
@@ -260,14 +278,22 @@ void main() {
           expect(familyCalls, 1);
           final repository = fixture.account.createHomeAssistantRepository();
           addTearDown(repository.close);
-          expect(await repository.restoreCredentials(), !refreshFails);
-          if (!refreshFails) {
-            expect(await repository.listIntegrations(), isEmpty);
-          }
-          expect(haCalls, refreshFails ? 0 : 1);
+          expect(await repository.restoreCredentials(), isFalse,
+              reason: '家庭身份刷新后，仍需等待本机设备绑定');
+          expect(haCalls, 0);
           expect(fixture.account.state.family.hasFamily, !refreshFails);
           if (refreshFails) {
             expect(fixture.account.state.errorMessage, isNotNull);
+          } else {
+            await fixture.account.prepareCurrentDevice();
+            expect(refreshCalls, 2);
+            expect(fixture.account.state.hasBoundDevice, isTrue);
+            expect(await repository.restoreCredentials(), isFalse);
+            final bound = fixture.account.createHomeAssistantRepository();
+            addTearDown(bound.close);
+            expect(await bound.restoreCredentials(), isTrue);
+            expect(await bound.listIntegrations(), isEmpty);
+            expect(haCalls, 1);
           }
         },
       );
@@ -292,7 +318,7 @@ void main() {
             return role == null ? _missingFamily() : _family(role);
           }
           if (path.endsWith('/families/members')) return _json({'members': []});
-          if (path.endsWith('/devices')) return _json({'devices': []});
+          if (path.endsWith('/devices')) return _boundDeviceList();
           if (path.endsWith('/home-assistant/integrations')) {
             haCalls++;
             return _json({'integrations': []});
@@ -373,7 +399,7 @@ void main() {
       if (path.endsWith('/auth/login')) return _auth('owner-session');
       if (path.endsWith('/families/current')) return _family();
       if (path.endsWith('/families/members')) return _json({'members': []});
-      if (path.endsWith('/devices')) return _json({'devices': []});
+      if (path.endsWith('/devices')) return _boundDeviceList();
       if (path.contains('/home-assistant/') && request.method != 'GET') {
         posts.add(request);
       }
@@ -454,7 +480,7 @@ void main() {
           {'id': id, 'nickname': name, 'email': '$id@example.com', 'role': 'member',
            'joined_at': '2026-11-11T00:00:00Z'},
       ]});
-      if (path.endsWith('/devices')) return _json({'devices': []});
+      if (path.endsWith('/devices')) return _boundDeviceList();
       if (path.endsWith('/integrations')) {
         return _json({'integrations': [{
           'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
@@ -553,7 +579,7 @@ void main() {
       if (path.endsWith('/auth/login')) return _auth('owner-session');
       if (path.endsWith('/families/current')) return _family();
       if (path.endsWith('/families/members')) return _json({'members': []});
-      if (path.endsWith('/devices')) return _json({'devices': []});
+      if (path.endsWith('/devices')) return _boundDeviceList();
       if (path.endsWith('/integrations')) {
         return _json({'integrations': [{
           'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
@@ -679,7 +705,7 @@ void main() {
           if (path.endsWith('/auth/login')) return _auth('owner-session');
           if (path.endsWith('/families/current')) return _family();
           if (path.endsWith('/families/members')) return _json({'members': []});
-          if (path.endsWith('/devices')) return _json({'devices': []});
+          if (path.endsWith('/devices')) return _boundDeviceList();
           if (path.endsWith('/integrations')) {
             return _json({
               'integrations': [
@@ -865,7 +891,13 @@ class _Fixture {
       settings: settings,
       connection: connection,
       credentials: NasCredentialsService(),
-      apiClientFactory: (url) => NasApiClient(url, client: MockClient(handler)),
+      apiClientFactory: (url) => NasApiClient(url, client: MockClient((request) async {
+        if (request.url.path.endsWith('/auth/refresh') &&
+            (jsonDecode(request.body) as Map<String, dynamic>)['device_id'] == 'test-phone') {
+          return _auth('bound-phone');
+        }
+        return handler(request);
+      })),
     );
   }
   final settingsRepository = MemorySettingsRepository();

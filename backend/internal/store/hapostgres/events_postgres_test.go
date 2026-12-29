@@ -454,13 +454,44 @@ WHERE family_id=$1`, familyID); err != nil {
 			}
 		}
 	}
-	list, err := automation.ListLinkageSuggestions(ctx, familyID, homeassistant.SuggestionPending)
+	list, err := automation.ListLinkageSuggestions(ctx, familyID, userID, homeassistant.SuggestionPending)
 	if err != nil || len(list) != 4 {
 		t.Fatalf("list pending suggestions: %#v %v", list, err)
 	}
 	if err := db.QueryRowContext(ctx, "SELECT quantity FROM product_batches").Scan(&quantity); err != nil || quantity != 3 {
 		t.Fatalf("inventory changed before program confirmation: quantity=%d %v", quantity, err)
 	}
+	t.Run("suggestions require both washer and program access", func(t *testing.T) {
+		store := NewPermissionRepository(db)
+		set := func(entity string, allow bool) {
+			t.Helper()
+			if err := store.Upsert(ctx, homeassistant.EntityPermission{
+				FamilyID: familyID, IntegrationID: integrationID, EntityID: entity,
+				UserID: memberID, Role: homeassistant.RoleMember, CanView: allow,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(want int) {
+			t.Helper()
+			got, err := automation.ListLinkageSuggestions(ctx, familyID, memberID, homeassistant.SuggestionPending)
+			if err != nil || len(got) != want {
+				t.Fatalf("visible suggestions=%d want=%d err=%v", len(got), want, err)
+			}
+		}
+		set("sensor.washer", true)
+		set("select.washer_mode", false)
+		check(0)
+		set("select.washer_mode", true)
+		check(len(list))
+		set("sensor.washer", false)
+		check(0)
+		for _, decision := range []homeassistant.SuggestionDecision{homeassistant.DecisionIgnore, homeassistant.DecisionConfirm} {
+			if _, err := automation.ResolveLinkageSuggestion(ctx, familyID, list[0].ID, decision, memberID, time.Now()); err == nil {
+				t.Fatal("stale suggestion was actionable after access was removed")
+			}
+		}
+	})
 	for _, suggestion := range list {
 		if suggestion.ApplianceRunID != "cycle-quick" {
 			continue

@@ -82,8 +82,30 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 	}
 	repository := NewRefreshTokenRepository(db)
 	initial := auth.RefreshTokenRecord{ID: "11111111-1111-4111-8111-111111111111", UserID: user, FamilyID: family, TokenHash: "unbound", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
-	if err := repository.Create(ctx, initial); err != nil {
+	// Seed a pre-upgrade session before adding session_id.
+	if _, err := db.ExecContext(ctx, `INSERT INTO refresh_tokens(id,user_id,token_hash,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5)`, initial.ID, user, []byte(initial.TokenHash), now, initial.ExpiresAt); err != nil {
 		t.Fatal(err)
+	}
+	raw, err = os.ReadFile("../../../migrations/0015_session_revocation.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := repository.FindByHash(ctx, initial.TokenHash)
+	if err != nil || legacy.SessionID != initial.ID {
+		t.Fatalf("upgrade lost the existing refresh session: %v", err)
+	}
+	access := NewAccessAuthorizer(db)
+	claims := auth.AccessTokenClaims{UserID: user, FamilyID: family}
+	if _, err := access.AuthorizeClaims(ctx, claims); err == nil {
+		t.Fatal("pre-upgrade access without session identity should require refresh")
+	}
+	claims.SessionID = legacy.SessionID
+	if _, err := access.AuthorizeClaims(ctx, claims); err != nil {
+		t.Fatalf("backfilled session is unavailable before device binding: %v", err)
 	}
 	for _, query := range []string{
 		`INSERT INTO users(id,email,password_hash,nickname) VALUES('dddddddd-dddd-4ddd-8ddd-dddddddddddd','other@example.test','fixture','other')`,
@@ -118,7 +140,7 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 		t.Fatal("bind registered device:", err)
 	}
 	stored, err := repository.FindByHash(ctx, bound.TokenHash)
-	if err != nil || stored.DeviceID != phone || stored.FamilyID != family {
+	if err != nil || stored.DeviceID != phone || stored.FamilyID != family || stored.SessionID != initial.ID {
 		t.Fatalf("binding not persisted: %+v %v", stored, err)
 	}
 	next := bound
@@ -126,6 +148,41 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 	next.TokenHash = "rotated"
 	if err := repository.Rotate(ctx, bound.TokenHash, next, now); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := access.AuthorizeClaims(ctx, claims); err == nil {
+		t.Fatal("unbound access remained active after device binding")
+	}
+	claims.DeviceID = phone
+	if _, err := access.AuthorizeClaims(ctx, claims); err != nil {
+		t.Fatalf("ordinary rotation lost the bound session: %v", err)
+	}
+	setFamily := func(id string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "UPDATE users SET current_family_id=$1 WHERE id=$2", id, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	if _, err := access.AuthorizeClaims(ctx, claims); err == nil {
+		t.Fatal("old family access accepted after family change")
+	}
+	setFamily(family)
+	other := auth.RefreshTokenRecord{
+		ID: "77777777-7777-4777-8777-777777777777", UserID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+		TokenHash: "other-account", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}
+	if err := repository.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	otherClaims := auth.AccessTokenClaims{UserID: other.UserID, SessionID: other.ID}
+	if err := repository.RevokeUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.AuthorizeClaims(ctx, claims); err == nil {
+		t.Fatal("account revocation did not invalidate access")
+	}
+	if _, err := access.AuthorizeClaims(ctx, otherClaims); err != nil {
+		t.Fatalf("account revocation affected another user: %v", err)
 	}
 	// A fresh unbound session must not bind a device that was revoked after
 	// the earlier service-level lookup. Rollback leaves that session usable.
@@ -148,5 +205,14 @@ func TestPostgresRefreshBindsDeviceAndRejectsUnavailableTargets(t *testing.T) {
 	}
 	if _, err := repository.FindByHash(ctx, bound.TokenHash); err == nil {
 		t.Fatal("failed binding persisted a replacement")
+	}
+	if err := repository.RevokeAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.AuthorizeClaims(ctx, otherClaims); err == nil {
+		t.Fatal("global revocation skipped another account")
+	}
+	if item, err := repository.FindByHash(ctx, initial.TokenHash); err != nil || item.RevokedAt == nil {
+		t.Fatalf("global revocation skipped unbound session: %v", err)
 	}
 }

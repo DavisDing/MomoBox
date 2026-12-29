@@ -185,7 +185,7 @@ type AutomationRepository interface {
 	SaveConsumableRecipe(context.Context, ConsumableRecipe) (ConsumableRecipe, error)
 	ListLinkageRules(context.Context, string) ([]LinkageRule, error)
 	SaveLinkageRule(context.Context, LinkageRule) (LinkageRule, error)
-	ListLinkageSuggestions(context.Context, string, LinkageSuggestionStatus) ([]LinkageSuggestion, error)
+	ListLinkageSuggestions(context.Context, string, string, LinkageSuggestionStatus) ([]LinkageSuggestion, error)
 	ProcessEvent(context.Context, string, HAEvent, time.Time) (EventProcessResult, error)
 	ResolveLinkageSuggestion(context.Context, string, string, SuggestionDecision, string, time.Time) (LinkageSuggestion, error)
 }
@@ -236,7 +236,7 @@ func (s *Service) SaveConsumableRecipe(ctx context.Context, actor Actor, recipe 
 }
 
 func (s *Service) ListLinkageRules(ctx context.Context, actor Actor) ([]LinkageRule, error) {
-	if err := validateActor(actor); err != nil { return nil, err }
+	if err := validateAutomationManager(actor); err != nil { return nil, err }
 	repo, err := s.automationRepository(); if err != nil { return nil, err }
 	return repo.ListLinkageRules(ctx, actor.FamilyID)
 }
@@ -253,7 +253,7 @@ func (s *Service) SaveLinkageRule(ctx context.Context, actor Actor, rule Linkage
 func (s *Service) ListLinkageSuggestions(ctx context.Context, actor Actor, status LinkageSuggestionStatus) ([]LinkageSuggestion, error) {
 	if err := validateActor(actor); err != nil { return nil, err }
 	repo, err := s.automationRepository(); if err != nil { return nil, err }
-	return repo.ListLinkageSuggestions(ctx, actor.FamilyID, status)
+	return repo.ListLinkageSuggestions(ctx, actor.FamilyID, actor.UserID, status)
 }
 
 func (s *Service) ProcessHAEvent(ctx context.Context, actor Actor, event HAEvent) (EventProcessResult, error) {

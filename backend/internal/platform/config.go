@@ -136,18 +136,16 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validateSecrets() error {
-	if strings.EqualFold(strings.TrimSpace(c.AppEnv), "production") {
-		for _, secret := range []struct {
-			name  string
-			value string
-		}{
-			{"JWT_SECRET", c.JWTSecret},
-			{"REFRESH_TOKEN_PEPPER", c.RefreshTokenPepper},
-			{"HA_TOKEN_ENCRYPTION_KEY", c.HATokenEncryptionKey},
-		} {
-			if isExampleSecret(secret.value) {
-				return fmt.Errorf("%s must not use a known .env.example placeholder in production", secret.name)
-			}
+	for _, secret := range []struct {
+		name  string
+		value string
+	}{
+		{"JWT_SECRET", c.JWTSecret},
+		{"REFRESH_TOKEN_PEPPER", c.RefreshTokenPepper},
+		{"HA_TOKEN_ENCRYPTION_KEY", c.HATokenEncryptionKey},
+	} {
+		if isExampleSecret(secret.value) {
+			return fmt.Errorf("%s must not use a known .env.example placeholder", secret.name)
 		}
 	}
 	if c.JWTSecret == "" {

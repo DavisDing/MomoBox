@@ -17,6 +17,7 @@ import (
 )
 
 type Handler struct {
+	limits rateLimiter
 	deps Dependencies
 	cfg  Config
 }
@@ -56,6 +57,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/auth/login", h.login)
 	mux.HandleFunc("/api/v1/auth/refresh", h.refresh)
 	mux.HandleFunc("/api/v1/auth/logout", h.logout)
+	mux.HandleFunc("/api/v1/auth/logout-all", h.logoutAll)
 	mux.HandleFunc("/api/v1/me", h.me)
 	mux.HandleFunc("/api/v1/families", h.createFamily)
 	mux.HandleFunc("/api/v1/families/current", h.currentFamily)
@@ -98,7 +100,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/home-assistant/permission-grants", h.reviewGrants)
 	mux.HandleFunc("/api/v1/home-assistant/permissions", h.permissionsRoute)
 	mux.Handle("/api/v1/", http.HandlerFunc(h.notFound))
-	return platform.RequestIDMiddleware(h.withBodyLimit(platform.RouteTemplateHandler(mux)))
+	return platform.RequestIDMiddleware(h.withBodyLimit(h.withLimits(mux)))
 }
 
 func (h *Handler) withBodyLimit(next http.Handler) http.Handler {
@@ -140,12 +142,16 @@ func (h *Handler) requireAuth(w http.ResponseWriter, r *http.Request) (auth.Acce
 		writeError(w, r, http.StatusUnauthorized, "AUTH_INVALID_TOKEN", "access token is invalid", nil)
 		return auth.AccessTokenClaims{}, "", false
 	}
-	if h.deps.Authorizer != nil && claims.FamilyID != "" {
-		claims, err = h.deps.Authorizer.AuthorizeClaims(r.Context(), claims)
-		if err != nil {
-			writeError(w, r, http.StatusUnauthorized, "AUTH_INVALID_TOKEN", "current family membership and device authorization are required", nil)
-			return auth.AccessTokenClaims{}, "", false
-		}
+	if !h.requireService(w, r, "claims_authorizer", h.deps.Authorizer) {
+		return auth.AccessTokenClaims{}, "", false
+	}
+	claims, err = h.deps.Authorizer.AuthorizeClaims(r.Context(), claims)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, "AUTH_INVALID_TOKEN", "current session authorization is required", nil)
+		return auth.AccessTokenClaims{}, "", false
+	}
+	if !h.allow(w, r, "user", claims.UserID) || !h.allow(w, r, "device", claims.DeviceID) {
+		return auth.AccessTokenClaims{}, "", false
 	}
 	return claims, token, true
 }

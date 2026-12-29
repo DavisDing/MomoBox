@@ -39,6 +39,7 @@ type SyncDevice struct {
 }
 
 type RefreshTokenRecord struct {
+	SessionID  string
 	ID         string
 	TokenHash  string
 	UserID     string
@@ -51,6 +52,7 @@ type RefreshTokenRecord struct {
 }
 
 type AccessTokenClaims struct {
+	SessionID string
 	UserID    string
 	FamilyID  string
 	Role      string

@@ -42,7 +42,8 @@ type AuthService interface {
 	Register(context.Context, auth.RegisterRequest) (auth.AuthResponse, error)
 	Login(context.Context, auth.LoginRequest) (auth.AuthResponse, error)
 	Refresh(context.Context, auth.RefreshRequest) (auth.AuthResponse, error)
-	Logout(context.Context, auth.RefreshRequest) error
+	Logout(context.Context, auth.AccessTokenClaims, auth.RefreshRequest) error
+	LogoutAll(context.Context, auth.AccessTokenClaims) error
 	CurrentUser(context.Context, string) (auth.MeResponse, error)
 }
 

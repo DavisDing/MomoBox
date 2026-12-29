@@ -17,7 +17,7 @@ func NewRefreshTokenRepository(db *sql.DB) *RefreshTokenRepository {
 
 func (r *RefreshTokenRepository) FindByHash(ctx context.Context, tokenHash string) (auth.RefreshTokenRecord, error) {
 	return scanRefreshToken(r.db.QueryRowContext(ctx, `
-		SELECT rt.id::text, rt.token_hash, rt.user_id::text,
+		SELECT rt.id::text, rt.session_id::text, rt.token_hash, rt.user_id::text,
 		       COALESCE(rt.family_id::text, ''),
 		       CASE WHEN rt.family_id = u.current_family_id THEN COALESCE(rt.device_id::text, '') ELSE '' END,
 		       rt.expires_at, rt.created_at, rt.revoked_at,
@@ -64,15 +64,15 @@ WITH device_scope AS (
 	  AND d.revoked_at IS NULL
 )
 INSERT INTO refresh_tokens
-	(id, user_id, family_id, device_id, token_hash, expires_at, created_at)
-SELECT $1::uuid, $2::uuid, scope.family_id, scope.id, $4::bytea, $5, $6
+	(id, session_id, user_id, family_id, device_id, token_hash, expires_at, created_at)
+SELECT $1::uuid, $1::uuid, $2::uuid, scope.family_id, scope.id, $4::bytea, $5, $6
 FROM (SELECT 1) AS seed
 LEFT JOIN device_scope AS scope ON TRUE
 WHERE NULLIF($3, '') IS NULL OR scope.id IS NOT NULL`
 
 func (r *RefreshTokenRepository) Rotate(ctx context.Context, oldHash string, replacement auth.RefreshTokenRecord, now time.Time) error {
 	return common.WithTx(ctx, r.db, nil, func(tx *sql.Tx) error {
-		var oldID, userID string
+		var oldID, userID, sessionID string
 		var familyID, deviceID, currentFamilyID sql.NullString
 		var revokedAt sql.NullTime
 		// Read immutable token scope first; lock the device before the token,
@@ -109,12 +109,12 @@ FOR SHARE OF d,fm,f`, lockDeviceID, lockFamilyID, userID).Scan(&activeID)
 		}
 		err = tx.QueryRowContext(ctx, `
 			SELECT rt.id::text, rt.user_id::text, rt.family_id::text,
-			       rt.device_id::text, rt.revoked_at, u.current_family_id::text
+			       rt.device_id::text, rt.revoked_at, u.current_family_id::text, rt.session_id::text
 			FROM refresh_tokens AS rt
 			JOIN users AS u ON u.id = rt.user_id AND u.deleted_at IS NULL
 			WHERE rt.token_hash = $1::bytea
 			FOR UPDATE OF rt, u`, []byte(oldHash)).Scan(
-			&oldID, &userID, &familyID, &deviceID, &revokedAt, &currentFamilyID,
+			&oldID, &userID, &familyID, &deviceID, &revokedAt, &currentFamilyID, &sessionID,
 		)
 		if err != nil {
 			return err
@@ -146,9 +146,9 @@ FOR SHARE OF d,fm,f`, lockDeviceID, lockFamilyID, userID).Scan(&activeID)
 		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO refresh_tokens
-				(id, user_id, family_id, device_id, token_hash, expires_at, created_at)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::bytea, $6, $7)`,
-			replacement.ID, userID, replacementFamilyID, replacementDeviceID, []byte(replacement.TokenHash), replacement.ExpiresAt, replacement.CreatedAt)
+				(id, user_id, family_id, device_id, token_hash, expires_at, created_at, session_id)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::bytea, $6, $7, $8::uuid)`,
+			replacement.ID, userID, replacementFamilyID, replacementDeviceID, []byte(replacement.TokenHash), replacement.ExpiresAt, replacement.CreatedAt, sessionID)
 		if common.HasSQLState(err, common.SQLStateUniqueViolation) {
 			return &auth.ServiceError{Code: auth.CodeConflict, Message: "replacement refresh token already exists", Cause: err}
 		}
@@ -167,7 +167,7 @@ func (r *RefreshTokenRepository) Revoke(ctx context.Context, tokenHash string, n
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE refresh_tokens
 		SET revoked_at = COALESCE(revoked_at, $2), last_used_at = $2
-		WHERE token_hash = $1::bytea`, []byte(tokenHash), now)
+		WHERE token_hash = $1::bytea AND revoked_at IS NULL`, []byte(tokenHash), now)
 	if err != nil {
 		return err
 	}
@@ -176,16 +176,42 @@ func (r *RefreshTokenRepository) Revoke(ctx context.Context, tokenHash string, n
 		return err
 	}
 	if count == 0 {
-		return sql.ErrNoRows
+		return &auth.ServiceError{Code: auth.CodeRefreshRevoked, Message: "session is no longer active"}
 	}
 	return nil
+}
+
+// Serialize bulk revocation with token creation and rotation. A concurrent
+// rotation must either finish before this UPDATE or see its source revoked.
+func (r *RefreshTokenRepository) revokeSessions(ctx context.Context, userID *string) error {
+	return common.WithTx(ctx, r.db, nil, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE refresh_tokens IN EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP
+WHERE revoked_at IS NULL AND ($1::uuid IS NULL OR user_id = $1::uuid)`, userID)
+		return err
+	})
+}
+
+func (r *RefreshTokenRepository) RevokeUser(ctx context.Context, userID string) error {
+	if userID == "" {
+		return &auth.ServiceError{Code: auth.CodeInvalidToken, Message: "account required"}
+	}
+	return r.revokeSessions(ctx, &userID)
+}
+
+// RevokeAll is intentionally available only to the deployment operator.
+func (r *RefreshTokenRepository) RevokeAll(ctx context.Context) error {
+	return r.revokeSessions(ctx, nil)
 }
 
 func scanRefreshToken(row rowScanner) (auth.RefreshTokenRecord, error) {
 	var record auth.RefreshTokenRecord
 	var tokenHash []byte
 	var revokedAt sql.NullTime
-	err := row.Scan(&record.ID, &tokenHash, &record.UserID, &record.FamilyID, &record.DeviceID,
+	err := row.Scan(&record.ID, &record.SessionID, &tokenHash, &record.UserID, &record.FamilyID, &record.DeviceID,
 		&record.ExpiresAt, &record.CreatedAt, &revokedAt, &record.ReplacedBy)
 	if err != nil {
 		return auth.RefreshTokenRecord{}, err

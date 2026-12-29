@@ -52,7 +52,7 @@ func TestPostgresRevocationInvalidatesRefreshAndUnexpiredAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims := auth.AccessTokenClaims{UserID: importUser, FamilyID: importFamily, DeviceID: importDevice, Role: "member", ExpiresAt: now.Add(time.Hour)}
+	claims := auth.AccessTokenClaims{SessionID: original.ID, UserID: importUser, FamilyID: importFamily, DeviceID: importDevice, Role: "member", ExpiresAt: now.Add(time.Hour)}
 	authorizer := authpostgres.NewAccessAuthorizer(f.db)
 	current, err := authorizer.AuthorizeClaims(f.ctx, claims)
 	if err != nil || current.Role != "owner" {
@@ -79,7 +79,21 @@ func TestPostgresRevocationInvalidatesRefreshAndUnexpiredAccess(t *testing.T) {
 }
 func TestPostgresRemovedMembershipCannotReadOrWriteSync(t *testing.T) {
 	f := newImportPostgresFixture(t)
+	repo := authpostgres.NewRefreshTokenRepository(f.db)
+	now := time.Now().UTC()
+	for _, item := range []auth.RefreshTokenRecord{
+		{ID: importPlan, UserID: importUser, TokenHash: "setup", CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: importCategory, UserID: importUser, DeviceID: importDevice, FamilyID: importFamily, TokenHash: "bound", CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := repo.Create(f.ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.exec(t, `UPDATE family_members SET deleted_at=CURRENT_TIMESTAMP WHERE family_id=$1::uuid AND user_id=$2::uuid`, importFamily, importUser)
+	var active int
+	if err := f.db.QueryRowContext(f.ctx, "SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL").Scan(&active); err != nil || active != 0 {
+		t.Fatalf("member removal left %d sessions: %v", active, err)
+	}
 	_, err := f.service.Pull(f.ctx, syncdomain.PullRequest{DeviceID: importDevice})
 	if !errors.Is(err, syncdomain.ErrDeviceNotFound) {
 		t.Fatalf("removed member pull accepted: %v", err)

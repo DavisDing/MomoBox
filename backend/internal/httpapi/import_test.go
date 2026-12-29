@@ -51,7 +51,7 @@ func (s *importHTTPFixture) ImportHistory(context.Context, syncdomain.DeviceScop
 func importHTTPRouter(service *importHTTPFixture) http.Handler {
 	return NewRouter(Dependencies{
 		Sync: service,
-		Verifier: testVerifier{claims: auth.AccessTokenClaims{
+		Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{
 			UserID: "user", FamilyID: "family", DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour),
 		}},
 	})
@@ -129,7 +129,7 @@ func TestImportHTTPErrorMappingAndUnavailableCapability(t *testing.T) {
 			t.Errorf("%s: status=%d", test.code, got)
 		}
 	}
-	handler := NewRouter(Dependencies{Verifier: testVerifier{claims: auth.AccessTokenClaims{
+	handler := NewRouter(Dependencies{Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{
 		UserID: "u", FamilyID: "f", DeviceID: "d", ExpiresAt: time.Now().Add(time.Hour),
 	}}})
 	w := httptest.NewRecorder()

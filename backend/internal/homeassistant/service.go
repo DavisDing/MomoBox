@@ -136,7 +136,11 @@ func (s *Service) UpdateIntegration(ctx context.Context, actor Actor, integratio
 		if err := ValidateBaseURL(*req.BaseURL); err != nil {
 			return IntegrationDTO{}, err
 		}
-		integration.BaseURL = NormalizeBaseURL(*req.BaseURL)
+		address := NormalizeBaseURL(*req.BaseURL)
+		if address != NormalizeBaseURL(integration.BaseURL) && req.AccessToken == nil {
+			return IntegrationDTO{}, businessError(CodeInvalidToken, "a token is required when changing the Home Assistant address", nil)
+		}
+		integration.BaseURL = address
 	}
 	if req.AccessToken != nil {
 		if err := ValidateAccessToken(*req.AccessToken); err != nil {

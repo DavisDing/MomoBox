@@ -106,6 +106,8 @@ def api(connection, path, *, method="GET", payload=None, token=None, status=200)
     data = response.read()
     if response.status != status:
         raise ValueError(f"{method} {path}: HTTP {response.status}")
+    if status == 204 and not data:
+        return {}
     result = json.loads(data)
     if not isinstance(result, dict):
         raise ValueError(f"{method} {path}: expected a JSON object")
@@ -127,7 +129,7 @@ def wait_for_backend(port, started):
     raise RuntimeError(f"Backend did not become healthy: {last_error}")
 
 
-def sync_token(port):
+def sync_token(port, *, check_sessions=False):
     account = {"email": "perf@example.test", "password": secrets.token_hex(16)}
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
         registration = api(
@@ -138,6 +140,8 @@ def sync_token(port):
         # The mobile client logs in without a device, registers it, then binds
         # the session through refresh. Test that path as well as device login.
         session = api(conn, "/api/v1/auth/login", method="POST", payload=account)
+        if check_sessions:
+            api(conn, "/api/v1/home-assistant/integrations", token=session["access_token"], status=403)
         device = {"device_id": str(uuid4()), "device_name": "CI app", "platform": "other"}
         api(conn, "/api/v1/devices", method="POST", status=201,
             token=session["access_token"], payload=device)
@@ -145,6 +149,9 @@ def sync_token(port):
             "refresh_token": session["refresh_token"], "device_id": device["device_id"],
         })
         token = bound["access_token"]
+        if check_sessions:
+            api(conn, "/api/v1/me", token=session["access_token"], status=401)
+            api(conn, "/api/v1/home-assistant/integrations", token=token)
         snapshot = api(conn, "/api/v1/sync/bootstrap", token=token)
         confirmation = api(
             conn, "/api/v1/sync/bootstrap/confirm", method="POST", token=token,
@@ -161,6 +168,16 @@ def sync_token(port):
             },
         )
         pull_once(conn, login["access_token"])
+        if check_sessions:
+            api(conn, "/api/v1/auth/logout", method="POST", token=token, status=204,
+                payload={"refresh_token": bound["refresh_token"]})
+            api(conn, "/api/v1/me", token=token, status=401)
+            api(conn, "/api/v1/me", token=login["access_token"])
+            api(conn, "/api/v1/auth/logout-all", method="POST", token=login["access_token"],
+                payload={"confirm": True}, status=204)
+            api(conn, "/api/v1/me", token=login["access_token"], status=401)
+            api(conn, "/api/v1/auth/refresh", method="POST", status=401,
+                payload={"refresh_token": registration["refresh_token"]})
         login = api(conn, "/api/v1/auth/login", method="POST",
                     payload={**account, "device": login_device})
     return login["access_token"]
@@ -282,7 +299,7 @@ def measure_docker(report, *, smoke_only=False):
 
         port, report["fresh_ready_ms"] = start_backend()
         if smoke_only:
-            token = sync_token(port)
+            token = sync_token(port, check_sessions=True)
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
                 pull_once(conn, token)
             return

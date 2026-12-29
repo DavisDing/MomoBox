@@ -4,17 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"github.com/momobox/backend/internal/family"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/momobox/backend/internal/family"
 )
 
 type ServiceConfig struct {
-	RegistrationMode RegistrationMode
-	AccessTokenTTL   time.Duration
-	RefreshTokenTTL  time.Duration
-	RefreshPepper    []byte
+	RegistrationMode  RegistrationMode
+	AccessTokenTTL    time.Duration
+	RefreshTokenTTL   time.Duration
+	RefreshPepper     []byte
+	RefreshRetryAfter func(userID, deviceID string, now time.Time) int
 }
 
 type Service struct {
@@ -22,6 +24,7 @@ type Service struct {
 	refresh     RefreshTokenRepository
 	memberships MembershipReader
 	devices     DeviceReader
+	dummyHash   string
 	hasher      PasswordHasher
 	issuer      AccessTokenIssuer
 	random      RandomTokenSource
@@ -44,7 +47,12 @@ func NewService(users UserRepository, refresh RefreshTokenRepository, membership
 	if config.RefreshTokenTTL <= 0 {
 		config.RefreshTokenTTL = 30 * 24 * time.Hour
 	}
-	return &Service{users: users, refresh: refresh, memberships: memberships, devices: devices, hasher: hasher, issuer: issuer, random: random, ids: ids, clock: clock, config: config, refreshHash: HMACRefreshTokenHasher{Pepper: config.RefreshPepper}}, nil
+	// Pay the configured password cost on misses as well as on wrong passwords.
+	dummyHash, err := hasher.Hash("login comparison only")
+	if err != nil {
+		return nil, errors.New("cannot initialize password comparison")
+	}
+	return &Service{dummyHash: dummyHash, users: users, refresh: refresh, memberships: memberships, devices: devices, hasher: hasher, issuer: issuer, random: random, ids: ids, clock: clock, config: config, refreshHash: HMACRefreshTokenHasher{Pepper: config.RefreshPepper}}, nil
 }
 
 func (s *Service) Register(ctx context.Context, request RegisterRequest) (AuthResponse, error) {
@@ -124,7 +132,11 @@ func (s *Service) Login(ctx context.Context, request LoginRequest) (AuthResponse
 		}
 	}
 	stored, err := s.users.FindByEmail(ctx, NormalizeEmail(request.Email))
-	if err != nil || s.hasher.Compare(stored.PasswordHash, request.Password) != nil {
+	hash := stored.PasswordHash
+	if err != nil {
+		hash = s.dummyHash
+	}
+	if compareErr := s.hasher.Compare(hash, request.Password); err != nil || compareErr != nil {
 		return empty, newError(CodeInvalidCredentials, "email or password is invalid")
 	}
 	scope, _, err := s.currentScope(ctx, stored.ID)
@@ -160,6 +172,11 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (AuthResp
 	}
 	if !record.ExpiresAt.After(now) {
 		return empty, newError(CodeTokenExpired, "refresh token has expired")
+	}
+	if check := s.config.RefreshRetryAfter; check != nil {
+		if wait := check(record.UserID, record.DeviceID, now); wait > 0 {
+			return empty, &ServiceError{Code: CodeRateLimited, Message: "too many requests", RetryAfter: wait}
+		}
 	}
 	stored, err := s.users.FindByID(ctx, record.UserID)
 	if err != nil {
@@ -207,8 +224,8 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (AuthResp
 		}
 		deviceID = request.DeviceID
 	}
-	newRecord := RefreshTokenRecord{ID: newID, TokenHash: s.refreshHash.Hash(newRaw), UserID: record.UserID, FamilyID: scope.FamilyID, DeviceID: deviceID, CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL)}
-	access, err := s.issuer.Issue(AccessTokenClaims{UserID: stored.ID, FamilyID: scope.FamilyID, Role: scope.Role, DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL)})
+	newRecord := RefreshTokenRecord{ID: newID, SessionID: record.SessionID, TokenHash: s.refreshHash.Hash(newRaw), UserID: record.UserID, FamilyID: scope.FamilyID, DeviceID: deviceID, CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL)}
+	access, err := s.issuer.Issue(AccessTokenClaims{SessionID: record.SessionID, UserID: stored.ID, FamilyID: scope.FamilyID, Role: scope.Role, DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL)})
 	if err != nil {
 		return empty, err
 	}
@@ -218,7 +235,7 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (AuthResp
 	return AuthResponse{User: stored.User, AccessToken: access, RefreshToken: newRaw, ExpiresIn: int64(s.config.AccessTokenTTL / time.Second)}, nil
 }
 
-func (s *Service) Logout(ctx context.Context, request RefreshRequest) error {
+func (s *Service) Logout(ctx context.Context, claims AccessTokenClaims, request RefreshRequest) error {
 	raw := strings.TrimSpace(request.RefreshToken)
 	if len(raw) < 32 {
 		return newError(CodeInvalidToken, "refresh token is invalid")
@@ -226,6 +243,11 @@ func (s *Service) Logout(ctx context.Context, request RefreshRequest) error {
 	hash := s.refreshHash.Hash(raw)
 	record, err := s.refresh.FindByHash(ctx, hash)
 	if err != nil {
+		return newError(CodeInvalidToken, "refresh token is invalid")
+	}
+	if claims.SessionID == "" || record.SessionID != claims.SessionID ||
+		record.UserID != claims.UserID || record.DeviceID != claims.DeviceID ||
+		(record.DeviceID != "" && record.FamilyID != claims.FamilyID) {
 		return newError(CodeInvalidToken, "refresh token is invalid")
 	}
 	now := s.clock.Now()
@@ -236,6 +258,13 @@ func (s *Service) Logout(ctx context.Context, request RefreshRequest) error {
 		return newError(CodeTokenExpired, "refresh token has expired")
 	}
 	return s.refresh.Revoke(ctx, hash, now)
+}
+
+func (s *Service) LogoutAll(ctx context.Context, claims AccessTokenClaims) error {
+	if claims.UserID == "" || claims.SessionID == "" {
+		return newError(CodeInvalidToken, "authenticated session required")
+	}
+	return s.refresh.RevokeUser(ctx, claims.UserID)
 }
 
 func (s *Service) CurrentUser(ctx context.Context, accessToken string) (MeResponse, error) {
@@ -273,10 +302,6 @@ func (s *Service) issueAuth(ctx context.Context, user User, deviceID, familyID s
 	if familyID != "" && scope.FamilyID != familyID {
 		return AuthResponse{}, newError(CodeInvalidToken, "selected family is no longer available")
 	}
-	access, err := s.issuer.Issue(AccessTokenClaims{UserID: user.ID, FamilyID: scope.FamilyID, Role: scope.Role, DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL)})
-	if err != nil {
-		return AuthResponse{}, err
-	}
 	rawRefresh, err := s.random.RandomToken()
 	if err != nil {
 		return AuthResponse{}, err
@@ -285,7 +310,11 @@ func (s *Service) issueAuth(ctx context.Context, user User, deviceID, familyID s
 	if err != nil {
 		return AuthResponse{}, err
 	}
-	if err := s.refresh.Create(ctx, RefreshTokenRecord{ID: refreshID, TokenHash: s.refreshHash.Hash(rawRefresh), UserID: user.ID, FamilyID: scope.FamilyID, DeviceID: deviceID, CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL)}); err != nil {
+	access, err := s.issuer.Issue(AccessTokenClaims{SessionID: refreshID, UserID: user.ID, FamilyID: scope.FamilyID, Role: scope.Role, DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL)})
+	if err != nil {
+		return AuthResponse{}, err
+	}
+	if err := s.refresh.Create(ctx, RefreshTokenRecord{ID: refreshID, SessionID: refreshID, TokenHash: s.refreshHash.Hash(rawRefresh), UserID: user.ID, FamilyID: scope.FamilyID, DeviceID: deviceID, CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL)}); err != nil {
 		return AuthResponse{}, err
 	}
 	return AuthResponse{User: user, AccessToken: access, RefreshToken: rawRefresh, ExpiresIn: int64(s.config.AccessTokenTTL / time.Second)}, nil

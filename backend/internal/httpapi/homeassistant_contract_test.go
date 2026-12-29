@@ -59,7 +59,7 @@ func (*contractHAHTTPService) ProcessHAEvent(context.Context, homeassistant.Acto
 func (*contractHAHTTPService) ResolveLinkageSuggestion(context.Context, homeassistant.Actor, string, homeassistant.SuggestionDecision) (homeassistant.LinkageSuggestion, error) { return homeassistant.LinkageSuggestion{}, nil }
 func (*contractHAHTTPService) UpdatePermission(context.Context, homeassistant.Actor, homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) { return homeassistant.PermissionDTO{}, nil }
 
-func contractHAClaims() auth.AccessTokenClaims { return auth.AccessTokenClaims{UserID: "user-1", FamilyID: "family-1", Role: string(homeassistant.RoleMember), ExpiresAt: time.Now().Add(time.Hour)} }
+func contractHAClaims() auth.AccessTokenClaims { return auth.AccessTokenClaims{DeviceID: "device-1", UserID: "user-1", FamilyID: "family-1", Role: string(homeassistant.RoleMember), ExpiresAt: time.Now().Add(time.Hour)} }
 
 func TestHAErrorStatusMappingCoversStableContract(t *testing.T) {
 	cases := []struct { code string; want int }{
@@ -88,7 +88,7 @@ func TestHAServiceErrorsDoNotExposeUnderlyingHAOrTokenDetails(t *testing.T) {
 
 func TestHAIntegrationHTTPResponseDoesNotExposeTokenFields(t *testing.T) {
 	service := &contractHAHTTPService{create: homeassistant.IntegrationDTO{ID: "integration-1", Name: "HA", BaseURL: "http://ha.local", Status: homeassistant.IntegrationHealthy, Enabled: true}}
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/integrations", strings.NewReader(`{"name":"HA","base_url":"http://ha.local","access_token":"secret-token-123456"}`))
 	req.Header.Set("Authorization", "Bearer token")
 	req.Header.Set("Content-Type", "application/json")
@@ -103,7 +103,7 @@ func TestHAIntegrationHTTPResponseDoesNotExposeTokenFields(t *testing.T) {
 
 func TestHAEntityCatalogRouteReturnsDiscoveryMetadata(t *testing.T) {
 	service := &contractHAHTTPService{catalog: []homeassistant.EntityDTO{{ID: "row-1", IntegrationID: "integration-1", EntityID: "light.kitchen", Domain: "light", Name: "Kitchen", IsVisible: true, IsControllable: true}}}
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/home-assistant/integrations/integration-1/catalog", nil)
 	req.Header.Set("Authorization", "Bearer token")
 	resp := httptest.NewRecorder()
@@ -123,7 +123,7 @@ func TestHAConnectionProbeHTTP(t *testing.T) {
 	service := &contractHAHTTPService{}
 	claims := contractHAClaims()
 	claims.Role = string(homeassistant.RoleOwner)
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: claims}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: claims}})
 	const body = `{"base_url":"http://ha.local:8123","access_token":"temporary-token-for-test"}`
 	send := func(payload string, authenticated bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/connection-test", strings.NewReader(payload))
@@ -154,7 +154,7 @@ func TestHAConnectionProbeHTTP(t *testing.T) {
 
 func TestHACommandHTTPRejectsRawServiceDataAndPreservesTypedRequestID(t *testing.T) {
 	service := &contractHAHTTPService{}
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	bad := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/entities/light.kitchen/commands?integration_id=integration-1", strings.NewReader(`{"command":"turn_on","request_id":"123e4567-e89b-12d3-a456-426614174000","service_data":{"brightness":100}}`))
 	bad.Header.Set("Authorization", "Bearer token")
 	bad.Header.Set("Content-Type", "application/json")
@@ -174,7 +174,7 @@ func TestHACommandHTTPRejectsRawServiceDataAndPreservesTypedRequestID(t *testing
 
 func TestHACommandHTTPRejectsUnknownJSONEvenWhenRequestIDIsPresent(t *testing.T) {
 	service := &contractHAHTTPService{}
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/entities/light.kitchen/commands?integration_id=integration-1", strings.NewReader(`{"command":"turn_on","parameters":{"domain":"light"},"request_id":"123e4567-e89b-12d3-a456-426614174000"}`))
 	req.Header.Set("Authorization", "Bearer token")
 	req.Header.Set("Content-Type", "application/json")
@@ -186,7 +186,7 @@ func TestHACommandHTTPRejectsUnknownJSONEvenWhenRequestIDIsPresent(t *testing.T)
 }
 
 func TestUserBearerCannotSubmitTrustedHomeAssistantEvent(t *testing.T) {
-	handler := NewRouter(Dependencies{HomeAssistant: &contractHAHTTPService{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: &contractHAHTTPService{}, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/events", strings.NewReader(`{"integration_id":"integration-1","entity_id":"switch.washer","appliance_run_id":"invented-run","state":"completed"}`))
 	req.Header.Set("Authorization", "Bearer token")
 	req.Header.Set("Content-Type", "application/json")
@@ -216,7 +216,7 @@ func TestUnexpiredBearerStillRequiresCurrentAuthorization(t *testing.T) {
 func TestHACommandPreservesAuthenticatedDeviceIdentity(t *testing.T){
  service:=&contractHAHTTPService{}
  claims:=contractHAClaims();claims.DeviceID="device-1"
- handler:=NewRouter(Dependencies{HomeAssistant:service,Verifier:contractHAVerifier{claims:claims}})
+ handler:=NewRouter(Dependencies{HomeAssistant:service,Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims:claims}})
  req:=httptest.NewRequest(http.MethodPost,"/api/v1/home-assistant/entities/light.kitchen/commands?integration_id=integration-1",strings.NewReader(`{"command":"turn_on","parameters":{},"request_id":"123e4567-e89b-12d3-a456-426614174000"}`))
  req.Header.Set("Authorization","Bearer token");req.Header.Set("Content-Type","application/json")
  resp:=httptest.NewRecorder();handler.ServeHTTP(resp,req)
@@ -227,7 +227,7 @@ func TestReviewGrantsRouteRejectsClientCommandsAndIdentity(t *testing.T) {
 	service := &contractHAHTTPService{}
 	claims := contractHAClaims()
 	claims.Role = string(homeassistant.RoleOwner)
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: claims}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: claims}})
 	for _, tc := range []struct {
 		body string
 		auth bool
@@ -257,7 +257,7 @@ func TestReviewGrantsRouteRejectsClientCommandsAndIdentity(t *testing.T) {
 
 func TestDeviceLayoutRouteRequiresAuthenticationAndRejectsPermissionFields(t *testing.T) {
 	service := &contractHAHTTPService{}
-	handler := NewRouter(Dependencies{HomeAssistant: service, Verifier: contractHAVerifier{claims: contractHAClaims()}})
+	handler := NewRouter(Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()}})
 	for _, tc := range []struct {
 		body string
 		auth bool
@@ -282,7 +282,7 @@ func TestDeviceLayoutRouteRequiresAuthenticationAndRejectsPermissionFields(t *te
 func TestHADiscoveryQueryBoundaries(t *testing.T) {
 	handler := NewRouter(Dependencies{
 		HomeAssistant: &contractHAHTTPService{},
-		Verifier:      contractHAVerifier{claims: contractHAClaims()},
+		Authorizer: allowTestClaims{}, Verifier: contractHAVerifier{claims: contractHAClaims()},
 	})
 	for _, tc := range []struct {
 		query string

@@ -390,10 +390,27 @@ RETURNING id::text`
 	return saved, nil
 }
 
-func (r *AutomationRepository) ListLinkageSuggestions(ctx context.Context, familyID string, status homeassistant.LinkageSuggestionStatus) ([]homeassistant.LinkageSuggestion, error) {
+// Both listing and resolution check the current membership and the same
+// effective grants. A program source is a separate protected entity.
+const visibleSuggestion = ` AND EXISTS (
+    SELECT 1 FROM ha_linkage_rules r
+    JOIN family_members m ON m.family_id = r.family_id AND m.user_id = $2::uuid AND m.deleted_at IS NULL
+    WHERE r.id = s.rule_id AND r.family_id = s.family_id AND r.deleted_at IS NULL
+      AND (m.role IN ('owner','admin') OR (m.role = 'member' AND NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY[r.entity_id, r.program_entity_id]) AS source(id)
+          WHERE source.id IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM ha_effective_permissions p
+              JOIN ha_entities e ON e.family_id = p.family_id AND e.id = p.entity_id
+              WHERE p.family_id = r.family_id AND p.entity_id = source.id AND p.user_id = m.user_id
+                AND p.can_view AND e.integration_id = r.integration_id AND e.is_visible AND e.deleted_at IS NULL
+          )
+      )))
+)`
+
+func (r *AutomationRepository) ListLinkageSuggestions(ctx context.Context, familyID, actorID string, status homeassistant.LinkageSuggestionStatus) ([]homeassistant.LinkageSuggestion, error) {
     if err := requireDB(r.db); err != nil { return nil, err }
-    query := suggestionSelect + ` WHERE s.family_id=$1::uuid`; args := []any{familyID}
-    if status != "" { query += ` AND s.status=$2`; args = append(args, string(status)) }
+    query := suggestionSelect + ` WHERE s.family_id=$1::uuid` + visibleSuggestion; args := []any{familyID, actorID}
+    if status != "" { query += ` AND s.status=$3`; args = append(args, string(status)) }
     query += ` ORDER BY s.created_at DESC, s.id`
     rows, err := r.db.QueryContext(ctx, query, args...); if err != nil { return nil, fmt.Errorf("list HA linkage suggestions: %w", err) }; defer rows.Close()
     result := make([]homeassistant.LinkageSuggestion, 0)
@@ -668,7 +685,7 @@ func (r *AutomationRepository) ResolveLinkageSuggestion(ctx context.Context, fam
 	}
 	defer rollback(tx)
 
-	value, err := scanSuggestion(tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.id = $2::uuid FOR UPDATE OF s`, familyID, suggestionID))
+	value, err := scanSuggestion(tx.QueryRowContext(ctx, suggestionSelect+` WHERE s.family_id = $1::uuid AND s.id = $3::uuid`+visibleSuggestion+` FOR UPDATE OF s`, familyID, actorID, suggestionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return homeassistant.LinkageSuggestion{}, notFound("HA linkage suggestion", err)
 	}

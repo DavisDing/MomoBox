@@ -269,15 +269,17 @@ func run(ctx context.Context, args []string) error {
 		return serve(ctx)
 	case "migrate":
 		return migrate(ctx)
+	case "revoke-sessions":
+		return revokeSessions(ctx, args[1:])
 	case "schema-check":
 		return schemaCheck(ctx)
 	case "healthcheck":
 		return healthcheck(ctx)
 	case "help", "-h", "--help":
-		fmt.Println("usage: momo-backend [start|serve|migrate|schema-check|healthcheck]")
+		fmt.Println("usage: momo-backend [start|serve|migrate|schema-check|healthcheck|revoke-sessions]")
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (expected start, serve, migrate, schema-check, or healthcheck)", command)
+		return fmt.Errorf("unknown command %q (expected start, serve, migrate, schema-check, revoke-sessions, or healthcheck)", command)
 	}
 }
 
@@ -330,6 +332,7 @@ func serve(ctx context.Context) error {
 		clock,
 		auth.ServiceConfig{
 			RegistrationMode: auth.RegistrationMode(cfg.RegistrationMode),
+			RefreshRetryAfter: httpapi.NewRefreshLimit(),
 			AccessTokenTTL:   cfg.AccessTokenTTL,
 			RefreshTokenTTL:  cfg.RefreshTokenTTL,
 			RefreshPepper:    []byte(cfg.RefreshTokenPepper),
@@ -471,6 +474,35 @@ func healthcheck(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("health endpoint returned %s", resp.Status)
 	}
+	return nil
+}
+
+func revokeSessions(ctx context.Context, args []string) error {
+	all := len(args) == 1 && args[0] == "--all"
+	if !all && !(len(args) == 2 && args[0] == "--user" && processing.UUID(args[1])) {
+		return errors.New("usage: momo-backend revoke-sessions --user UUID | --all")
+	}
+	cfg, err := platform.LoadConfigReadOnly()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseStartupTimeout)
+	defer cancel()
+	db, err := platform.OpenPostgresSQL(cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("cannot open database for session revocation")
+	}
+	defer db.Close()
+	repo := authpostgres.NewRefreshTokenRepository(db)
+	if all {
+		err = repo.RevokeAll(ctx)
+	} else {
+		err = repo.RevokeUser(ctx, args[1])
+	}
+	if err != nil {
+		return errors.New("session revocation failed")
+	}
+	fmt.Println("Session revocation completed.")
 	return nil
 }
 

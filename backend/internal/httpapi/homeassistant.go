@@ -164,6 +164,10 @@ func (h *Handler) haActor(w http.ResponseWriter, r *http.Request) (homeassistant
 	if !ok {
 		return homeassistant.Actor{}, false
 	}
+	if claims.FamilyID == "" || claims.DeviceID == "" {
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "current family and device required", nil)
+		return homeassistant.Actor{}, false
+	}
 	_, actor := h.actor(claims)
 	return actor, true
 }

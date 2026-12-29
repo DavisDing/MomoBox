@@ -71,12 +71,13 @@ type jwtHeader struct {
 	Typ string `json:"typ"`
 }
 type jwtClaims struct {
-	Subject  string `json:"sub"`
-	FamilyID string `json:"family_id,omitempty"`
-	Role     string `json:"role,omitempty"`
-	DeviceID string `json:"device_id,omitempty"`
-	IssuedAt int64  `json:"iat"`
-	Expires  int64  `json:"exp"`
+	SessionID string `json:"sid,omitempty"`
+	Subject   string `json:"sub"`
+	FamilyID  string `json:"family_id,omitempty"`
+	Role      string `json:"role,omitempty"`
+	DeviceID  string `json:"device_id,omitempty"`
+	IssuedAt  int64  `json:"iat"`
+	Expires   int64  `json:"exp"`
 }
 
 func (i HMACJWTIssuer) Issue(claims AccessTokenClaims) (string, error) {
@@ -84,7 +85,7 @@ func (i HMACJWTIssuer) Issue(claims AccessTokenClaims) (string, error) {
 		return "", errors.New("invalid access token issuer configuration or claims")
 	}
 	header, _ := json.Marshal(jwtHeader{Alg: "HS256", Typ: "JWT"})
-	payload, err := json.Marshal(jwtClaims{Subject: claims.UserID, FamilyID: claims.FamilyID, Role: claims.Role, DeviceID: claims.DeviceID, IssuedAt: claims.IssuedAt.Unix(), Expires: claims.ExpiresAt.Unix()})
+	payload, err := json.Marshal(jwtClaims{SessionID: claims.SessionID, Subject: claims.UserID, FamilyID: claims.FamilyID, Role: claims.Role, DeviceID: claims.DeviceID, IssuedAt: claims.IssuedAt.Unix(), Expires: claims.ExpiresAt.Unix()})
 	if err != nil {
 		return "", err
 	}
@@ -130,5 +131,5 @@ func (i HMACJWTIssuer) Verify(token string, now time.Time) (AccessTokenClaims, e
 	if payload.Expires <= now.Unix() {
 		return empty, errors.New("jwt expired")
 	}
-	return AccessTokenClaims{UserID: payload.Subject, FamilyID: payload.FamilyID, Role: payload.Role, DeviceID: payload.DeviceID, IssuedAt: time.Unix(payload.IssuedAt, 0).UTC(), ExpiresAt: time.Unix(payload.Expires, 0).UTC()}, nil
+	return AccessTokenClaims{SessionID: payload.SessionID, UserID: payload.Subject, FamilyID: payload.FamilyID, Role: payload.Role, DeviceID: payload.DeviceID, IssuedAt: time.Unix(payload.IssuedAt, 0).UTC(), ExpiresAt: time.Unix(payload.Expires, 0).UTC()}, nil
 }

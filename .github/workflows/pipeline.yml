@@ -317,7 +317,7 @@ jobs:
         working-directory: backend
         run: go vet ./...
 
-      - name: Verify fresh NAS startup, login, device registration and sync
+      - name: Verify NAS startup, device binding, HA authorization, session revocation and sync
         timeout-minutes: 10
         run: |
           docker build --tag momobox-backend:performance backend

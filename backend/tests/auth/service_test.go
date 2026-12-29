@@ -104,6 +104,17 @@ func (r *refreshRepo) Revoke(_ context.Context, hash string, now time.Time) erro
 	return nil
 }
 
+func (r *refreshRepo) RevokeUser(ctx context.Context, userID string) error {
+	for hash, record := range r.records {
+		if record.UserID == userID && record.RevokedAt == nil {
+			if err := r.Revoke(ctx, hash, time.Now()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type membershipRepo struct {
 	current     auth.FamilyMembership
 	hasCurrent  bool
@@ -337,7 +348,25 @@ func TestRefreshRotatesAndLogoutRevokes(t *testing.T) {
 	if rotated.RefreshToken == login.RefreshToken || !refresh.rotated {
 		t.Fatal("refresh token was not rotated")
 	}
-	if err := fixture.service.Logout(context.Background(), auth.RefreshRequest{RefreshToken: rotated.RefreshToken}); err != nil {
+	claims := fixture.issuer.issued[len(fixture.issuer.issued)-1]
+	if claims.SessionID == "" || claims.SessionID != fixture.issuer.issued[0].SessionID {
+		t.Fatal("ordinary refresh changed session identity")
+	}
+	for _, field := range []string{"user", "device", "session"} {
+		other := claims
+		switch field {
+		case "user":
+			other.UserID = "other"
+		case "device":
+			other.DeviceID = "other"
+		case "session":
+			other.SessionID = "other"
+		}
+		if err := fixture.service.Logout(context.Background(), other, auth.RefreshRequest{RefreshToken: rotated.RefreshToken}); err == nil {
+			t.Fatalf("logout accepted mismatched %s", field)
+		}
+	}
+	if err := fixture.service.Logout(context.Background(), claims, auth.RefreshRequest{RefreshToken: rotated.RefreshToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fixture.service.Refresh(context.Background(), auth.RefreshRequest{RefreshToken: rotated.RefreshToken}); err == nil {

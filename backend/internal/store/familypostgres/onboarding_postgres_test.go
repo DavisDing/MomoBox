@@ -53,14 +53,16 @@ func TestPostgresFirstHouseholdAndInvitedRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	raw, err := os.ReadFile("../../../migrations/0001_initial_schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	migration := strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")
-	migration = strings.ReplaceAll(migration, "CREATE EXTENSION IF NOT EXISTS pgcrypto;", "")
-	if _, err = db.ExecContext(ctx, migration); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"0001_initial_schema.sql", "0015_session_revocation.sql"} {
+		raw, err := os.ReadFile("../../../migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		migration := strings.ReplaceAll(string(raw), "SET LOCAL search_path = public;", "SET LOCAL search_path = "+schema+";")
+		migration = strings.ReplaceAll(migration, "CREATE EXTENSION IF NOT EXISTS pgcrypto;", "")
+		if _, err := db.ExecContext(ctx, migration); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
 	}
 	if _, err = db.ExecContext(ctx, "ALTER TABLE families ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'Asia/Shanghai'"); err != nil {
 		t.Fatal(err)

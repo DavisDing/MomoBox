@@ -3,11 +3,25 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/momobox/backend/internal/family"
 	"github.com/momobox/backend/internal/homeassistant"
 )
+
+func TestRevokeSessionsRejectsMissingOrAmbiguousScope(t *testing.T) {
+	const user = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	for _, args := range [][]string{
+		nil, {"--user"}, {"--user", ""}, {"--user", "invalid"},
+		{"--all", "--user", user}, {"--user", user, "--all"}, {user},
+	} {
+		err := revokeSessions(context.Background(), args)
+		if err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+			t.Fatalf("expected usage error for %q, got %v", args, err)
+		}
+	}
+}
 
 type recordingHomeAssistantApplication struct {
 	homeAssistantApplication

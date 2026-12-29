@@ -7,6 +7,7 @@ import "errors"
 type ErrorCode string
 
 const (
+	CodeRateLimited        ErrorCode = "RATE_LIMITED"
 	CodeValidation         ErrorCode = "VALIDATION_FAILED"
 	CodeRegistrationClosed ErrorCode = "AUTH_REGISTRATION_CLOSED"
 	CodeEmailAlreadyExists ErrorCode = "AUTH_EMAIL_EXISTS"
@@ -21,9 +22,10 @@ const (
 // ServiceError is safe for an HTTP adapter to map to a response. Cause is
 // intentionally not serialized and should only be used for internal logging.
 type ServiceError struct {
-	Code    ErrorCode
-	Message string
-	Cause   error
+	Code       ErrorCode
+	Message    string
+	Cause      error
+	RetryAfter int
 }
 
 func (e *ServiceError) Error() string { return string(e.Code) + ": " + e.Message }

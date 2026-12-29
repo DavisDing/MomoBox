@@ -446,11 +446,17 @@ func TestMemberCannotChangeHAPermissions(t *testing.T) {
 
 func intPtr(value int) *int           { return &value }
 func floatPtr(value float64) *float64 { return &value }
+type allowTestClaims struct{}
+
+func (allowTestClaims) AuthorizeClaims(_ context.Context, c auth.AccessTokenClaims) (auth.AccessTokenClaims, error) {
+	return c, nil
+}
+
 type memberVerifier struct{}
 
 func (memberVerifier) Verify(string, time.Time) (auth.AccessTokenClaims, error) {
 	return auth.AccessTokenClaims{
-		UserID: "user-1", FamilyID: "family-a", Role: string(ha.RoleMember), ExpiresAt: time.Now().Add(time.Hour),
+		UserID: "user-1", FamilyID: "family-a", DeviceID: "device-1", Role: string(ha.RoleMember), ExpiresAt: time.Now().Add(time.Hour),
 	}, nil
 }
 
@@ -458,7 +464,7 @@ func TestDirectHTTPCommandChecksCurrentStateWithoutApp(t *testing.T) {
 	service, client, audit := testService(map[ha.Role]ha.EntityPermission{
 		ha.RoleMember: permission(ha.RoleMember, true, ha.CommandTurnOn),
 	})
-	router := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: memberVerifier{}})
+	router := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: memberVerifier{}})
 	for _, scenario := range []string{"unavailable", "unknown", "restored", "stale", "off"} {
 		client.live = &ha.HAState{EntityID: "light.kitchen", State: scenario, FetchedAt: service.Now()}
 		want := http.StatusServiceUnavailable

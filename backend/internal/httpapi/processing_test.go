@@ -34,7 +34,7 @@ func TestAIModelCatalogRequiresFamilyDeviceAndReturnsAliases(t *testing.T) {
 				Endpoints:     []processing.AIEndpoint{{Endpoint: "http://private-gateway/v1", Key: "server-secret", Model: "family-fast"}},
 				AllowedModels: []string{"family-fast", "family-smart"},
 			})
-			handler := NewRouter(Dependencies{Processing: service, Verifier: testVerifier{claims: auth.AccessTokenClaims{
+			handler := NewRouter(Dependencies{Processing: service, Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{
 				UserID: "user", FamilyID: scenario.family, DeviceID: scenario.device, ExpiresAt: time.Now().Add(time.Hour),
 			}}})
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/ai/models", nil)
@@ -64,7 +64,7 @@ func TestAIModelCatalogRequiresFamilyDeviceAndReturnsAliases(t *testing.T) {
 func TestProcessingRoutesRequireFamilySession(t *testing.T) {
 	for _, path := range []string{"/api/v1/media/upload", "/api/v1/media/manual/search", "/api/v1/ai/analyze", "/api/v1/media/a/ocr", "/api/v1/media/a/delete", "/api/v1/media/a/reassign"} {
 		for _, authenticated := range []bool{false, true} {
-			h := NewRouter(Dependencies{Processing: processing.New(nil, processing.AIConfig{}), Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", ExpiresAt: time.Now().Add(time.Hour)}}})
+			h := NewRouter(Dependencies{Processing: processing.New(nil, processing.AIConfig{}), Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", ExpiresAt: time.Now().Add(time.Hour)}}})
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
 			request.Header.Set("Content-Type", "application/json")
 			if authenticated {
@@ -83,7 +83,7 @@ func TestProcessingRoutesRequireFamilySession(t *testing.T) {
 	}
 }
 func TestAIClientCannotSupplyEndpointOrKeys(t *testing.T) {
-	h := NewRouter(Dependencies{Processing: processing.New(nil, processing.AIConfig{}), Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", FamilyID: "family", DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}}})
+	h := NewRouter(Dependencies{Processing: processing.New(nil, processing.AIConfig{}), Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", FamilyID: "family", DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}}})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/ai/analyze", strings.NewReader(`{"endpoint":"http://arbitrary.local","api_key":"injected"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer token")
@@ -126,7 +126,7 @@ func TestAIModelCatalogFailureCodeAndSafeDiagnosticLog(t *testing.T) {
 			if scenario.upstream == -2 {
 				config = processing.AIConfig{}
 			}
-			handler := NewRouter(Dependencies{Processing: processing.New(nil, config), Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", FamilyID: "family", DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}}})
+			handler := NewRouter(Dependencies{Processing: processing.New(nil, config), Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{UserID: "user", FamilyID: "family", DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}}})
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/ai/models", nil)
 			request.Header.Set("Authorization", "Bearer token")
 			response := httptest.NewRecorder()

@@ -505,6 +505,8 @@ final nasSmartHomeRepositoryProvider = Provider<NasSmartHomeRepository>((ref) {
     account.auth.user?.id,
     account.family.status,
     account.family.current,
+    account.hasBoundDevice,
+    account.devices.currentDeviceId,
   )));
   final repository = ref.read(nasAccountProvider.notifier)
       .createHomeAssistantRepository();

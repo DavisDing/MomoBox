@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/momobox/backend/internal/auth"
@@ -15,6 +16,10 @@ import (
 func (h *Handler) serviceError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
 		return
+	}
+	var limit *auth.ServiceError
+	if errors.As(err, &limit) && limit.Code == auth.CodeRateLimited {
+		w.Header().Set("Retry-After", strconv.Itoa(limit.RetryAfter))
 	}
 	code, message, details, status := mapServiceError(err)
 	writeError(w, r, status, code, message, details)
@@ -71,6 +76,8 @@ func safeMessage(message string) string {
 
 func authStatus(code string) int {
 	switch code {
+	case "RATE_LIMITED":
+		return http.StatusTooManyRequests
 	case "VALIDATION_FAILED":
 		return http.StatusBadRequest
 	case "AUTH_INVALID_CREDENTIALS", "AUTH_REFRESH_REVOKED", "AUTH_TOKEN_EXPIRED", "AUTH_INVALID_TOKEN", "AUTH_USER_NOT_FOUND":

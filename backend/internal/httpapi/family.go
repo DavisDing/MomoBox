@@ -100,6 +100,7 @@ func (h *Handler) joinFamily(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := h.deps.Family.Join(r.Context(), claims.UserID, request)
 	if err != nil {
+		auditAuthFailure(r)
 		h.serviceError(w, r, err)
 		return
 	}

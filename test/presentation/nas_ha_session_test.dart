@@ -33,6 +33,17 @@ http.Response _family(String id) => _json({
   'membership': {'family_id': id, 'role': 'owner'},
 });
 
+http.Response _deviceList() => _json({
+  'devices': [
+    {'id': 'test-phone', 'device_name': '测试手机', 'platform': 'ios',
+     'is_current': true, 'created_at': '2026-10-22T00:00:00Z'},
+  ],
+});
+
+bool _isBinding(http.Request request) =>
+    request.url.path.endsWith('/auth/refresh') &&
+    (jsonDecode(request.body) as Map<String, dynamic>)['device_id'] == 'test-phone';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
@@ -53,6 +64,7 @@ void main() {
         clients++;
         return NasApiClient(url, client: MockClient((request) async {
           if (request.url.path.endsWith('/auth/login')) return _auth('a');
+          if (_isBinding(request)) return _auth(refreshCalls == 0 ? 'a' : 'rotated');
           if (request.url.path.endsWith('/auth/refresh')) {
             refreshCalls++;
             if (refreshCalls == 1) {
@@ -68,7 +80,7 @@ void main() {
           }
           if (request.url.path.endsWith('/families/current')) return _family('family-a');
           if (request.url.path.endsWith('/families/members')) return _json({'members': []});
-          if (request.url.path.endsWith('/devices')) return _json({'devices': []});
+          if (request.url.path.endsWith('/devices')) return _deviceList();
           return _json({}, 404);
         }));
       },
@@ -119,6 +131,7 @@ void main() {
           final isOld = request.url.host == 'a.example';
           if (request.url.path.endsWith('/auth/login')) return _auth(isOld ? 'a' : 'b');
           if (request.url.path.endsWith('/auth/logout')) return http.Response('', 204);
+          if (_isBinding(request)) return _auth(isOld ? 'a' : 'b');
           if (request.url.path.endsWith('/auth/refresh')) {
             expect(isOld, isTrue);
             entered.complete();
@@ -131,7 +144,7 @@ void main() {
           }
           if (request.url.path.endsWith('/families/current')) return _family('family-a');
           if (request.url.path.endsWith('/families/members')) return _json({'members': []});
-          if (request.url.path.endsWith('/devices')) return _json({'devices': []});
+          if (request.url.path.endsWith('/devices')) return _deviceList();
           return _json({}, 404);
         })),
       );
@@ -176,6 +189,7 @@ void main() {
       settings: settings, connection: connection, credentials: NasCredentialsService(),
       apiClientFactory: (url) => NasApiClient(url, client: MockClient((request) async {
         if (request.url.path.endsWith('/auth/login')) return _auth('a');
+        if (_isBinding(request)) return _auth('a');
         if (request.url.path.endsWith('/auth/refresh')) {
           refreshCalls++;
           return _auth('rotated');
@@ -183,7 +197,7 @@ void main() {
         if (request.url.path.endsWith('/families/current')) return _family('family-a');
         if (request.url.path.endsWith('/families/join')) return _family('family-b');
         if (request.url.path.endsWith('/families/members')) return _json({'members': []});
-        if (request.url.path.endsWith('/devices')) return _json({'devices': []});
+        if (request.url.path.endsWith('/devices')) return _deviceList();
         if (request.url.path.endsWith('/home-assistant/integrations')) {
           haRequests++;
           if (haRequests == 1) {

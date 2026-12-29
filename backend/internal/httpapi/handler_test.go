@@ -12,6 +12,12 @@ import (
 	syncdomain "github.com/momobox/backend/internal/sync"
 )
 
+type allowTestClaims struct{}
+
+func (allowTestClaims) AuthorizeClaims(_ context.Context, c auth.AccessTokenClaims) (auth.AccessTokenClaims, error) {
+	return c, nil
+}
+
 type testVerifier struct {
 	claims auth.AccessTokenClaims
 	err    error
@@ -22,7 +28,7 @@ func (v testVerifier) Verify(string, time.Time) (auth.AccessTokenClaims, error) 
 }
 
 func TestRouterRejectsMissingServiceWithoutClaimingSuccess(t *testing.T) {
-	handler := NewRouter(Dependencies{Verifier: testVerifier{claims: auth.AccessTokenClaims{
+	handler := NewRouter(Dependencies{Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{
 		UserID: "user-1", ExpiresAt: time.Now().Add(time.Hour),
 	}}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"a@example.com","password":"long-enough-password"}`))
@@ -59,7 +65,7 @@ func (s *conflictResolveService) ResolveConflict(_ context.Context, request sync
 
 func TestResolveConflictAcceptsAppJSON(t *testing.T) {
 	service := &conflictResolveService{}
-	handler := NewRouter(Dependencies{Sync: service, Verifier: testVerifier{claims: auth.AccessTokenClaims{
+	handler := NewRouter(Dependencies{Sync: service, Authorizer: allowTestClaims{}, Verifier: testVerifier{claims: auth.AccessTokenClaims{
 		UserID: "user-1", DeviceID: "device-1", ExpiresAt: time.Now().Add(time.Hour),
 	}}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync/conflicts/conflict-1/resolve", strings.NewReader(`{
@@ -89,7 +95,8 @@ func (fakeAuthService) Login(context.Context, auth.LoginRequest) (auth.AuthRespo
 func (fakeAuthService) Refresh(context.Context, auth.RefreshRequest) (auth.AuthResponse, error) {
 	return auth.AuthResponse{}, nil
 }
-func (fakeAuthService) Logout(context.Context, auth.RefreshRequest) error { return nil }
+func (fakeAuthService) LogoutAll(context.Context, auth.AccessTokenClaims) error { return nil }
+func (fakeAuthService) Logout(context.Context, auth.AccessTokenClaims, auth.RefreshRequest) error { return nil }
 func (fakeAuthService) CurrentUser(context.Context, string) (auth.MeResponse, error) {
 	return auth.MeResponse{}, nil
 }

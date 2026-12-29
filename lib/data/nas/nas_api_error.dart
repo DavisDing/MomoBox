@@ -86,7 +86,9 @@ class NasApiError implements Exception {
           NasApiErrorReason.familyInviteRequired,
         _ => null,
       },
-      message: _knownMessage(code, message) ?? _redact(message) ?? _defaultMessage(response.statusCode),
+      message: response.statusCode == 429
+          ? _rateLimitMessage(response.headers)
+          : _knownMessage(code, message) ?? _redact(message) ?? _defaultMessage(response.statusCode),
       requestId: _redact(requestId),
       details: details,
     );
@@ -124,6 +126,12 @@ class NasApiError implements Exception {
   }
 }
 
+String _rateLimitMessage(Map<String, String> headers) {
+  final wait = int.tryParse(headers['retry-after'] ?? headers['Retry-After'] ?? '');
+  if (wait == null || wait <= 0) return _defaultMessage(429);
+  return '请求过于频繁，请在 $wait 秒后重试。';
+}
+
 String? _knownMessage(String? code, String? message) {
   switch (code) {
     case 'HA_UNAUTHORIZED':
@@ -136,6 +144,10 @@ String? _knownMessage(String? code, String? message) {
       return '此 NAS 已有账号，请填写家庭创建者提供的邀请码注册加入；已有账号可直接登录。';
   }
   return switch (message) {
+    'current family and device required' =>
+      '请先在 NAS 设置中加入家庭并完成本机设备绑定。',
+    'a token is required when changing the Home Assistant address' =>
+      '修改 Home Assistant 地址时，请重新输入长期访问令牌。',
     'access token does not identify a device' =>
       '设备连接尚未自动完成，请在 NAS 设置中重试连接；持续失败时请更新 NAS 后端。',
     'registered device is unavailable' =>

@@ -3,6 +3,7 @@ info:
   title: MomoBox NAS API
   version: 0.1.0
   description: |
+    受保护请求按当前账号、会话及家庭重新核验。HA 请求还须完成本机设备绑定。限流响应带 Retry-After 秒数。
     MomoBox 必选家庭 NAS 后端 API。设备和同步由 App 自动初始化；AI/OCR 通过受控后端执行，手机仅选择 NAS 允许的模型别名。Home Assistant 为可选家庭服务。
 servers:
   - url: /api/v1
@@ -166,6 +167,8 @@ paths:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '201':
           description: 注册成功
           content:
@@ -192,6 +195,8 @@ paths:
             schema:
               $ref: '#/components/schemas/LoginRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 登录成功
           content:
@@ -214,6 +219,8 @@ paths:
             schema:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 刷新成功
           content:
@@ -235,6 +242,30 @@ paths:
       responses:
         '204':
           description: 注销成功
+        '401':
+          $ref: '#/components/responses/InvalidToken'
+
+  /auth/logout-all:
+    post:
+      tags: [auth]
+      description: 撤销当前账号的全部会话，包含当前会话。目标账号由服务端身份决定。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm: {type: boolean, enum: [true]}
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '204':
+          description: 全部会话已注销
+        '400':
+          description: 必须明确确认
         '401':
           $ref: '#/components/responses/InvalidToken'
 
@@ -320,6 +351,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateInviteRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '201':
           description: 邀请创建成功
           content:
@@ -341,6 +374,8 @@ paths:
             schema:
               $ref: '#/components/schemas/JoinFamilyRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 加入成功
           content:
@@ -476,6 +511,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PushRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 变更处理结果
           content:
@@ -563,6 +600,7 @@ paths:
 
   /home-assistant/integrations/{integration_id}:
     patch:
+      description: 修改规范化地址须同时提交有效格式的 access_token。地址未改变时可省略令牌。
       tags: [home-assistant]
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
@@ -579,6 +617,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HAIntegration'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -620,6 +660,8 @@ paths:
                 access_token: {type: string, minLength: 16, maxLength: 4096, writeOnly: true}
                 integration_id: {type: string, minLength: 1}
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 查看 connected 判断结果。HA 拒绝访问时 error_code 为 invalid_credentials，服务异常时为 unavailable。
           content:
@@ -648,6 +690,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 连接测试结果
           content:
@@ -678,6 +722,8 @@ paths:
           schema: {type: string, minLength: 1, pattern: '^\S(?:.*\S)?$'}
         - $ref: '#/components/parameters/IntegrationId'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 返回预览及版本，或返回已更新目录的设备和实体数
           content:
@@ -843,6 +889,8 @@ paths:
             schema:
               $ref: '#/components/schemas/HACommandRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 控制结果
           content:
@@ -894,6 +942,8 @@ paths:
                     operation: {enum: [apply]}
                   required: [revision, access, ids]
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: 预览返回目标账号、权限、设备归属和可新增的常规命令，不含实时状态。确认成功只返回写入项数。
           content:
@@ -1718,7 +1768,7 @@ paths:
   /home-assistant/linkage-rules:
     get:
       tags: [home-assistant]
-      description: 列出当前家庭的联动规则。
+      description: 家庭创建者和管理员可读取联动规则。
       responses:
         '200':
           description: 成功
@@ -1786,7 +1836,7 @@ paths:
   /home-assistant/linkage-suggestions:
     get:
       tags: [home-assistant]
-      description: 按可选状态查看家庭耗材联动建议。
+      description: 按可选状态查看家庭耗材联动建议。普通成员须有主实体和程序来源的查看权限。
       parameters:
         - name: status
           in: query
@@ -1806,7 +1856,7 @@ paths:
   /home-assistant/linkage-suggestions/{suggestion_id}/resolve:
     post:
       tags: [home-assistant]
-      description: 确认尝试扣减耗材或忽略建议，回执给出实际状态。
+      description: 在事务中复核建议查看权限，确认尝试扣减耗材或忽略建议，回执给出实际状态。
       parameters:
         - name: suggestion_id
           in: path
@@ -1885,6 +1935,15 @@ components:
         maxLength: 255
 
   responses:
+    RateLimited:
+      description: 请求过于频繁，请等待指定秒数后重试。
+      headers:
+        Retry-After:
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     Unauthorized:
       description: 未认证或 access token 无效
       content:

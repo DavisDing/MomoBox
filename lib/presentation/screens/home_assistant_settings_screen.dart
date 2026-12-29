@@ -166,7 +166,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final account = ref.read(nasAccountProvider);
     final role = account.family.current?.membership.role;
     return account.isAuthenticated && !account.isLoading &&
-        account.family.hasFamily && (role == 'owner' || role == 'admin');
+        account.family.hasFamily && account.hasBoundDevice && (role == 'owner' || role == 'admin');
   }
 
   String? _setupRequirement(NasAccountState account) {
@@ -178,7 +178,8 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
           : '请先在 NAS 设置中创建或加入家庭，再配置 Home Assistant。';
     }
     final role = account.family.current?.membership.role;
-    if (role != 'owner' && role != 'admin') return '仅家庭创建者或管理员可保存和测试 HA 连接；普通成员可使用已授权的设备。';
+    if (role != 'owner' && role != 'admin') return '仅家庭创建者或管理员可保存和测试 HA 连接，普通成员可使用已授权的设备。';
+    if (!account.hasBoundDevice) return '请先在 NAS 设置中完成本机设备绑定，再配置 Home Assistant。';
     return null;
   }
 

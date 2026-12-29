@@ -157,6 +157,13 @@ class NasAccountState {
 
   bool get isAuthenticated => auth.isAuthenticated;
 
+  bool get hasBoundDevice {
+    final device = devices.currentDevice;
+    return devices.status == NasDeviceStatus.ready &&
+        device != null &&
+        device.revokedAt == null;
+  }
+
   NasAccountState copyWith({
     NasAccountStatus? status,
     NasAuthSnapshot? auth,
@@ -277,12 +284,14 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final auth = _authService;
     final revision = _sessionRevision;
     final family = state.family.current;
+    final deviceId = state.devices.currentDeviceId;
     return NasSmartHomeRepository.withSession(
       client,
       isSessionCurrent: () => _isCurrentSession(revision) &&
           state.isAuthenticated && auth?.isAuthenticated == true &&
           client?.hasAccessToken == true &&
-          state.family.hasFamily &&
+          state.family.hasFamily && state.hasBoundDevice &&
+          state.devices.currentDeviceId == deviceId &&
           identical(state.family.current, family),
     );
   }

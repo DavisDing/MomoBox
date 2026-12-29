@@ -45,12 +45,12 @@ func setSecuritySecret(cfg *platform.Config, name, value string) {
 	}
 }
 
-func TestProductionRejectsKnownExampleSecrets(t *testing.T) {
+func TestAllEnvironmentsRejectKnownExampleSecrets(t *testing.T) {
 	// Reject all known sample secrets in every secret field, including copied
 	// whitespace that can make a too-short placeholder pass a byte-length check.
 	for _, field := range exampleSecuritySecrets {
 		for _, sample := range exampleSecuritySecrets {
-			for _, appEnv := range []string{"production", " Production "} {
+			for _, appEnv := range []string{"production", " Production ", "development", "test", ""} {
 				for _, padding := range []string{"", " "} {
 					t.Run(field.name+"/"+sample.name+"/"+appEnv+"/padding="+padding, func(t *testing.T) {
 						cfg := securityConfig()
@@ -86,19 +86,6 @@ func TestSecurityConfigPreservesValidValues(t *testing.T) {
 				t.Fatal("validation changed secret bytes or config fields")
 			}
 		})
-	}
-}
-
-func TestNonProductionRetainsExistingExampleValidation(t *testing.T) {
-	cfg := securityConfig()
-	cfg.AppEnv = "development"
-	cfg.JWTSecret = exampleSecuritySecrets[0].value
-	// The sample pepper is 31 bytes; one padding byte demonstrates the
-	// existing length-valid behavior. The sample HA key is already 32 bytes.
-	cfg.RefreshTokenPepper = " " + exampleSecuritySecrets[1].value
-	cfg.HATokenEncryptionKey = exampleSecuritySecrets[2].value
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("development validation changed: %v", err)
 	}
 }
 

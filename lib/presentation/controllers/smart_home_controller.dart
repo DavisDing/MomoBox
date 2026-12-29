@@ -397,7 +397,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       final results = await Future.wait<Object>(<Future<Object>>[
         _repository.listConsumableGroups(),
         _repository.listConsumableRecipes(),
-        _repository.listLinkageRules(),
+        if (_canManageIntegration)
+          _repository.listLinkageRules()
+        else
+          Future.value(const <NasHaLinkageRule>[]),
         _repository.listLinkageSuggestions(),
       ]);
       _linkageSuggestions = (results[3] as List<NasHaLinkageSuggestion>);

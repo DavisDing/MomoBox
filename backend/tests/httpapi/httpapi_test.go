@@ -15,6 +15,12 @@ import (
 	"github.com/momobox/backend/internal/httpapi"
 )
 
+type allowTestClaims struct{}
+
+func (allowTestClaims) AuthorizeClaims(_ context.Context, c auth.AccessTokenClaims) (auth.AccessTokenClaims, error) {
+	return c, nil
+}
+
 type verifier struct {
 	claims auth.AccessTokenClaims
 	err    error
@@ -40,7 +46,8 @@ func (f *authFake) Refresh(_ context.Context, request auth.RefreshRequest) (auth
 	f.refreshRequest = request
 	return auth.AuthResponse{}, nil
 }
-func (f *authFake) Logout(context.Context, auth.RefreshRequest) error { return nil }
+func (f *authFake) LogoutAll(context.Context, auth.AccessTokenClaims) error { return nil }
+func (f *authFake) Logout(context.Context, auth.AccessTokenClaims, auth.RefreshRequest) error { return nil }
 func (f *authFake) CurrentUser(context.Context, string) (auth.MeResponse, error) {
 	return auth.MeResponse{}, nil
 }
@@ -63,7 +70,7 @@ func TestRefreshAcceptsOptionalRegisteredDeviceBinding(t *testing.T) {
 }
 
 func TestMissingServiceReturnsConfigurationErrorAndRequestID(t *testing.T) {
-	handler := httpapi.NewRouter(httpapi.Dependencies{Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"a@example.com","password":"password"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", "00000000-0000-4000-8000-000000000001")
@@ -107,7 +114,7 @@ func TestLoginDispatchesToInjectedService(t *testing.T) {
 }
 
 func TestProtectedRouteRejectsMissingBearer(t *testing.T) {
-	handler := httpapi.NewRouter(httpapi.Dependencies{Auth: &authFake{}, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{Auth: &authFake{}, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
@@ -166,7 +173,7 @@ func (f *familyFake) ListMembers(_ context.Context, userID, familyID string) (fa
 
 func TestFamilyRouteUsesVerifiedClaims(t *testing.T) {
 	service := &familyFake{}
-	handler := httpapi.NewRouter(httpapi.Dependencies{Family: service, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{Family: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/families/members", nil)
 	req.Header.Set("Authorization", "Bearer signed-token")
 	res := httptest.NewRecorder()
@@ -215,7 +222,7 @@ func (f *homeAssistantFake) UpdatePermission(_ context.Context, _ homeassistant.
 
 func TestHomeAssistantStateRequiresAndForwardsIntegrationID(t *testing.T) {
 	service := &homeAssistantFake{}
-	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 
 	missing := httptest.NewRequest(http.MethodGet, "/api/v1/home-assistant/entities/light.kitchen/state", nil)
 	missing.Header.Set("Authorization", "Bearer signed-token")
@@ -239,7 +246,7 @@ func TestHomeAssistantStateRequiresAndForwardsIntegrationID(t *testing.T) {
 
 func TestHomeAssistantCommandRequiresAndForwardsIntegrationID(t *testing.T) {
 	service := &homeAssistantFake{}
-	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	body := `{"command":"turn_on","parameters":{},"request_id":"123e4567-e89b-12d3-a456-426614174000"}`
 
 	missing := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/entities/light.kitchen/commands", strings.NewReader(body))
@@ -266,7 +273,7 @@ func TestHomeAssistantCommandRequiresAndForwardsIntegrationID(t *testing.T) {
 
 func TestAccountPermissionCannotFallBackToRoleOnEmptyTarget(t *testing.T) {
 	service := &homeAssistantFake{}
-	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	const userID = "10000000-0000-4000-8000-000000000002"
 	for _, target := range []string{`null`, `""`, `"  "`, `"` + userID + `"`} {
 		body := `{"user_id":` + target + `,"integration_id":"ha","entity_id":"light.room","role":"member","can_view":true}`
@@ -287,7 +294,7 @@ func TestAccountPermissionCannotFallBackToRoleOnEmptyTarget(t *testing.T) {
 
 func TestHomeAssistantPermissionRequestAndResponseIncludeIntegrationID(t *testing.T) {
 	service := &homeAssistantFake{}
-	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Verifier: verifier{claims: validClaims()}})
+	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	body := `{"integration_id":"integration-2","entity_id":"light.kitchen","role":"member","can_view":true,"can_control":true,"allowed_commands":["turn_on"]}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/home-assistant/permissions", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer signed-token")
