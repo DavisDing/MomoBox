@@ -766,6 +766,7 @@ void main() {
       settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
       nasConnectionServiceProvider.overrideWithValue(fixture.connection),
       nasAccountProvider.overrideWith((ref) => fixture.account),
+      nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
     ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
     await tester.pumpAndSettle();
     final card = find.text('床头灯');

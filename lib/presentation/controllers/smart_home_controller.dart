@@ -1746,9 +1746,14 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     if (!_canManageIntegration || state.isLoading || state.isCommandLoading || permissions.isEmpty) {
       return false;
     }
-    state = state.copyWith(isCommandLoading: true, message: null, commandError: null);
     try {
       assertWritable?.call();
+    } on StateError catch (error) {
+      state = state.copyWith(message: null, commandError: error.message.toString());
+      return false;
+    }
+    state = state.copyWith(isCommandLoading: true, message: null, commandError: null);
+    try {
       await _repository.updateDevicePermissions(permissions);
     } catch (error) {
       if (mounted) {
