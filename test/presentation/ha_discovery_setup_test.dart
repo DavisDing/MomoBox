@@ -299,7 +299,7 @@ void main() {
       expect(await controller.discoverEntities(plan: plan), isFalse);
       expect(fixture.discoveries, 1);
       expect(controller.state.commandError, isNotNull);
-      expect(controller.state.message ?? '', isNot(contains('实体发现完成')));
+      expect(controller.state.message ?? '', isNot(contains('目录已同步')));
       if (failure == 'catalog') expect(controller.state.catalogError, isNotNull);
     });
   }

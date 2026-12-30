@@ -104,7 +104,7 @@ class HaGrantFeature {
 
   bool needs(String access) => !control && (!view || (access == 'control' && commands.isNotEmpty));
   String get status => !view ? '未授权' : control ? '常规控制已授权'
-      : commands.isEmpty ? '仅查看' : '常规控制待补齐';
+      : commands.isEmpty ? '查看已授权' : '常规控制待补齐';
 }
 
 class HaGrantReview {
@@ -152,7 +152,7 @@ class HaGrantReview {
         '${i + 1}. ${card.first.device}',
         ...card.map((f) => f.area).where((s) => s.isNotEmpty).toSet(),
         for (final f in card.where((f) => f.needs('control')))
-          '${f.name}（${f.status}${f.commands.isEmpty ? "，只读" : ""}）',
+          '${f.name}（${f.status}${f.commands.isEmpty ? "，可授予查看" : ""}）',
       ].join(' · '),
   ].join('\n\n');
 

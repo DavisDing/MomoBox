@@ -1635,7 +1635,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         state = state.copyWith(commandError: '目录已提交，但刷新失败，请重新刷新后核对。');
         return false;
       }
-      state = state.copyWith(message: '实体发现完成：${result.entities} 个实体。请在下方按角色授权后使用。');
+      state = state.copyWith(message: '目录已同步，共 ${result.entities} 个实体。可在下方选择授权对象并调整设备权限。');
       return true;
     } catch (error) {
       if (mounted) {
