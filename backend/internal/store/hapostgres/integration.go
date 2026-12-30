@@ -309,3 +309,26 @@ func requireAffected(result sql.Result, resource string) error {
 	}
 	return nil
 }
+
+func (r *IntegrationRepository) ListCatalogTargets(ctx context.Context) ([]homeassistant.CatalogTarget, error) {
+	if err := requireDB(r.db); err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT family_id::text, id::text FROM ha_integrations
+WHERE enabled AND status <> 'disabled' AND deleted_at IS NULL
+ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []homeassistant.CatalogTarget
+	for rows.Next() {
+		var target homeassistant.CatalogTarget
+		if err := rows.Scan(&target.FamilyID, &target.IntegrationID); err != nil {
+			return nil, err
+		}
+		result = append(result, target)
+	}
+	return result, rows.Err()
+}

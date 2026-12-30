@@ -57,6 +57,9 @@ func (*contractHAHTTPService) SaveLinkageRule(context.Context, homeassistant.Act
 func (*contractHAHTTPService) ListLinkageSuggestions(context.Context, homeassistant.Actor, homeassistant.LinkageSuggestionStatus) ([]homeassistant.LinkageSuggestion, error) { return nil, nil }
 func (*contractHAHTTPService) ProcessHAEvent(context.Context, homeassistant.Actor, homeassistant.HAEvent) (homeassistant.EventProcessResult, error) { return homeassistant.EventProcessResult{}, nil }
 func (*contractHAHTTPService) ResolveLinkageSuggestion(context.Context, homeassistant.Actor, string, homeassistant.SuggestionDecision) (homeassistant.LinkageSuggestion, error) { return homeassistant.LinkageSuggestion{}, nil }
+func (*contractHAHTTPService) UpdateDevicePermissions(context.Context, homeassistant.Actor, []homeassistant.PermissionRequest) error {
+	return nil
+}
 func (*contractHAHTTPService) UpdatePermission(context.Context, homeassistant.Actor, homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) { return homeassistant.PermissionDTO{}, nil }
 
 func contractHAClaims() auth.AccessTokenClaims { return auth.AccessTokenClaims{DeviceID: "device-1", UserID: "user-1", FamilyID: "family-1", Role: string(homeassistant.RoleMember), ExpiresAt: time.Now().Add(time.Hour)} }

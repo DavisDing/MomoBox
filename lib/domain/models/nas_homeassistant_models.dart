@@ -523,6 +523,7 @@ class NasHaEntityPermission {
     required this.entityId,
     required this.role,
     this.userId,
+    this.entityRowId,
     required this.canView,
     required this.canControl,
     required this.allowedCommands,
@@ -532,6 +533,7 @@ class NasHaEntityPermission {
   final String entityId;
   final String role;
   final String? userId;
+  final String? entityRowId;
   final bool canView;
   final bool canControl;
   final List<String> allowedCommands;
@@ -569,6 +571,7 @@ class NasHaEntityPermission {
   Map<String, dynamic> toJson() => {
         'integration_id': integrationId,
         'entity_id': entityId,
+        if (entityRowId != null) 'entity_row_id': entityRowId,
         'role': role,
         if (userId != null) 'user_id': userId,
         'can_view': canView,

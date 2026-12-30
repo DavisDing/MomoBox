@@ -108,6 +108,7 @@ type CommandDTO struct {
 }
 
 type PermissionRequest struct {
+	EntityRowID     string
 	UserID          string
 	IntegrationID   string
 	EntityID        string

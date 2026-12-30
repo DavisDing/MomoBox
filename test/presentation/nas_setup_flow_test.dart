@@ -660,12 +660,8 @@ void main() {
     ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
     await tester.pumpAndSettle();
     expect(writes, isEmpty);
-    expect(find.text('客厅温度'), findsNothing);
-    final readOnlyFilter = find.text('只读数据 (1)');
-    await tester.ensureVisible(readOnlyFilter);
-    await tester.pumpAndSettle();
-    await tester.tap(readOnlyFilter);
-    await tester.pumpAndSettle();
+    expect(find.text('客厅温度'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
     await tester.ensureVisible(find.text('客厅温度'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('客厅温度'));
@@ -673,10 +669,7 @@ void main() {
     expect(find.widgetWithText(SwitchListTile, '允许查看状态'), findsOneWidget);
     expect(find.widgetWithText(SwitchListTile, '允许控制实体'), findsNothing);
     expect(writes, isEmpty);
-    final controllableFilter = find.text('可控制 (1)');
-    await tester.ensureVisible(controllableFilter);
-    await tester.pumpAndSettle();
-    await tester.tap(controllableFilter);
+    await tester.tap(find.text('客厅温度'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('厨房灯'));
     await tester.pumpAndSettle();
@@ -717,6 +710,84 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+    await fixture.close(disposeAccount: false);
+  });
+  testWidgets('a device card grants the light and its sensor in one request without granting control of read-only data', (tester) async {
+    final saved = <Map<String, dynamic>>[];
+    var batchWrites = 0;
+    const group = {
+      'integration_id': 'ha', 'device_id': 'bed', 'device_name': '床头灯',
+      'area_name': '卧室', 'is_visible': true,
+    };
+    const light = {
+      ...group, 'id': 'light-row', 'entity_id': 'light.bed', 'domain': 'light', 'name': '灯光',
+      'is_controllable': true, 'capabilities': ['on_off', 'brightness', 'set_color_temp'],
+    };
+    const sensor = {
+      ...group, 'id': 'sensor-row', 'entity_id': 'sensor.power', 'domain': 'sensor', 'name': '功率',
+      'is_controllable': false, 'capabilities': <String>[],
+    };
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('owner-session');
+      if (path.endsWith('/families/current')) return _family();
+      if (path.endsWith('/families/members')) return _json({'members': []});
+      if (path.endsWith('/devices')) return _boundDeviceList();
+      if (path.endsWith('/integrations')) return _json({'integrations': [{
+        'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
+        'status': 'healthy', 'created_at': '2026-11-12T00:00:00Z',
+      }]});
+      if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
+      if (path.endsWith('/catalog')) return _json({'entities': [light, sensor]});
+      if (path.endsWith('/entities')) return _json({'entities': saved.isEmpty ? [] : [light, sensor]});
+      if (path.endsWith('/permissions')) {
+        if (request.method == 'POST') {
+          batchWrites++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          saved.addAll((body['permissions'] as List).cast<Map<String, dynamic>>());
+          return http.Response('', 204);
+        }
+        return _json({'permissions': saved});
+      }
+      if (path.endsWith('/state')) return _json({
+        'entity_id': request.url.pathSegments[request.url.pathSegments.length - 2],
+        'state': 'off', 'attributes': {}, 'fetched_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      return _json({}, 404);
+    });
+    await fixture.login();
+    await tester.binding.setSurfaceSize(const Size(420, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(overrides: [
+      settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
+      nasConnectionServiceProvider.overrideWithValue(fixture.connection),
+      nasAccountProvider.overrideWith((ref) => fixture.account),
+    ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
+    await tester.pumpAndSettle();
+    final card = find.text('床头灯');
+    expect(card, findsOneWidget);
+    await tester.ensureVisible(card);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(find.text('灯光'), findsOneWidget);
+    expect(find.text('功率'), findsOneWidget);
+    final grant = find.text('整台允许查看与控制');
+    await tester.ensureVisible(grant);
+    await tester.tap(grant);
+    await tester.pumpAndSettle();
+    expect(batchWrites, 0);
+    await tester.tap(find.text('确认授权'));
+    await tester.pumpAndSettle();
+    expect(batchWrites, 1);
+    expect(saved.map((item) => item['user_id']), everyElement('user'));
+    final lightGrant = saved.singleWhere((item) => item['entity_row_id'] == 'light-row');
+    expect(lightGrant['allowed_commands'], containsAll(['turn_on', 'set_brightness', 'set_color_temp']));
+    final sensorGrant = saved.singleWhere((item) => item['entity_row_id'] == 'sensor-row');
+    expect(sensorGrant['can_view'], isTrue);
+    expect(sensorGrant['can_control'], isFalse);
+    expect(sensorGrant['allowed_commands'], isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
     await fixture.close(disposeAccount: false);
   });
   for (final (fails, scrollDuringSave) in [

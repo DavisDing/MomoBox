@@ -90,6 +90,7 @@ type HomeAssistantService interface {
 	ExecuteCommand(context.Context, homeassistant.Actor, string, string, homeassistant.CommandRequest) (homeassistant.CommandDTO, error)
 	ReviewGrants(context.Context, homeassistant.Actor, homeassistant.GrantRequest) (homeassistant.GrantResult, error)
 	ListPermissions(context.Context, homeassistant.Actor) ([]homeassistant.PermissionDTO, error)
+	UpdateDevicePermissions(context.Context, homeassistant.Actor, []homeassistant.PermissionRequest) error
 	UpdatePermission(context.Context, homeassistant.Actor, homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error)
 	ListConsumableGroups(context.Context, homeassistant.Actor) ([]homeassistant.ConsumableGroup, error)
 	SaveConsumableGroup(context.Context, homeassistant.Actor, homeassistant.ConsumableGroup) (homeassistant.ConsumableGroup, error)

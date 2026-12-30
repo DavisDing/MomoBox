@@ -22,14 +22,37 @@ class FusionHome {
   final Map<String, dynamic> layout;
   final OrbitPlan? plan;
 
-  List<NasHaEntity> apply(List<NasHaEntity> items) => [
-    for (final item in items)
-      if (item.integrationId == integrationId &&
-          layout[item.id] is Map<String, dynamic>)
-        item.withFusion(layout[item.id] as Map<String, dynamic>, revision)
-      else
-        item,
-  ];
+  List<NasHaEntity> apply(List<NasHaEntity> items, {bool includeRelatedMetadata = false}) {
+    final arranged = [
+      for (final item in items)
+        if (item.integrationId == integrationId && layout[item.id] is Map<String, dynamic>)
+          item.withFusion(layout[item.id] as Map<String, dynamic>, revision)
+        else
+          item,
+    ];
+    if (!includeRelatedMetadata) return arranged;
+
+    final byDevice = <String, Map<String, NasHaEntity>>{};
+    for (final row in arranged) {
+      final device = row.deviceId;
+      final group = row.groupId;
+      if (row.integrationId == integrationId && device != null && group != null &&
+          row.revision == revision) {
+        byDevice.putIfAbsent(device, () => {})[group] = row;
+      }
+    }
+    return arranged.map((row) {
+      final groups = byDevice[row.deviceId];
+      if (row.integrationId != integrationId || row.groupId != null || groups?.length != 1) return row;
+      // Unmapped configuration/diagnostic rows follow a single known device
+      // group in settings only. An explicit split stays ambiguous.
+      final peer = groups!.values.single;
+      return row.withFusion({
+        'group': peer.groupId, 'name': peer.cardName, 'area': row.areaName,
+        'hidden': row.hidden, 'published': row.published,
+      }, revision);
+    }).toList(growable: false);
+  }
 }
 
 typedef Point3 = ({double x, double y, double z});

@@ -647,6 +647,13 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
     final volume = attrs['volume_level'];
     final features = attrs['supported_features'];
     final fanModes = controller.climateFanModes(latestDevice.id);
+    String? blocked(NasHaCommand command) =>
+        controller.commandUnavailableReason(latestDevice.id, command: command);
+    final temperatureRange = latestDevice.type == DeviceType.light ? _deviceColorTemp(attrs) : null;
+    final lightControlIssue = latestDevice.type == DeviceType.light
+        ? (latestDevice.hasBrightness ? blocked(NasHaCommand.setBrightness) : null) ??
+            (temperatureRange != null ? blocked(NasHaCommand.setColorTemp) : null)
+        : null;
     bool canUse(NasHaCommand command) =>
         latestDevice.isReachable &&
         (latestDevice.isOn ||
@@ -657,10 +664,7 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
               NasHaCommand.setLightEffect,
               NasHaCommand.setHvacMode,
             }.contains(command)) &&
-        controller.commandUnavailableReason(
-          latestDevice.id,
-          command: command,
-        ) == null;
+        blocked(command) == null;
     return Column(
       key: ValueKey('smart-home-function-${latestDevice.id}'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -829,7 +833,12 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
           ),
         ],
         if (latestDevice.type == DeviceType.light) ...[
-          if (_deviceColorTemp(attrs) case (final low, final high))
+          if (lightControlIssue != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Text(lightControlIssue, style: theme.textTheme.bodySmall),
+            ),
+          if (temperatureRange case (final low, final high))
             _LightTemperatureControl(
               key: ValueKey('color-temperature-${latestDevice.id}'),
               low: low,
@@ -950,6 +959,13 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
     );
   }
 
+  final functions = card.functions;
+  final primaryLight = functions.where((feature) => feature.id == card.id && feature.domain == 'light').firstOrNull;
+  final lightDetails = primaryLight == null ? const <SmartDevice>[] : functions
+      .where((feature) => feature.id != primaryLight.id && !feature.hasPower &&
+          const {'sensor', 'binary_sensor', 'number', 'select', 'event'}.contains(feature.domain))
+      .toList(growable: false);
+
   return SingleChildScrollView(
     key: ValueKey(card.cardKey),
     padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(sheetCtx).padding.bottom + 20),
@@ -995,7 +1011,15 @@ Widget _devicePanel(BuildContext sheetCtx, WidgetRef modalRef,
 
         if (homeState.commandError != null && (card.features.length > 1 || !card.hasPower || !card.isReachable))
           Text(homeState.commandError!, style: TextStyle(color: theme.colorScheme.error)),
-        for (final feature in card.functions) featureControls(feature),
+        if (primaryLight != null) featureControls(primaryLight),
+        for (final feature in functions)
+          if (feature.id != primaryLight?.id && !lightDetails.contains(feature)) featureControls(feature),
+        if (lightDetails.isNotEmpty)
+          ExpansionTile(
+            key: PageStorageKey('light-other-functions-${card.cardKey}'),
+            title: const Text('其他设备数据'),
+            children: lightDetails.map(featureControls).toList(),
+          ),
       ],
     ),
   );

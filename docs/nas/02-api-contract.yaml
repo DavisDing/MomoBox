@@ -1122,6 +1122,39 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+    post:
+      tags: [home-assistant]
+      description: 为同一连接和同一授权对象保存设备卡的权限，批次内任意实体换源或权限无效时全部撤回。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permissions]
+              properties:
+                permissions:
+                  type: array
+                  minItems: 1
+                  maxItems: 150
+                  items:
+                    allOf:
+                      - $ref: '#/components/schemas/UpdateHAPermissionRequest'
+                      - required: [entity_row_id]
+      responses:
+        '204':
+          description: 设备权限全部保存
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /sync/conflicts:
     get:
       tags: [sync]
@@ -3008,6 +3041,10 @@ components:
       type: object
       required: [integration_id, entity_id, role, can_view, can_control, allowed_commands]
       properties:
+        entity_row_id:
+          type: string
+          format: uuid
+          description: 当前发现目录的实体行 ID，设备卡批量授权必须提供。
         user_id:
           description: 指定当前家庭账号，角色必须与成员身份匹配。个人权限优先，包含明确拒绝。省略字段表示共享角色默认值，禁止空值。
           type: string

@@ -46,6 +46,7 @@ type commandJSON struct {
 }
 
 type permissionJSON struct {
+	EntityRowID     string                  `json:"entity_row_id,omitempty"`
 	UserID          json.RawMessage         `json:"user_id,omitempty"`
 	IntegrationID   string                  `json:"integration_id"`
 	EntityID        string                  `json:"entity_id"`
@@ -534,17 +535,57 @@ func (h *Handler) updatePermission(w http.ResponseWriter, r *http.Request) {
 	if !h.decodeJSON(w, r, &input) {
 		return
 	}
-	var userID string
-	if input.UserID != nil && (json.Unmarshal(input.UserID, &userID) != nil || strings.TrimSpace(userID) == "") {
+	req, valid := input.request()
+	if !valid {
 		writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id must identify an account", nil)
 		return
 	}
-	value, err := h.deps.HomeAssistant.UpdatePermission(r.Context(), actor, homeassistant.PermissionRequest{UserID: userID, IntegrationID: input.IntegrationID, EntityID: input.EntityID, Role: input.Role, CanView: input.CanView, CanControl: input.CanControl, AllowedCommands: input.AllowedCommands})
+	value, err := h.deps.HomeAssistant.UpdatePermission(r.Context(), actor, req)
 	if err != nil {
 		h.serviceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, permissionResponse(value))
+}
+
+func (input permissionJSON) request() (homeassistant.PermissionRequest, bool) {
+	var userID string
+	if input.UserID != nil && (json.Unmarshal(input.UserID, &userID) != nil || strings.TrimSpace(userID) == "") {
+		return homeassistant.PermissionRequest{}, false
+	}
+	return homeassistant.PermissionRequest{UserID: userID, IntegrationID: input.IntegrationID, EntityID: input.EntityID,
+		EntityRowID: input.EntityRowID, Role: input.Role, CanView: input.CanView, CanControl: input.CanControl,
+		AllowedCommands: input.AllowedCommands}, true
+}
+
+func (h *Handler) updateDevicePermissions(w http.ResponseWriter, r *http.Request) {
+	if !h.requireService(w, r, "home_assistant", h.deps.HomeAssistant) {
+		return
+	}
+	actor, ok := h.haActor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Permissions []permissionJSON `json:"permissions"`
+	}
+	if !h.decodeJSON(w, r, &body) {
+		return
+	}
+	requests := make([]homeassistant.PermissionRequest, 0, len(body.Permissions))
+	for _, input := range body.Permissions {
+		req, valid := input.request()
+		if !valid {
+			writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id must identify an account", nil)
+			return
+		}
+		requests = append(requests, req)
+	}
+	if err := h.deps.HomeAssistant.UpdateDevicePermissions(r.Context(), actor, requests); err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) integrationsRoute(w http.ResponseWriter, r *http.Request) {
@@ -575,8 +616,10 @@ func (h *Handler) permissionsRoute(w http.ResponseWriter, r *http.Request) {
 		h.listPermissions(w, r)
 	case http.MethodPut:
 		h.updatePermission(w, r)
+	case http.MethodPost:
+		h.updateDevicePermissions(w, r)
 	default:
-		h.method(w, r, http.MethodGet+", "+http.MethodPut)
+		h.method(w, r, http.MethodGet+", "+http.MethodPut+", "+http.MethodPost)
 	}
 }
 

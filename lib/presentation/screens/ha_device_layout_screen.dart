@@ -186,7 +186,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
     final visible = groups.values.where((group) => group.any((e) =>
         [e.cardName, e.name, e.areaName, e.entityId].join(' ').toLowerCase().contains(_query))).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('设备组合'), actions: [
+      appBar: AppBar(title: const Text('设备组合与发布'), actions: [
         IconButton(
           tooltip: '刷新目录',
           onPressed: busy ? null : () {
@@ -216,7 +216,7 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
         if (busy) const LinearProgressIndicator(),
         if (state.catalogError != null || _feedback != null)
           Text(state.catalogError ?? _feedback!),
-        if (!busy && visible.isEmpty) const Text('没有匹配的设备，请先在 HA 设置中发现实体。'),
+        if (!busy && visible.isEmpty) const Text('没有匹配的设备，请在 HA 设置中核对目录。'),
         Expanded(child: ListView.builder(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           itemCount: visible.length,

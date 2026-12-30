@@ -1010,7 +1010,7 @@ void main() {
       });
     }
 
-    testWidgets('灯光详情保留色温、颜色和灯效，撤销单项授权后控件停止发送', (tester) async {
+    testWidgets('同一灯卡用主灯读数绘制亮度和色温，不依赖未知的附属实体', (tester) async {
       await tester.binding.setSurfaceSize(const Size(420, 1200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const attrs = <String, dynamic>{
@@ -1018,18 +1018,27 @@ void main() {
         'min_color_temp_kelvin': 2700,
         'max_color_temp_kelvin': 6500,
         'color_temp_kelvin': 4200,
+        'brightness_pct': 60,
         'hs_color': [140, 70],
         'effect': 'Reading',
         'effect_list': ['Reading', 'Sunset'],
       };
       final repository = _FakeHaRepository()
-        ..entities = [_entity(capabilities: [
-          'on_off', 'set_color_temp', 'set_light_color', 'set_light_effect',
-        ])]
-        ..permissions = [_permission(commands: [
-          'turn_on', 'turn_off', 'set_color_temp', 'set_light_effect',
-        ])]
-        ..remoteState = _state(value: 'on', attributes: attrs)
+        ..entities = [
+          _entity(entityId: 'number.aux_brightness', domain: 'number', name: '附属亮度',
+            deviceId: 'bed', controllable: false, capabilities: const []),
+          _entity(deviceId: 'bed', capabilities: [
+            'on_off', 'brightness', 'set_color_temp', 'set_light_color', 'set_light_effect',
+          ]),
+        ]
+        ..permissions = [
+          _permission(entityId: 'number.aux_brightness', canControl: false, commands: const []),
+          _permission(commands: ['turn_on', 'turn_off', 'set_brightness', 'set_color_temp', 'set_light_effect']),
+        ]
+        ..readings = {
+          'number.aux_brightness': _state(entityId: 'number.aux_brightness', value: 'unknown'),
+          _entityId: _state(value: 'on', attributes: attrs),
+        }
         ..result = _result(command: 'set_light_effect',
           attributes: {...attrs, 'effect': 'Sunset'});
       final controller = await _controller(repository);
@@ -1038,25 +1047,52 @@ void main() {
       final temperature = find.byKey(const ValueKey('color-temperature-$_deviceId'));
       final slider = find.descendant(of: temperature, matching: find.byType(Slider));
       final sunset = find.widgetWithText(ChoiceChip, 'Sunset');
+      expect(controller.state.devices, hasLength(1));
       expect(find.text('色温 · 4200 K'), findsOneWidget);
+      expect(find.text('当前亮度: 60%'), findsOneWidget);
+      final brightness = find.descendant(
+        of: find.byKey(const ValueKey(_deviceId)), matching: find.byType(Slider),
+      );
+      expect(tester.widget<Slider>(brightness).onChanged, isNotNull);
+      expect(controller.state.accessDeniedEntityIds, isEmpty);
+      expect(find.text('其他设备数据'), findsOneWidget);
       expect(find.text('颜色 · 140° / 70%'), findsOneWidget);
       expect(find.text('应用颜色'), findsNothing);
       expect(tester.widget<Slider>(slider).onChangeEnd, isNotNull);
+      repository.result = _result(command: 'set_brightness', value: 'on',
+        attributes: {...attrs, 'brightness_pct': 78});
+      tester.widget<Slider>(brightness).onChangeEnd!(78);
+      await tester.pumpAndSettle();
+      expect(find.text('当前亮度: 78%'), findsOneWidget);
+      repository.result = _result(command: 'set_color_temp', value: 'on',
+        attributes: {...attrs, 'brightness_pct': 78, 'color_temp_kelvin': 3500});
+      tester.widget<Slider>(slider).onChangeEnd!(3500);
+      await tester.pumpAndSettle();
+      expect(find.text('色温 · 3500 K'), findsOneWidget);
+      repository.result = _result(command: 'set_light_effect', value: 'on',
+        attributes: {...attrs, 'effect': 'Sunset'});
       await tester.ensureVisible(sunset);
       await tester.tap(sunset);
       await tester.pumpAndSettle();
-      expect(repository.commands, [NasHaCommand.setLightEffect]);
-      expect(repository.commandParameters.single, {'effect': 'Sunset'});
+      expect(repository.commands, [
+        NasHaCommand.setBrightness, NasHaCommand.setColorTemp, NasHaCommand.setLightEffect,
+      ]);
+      expect(repository.commandTargets, everyElement(_deviceId));
+      expect(repository.commandParameters, [
+        {'brightness': 78}, {'color_temp_kelvin': 3500}, {'effect': 'Sunset'},
+      ]);
 
-      repository
-        ..permissions = [_permission(commands: ['turn_on', 'turn_off', 'set_color_temp'])]
-        ..remoteState = _state(value: 'on', attributes: {...attrs, 'effect': 'Sunset'});
+      repository.permissions = [
+        _permission(entityId: 'number.aux_brightness', canControl: false, commands: const []),
+        _permission(commands: ['turn_on', 'turn_off', 'set_color_temp']),
+      ];
+      repository.readings[_entityId] = _state(value: 'on', attributes: {...attrs, 'effect': 'Sunset'});
       await controller.refresh();
       await tester.pumpAndSettle();
       expect(tester.widget<ChoiceChip>(sunset).selected, isTrue);
       expect(tester.widget<ChoiceChip>(sunset).onSelected, isNull);
       expect(tester.widget<Slider>(slider).onChangeEnd, isNotNull);
-      expect(repository.commands, hasLength(1));
+      expect(repository.commands, hasLength(3));
       await _unmountHome(tester);
     });
 
@@ -1503,13 +1539,15 @@ NasHaEntity _entity({
   String domain = 'light',
   String name = '客厅灯',
   String? areaName,
+  String? deviceId,
   bool controllable = true,
   List<String> capabilities = const ['on_off'],
   List<String> fanModes = const [],
   List<String> hvacModes = const [],
 }) => NasHaEntity(
   id: 'row-$entityId', integrationId: 'ha', entityId: entityId,
-  domain: domain, name: name, areaName: areaName,
+  domain: domain, name: name, areaName: areaName, deviceId: deviceId,
+  deviceName: deviceId == null ? null : '客厅灯',
   isVisible: true, isControllable: controllable,
   capabilities: capabilities, fanModes: fanModes, hvacModes: hvacModes, currentState: 'off',
 );

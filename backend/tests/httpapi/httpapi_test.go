@@ -214,6 +214,10 @@ func (*homeAssistantFake) ReviewGrants(context.Context, homeassistant.Actor, hom
 	return homeassistant.GrantResult{}, nil
 }
 
+func (f *homeAssistantFake) UpdateDevicePermissions(context.Context, homeassistant.Actor, []homeassistant.PermissionRequest) error {
+	return nil
+}
+
 func (f *homeAssistantFake) UpdatePermission(_ context.Context, _ homeassistant.Actor, request homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) {
 	f.permissionCalls++
 	f.permissionRequest = request
