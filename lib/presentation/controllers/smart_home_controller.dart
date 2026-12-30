@@ -90,6 +90,26 @@ class SmartHomeState {
   bool get hasPermissionError => accessDeniedEntityIds.isNotEmpty;
   bool get isPermissionNotice => message == _permissionNotice;
 
+  Set<OrbitPin> get litFloorPins {
+    final plan = fusion?.plan;
+    if (plan == null) return const {};
+    final lights = {
+      for (final row in entities)
+        if (row.domain == 'light' && row.isDailyVisible && row.revision == fusion!.revision)
+          row.id: (row.cardKey, row.target),
+    };
+    final on = {
+      for (final card in devices)
+        for (final feature in card.functions)
+          if (feature.domain == 'light' && feature.isReachable && feature.isOn)
+            (card.cardKey, feature.id),
+    };
+    return {
+      for (final pin in plan.pins)
+        if (lights[pin.lampId]?.$1 == pin.key && on.contains(lights[pin.lampId])) pin,
+    };
+  }
+
   SmartHomeState copyWith({
     List<SmartDevice>? devices,
     List<ConsumableLinkageLog>? logs,
@@ -185,6 +205,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   final void Function()? assertWritable;
   bool get _canManageIntegration => _role == 'owner' || _role == 'admin';
   Future<bool>? _refreshInFlight;
+  (String, String)? _sharedConnection;
   bool _discoveryInFlight = false;
   bool _permissionNoticeDismissed = false;
   final Map<String, NasHaEntity> _entitiesByKey = <String, NasHaEntity>{};
@@ -333,13 +354,18 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       if (!mounted) return false;
 
       FusionHome? fusion;
+      final connection = (integration.id, integration.baseUrl.toString());
       try {
         final shared = await _repository.fusion(integration.id);
         if (!mounted) return false;
         final arranged = shared.apply(entities);
         catalog = shared.apply(catalog);
-        entities = arranged;
+        // A missing row can mean a replacement or a newly hidden registry
+        // entry. Keep it in the settings catalog only until HA confirms it.
+        entities = arranged.where((row) => !row.usesFusionLayout || row.revision == shared.revision)
+            .toList(growable: false);
         fusion = shared;
+        _sharedConnection = connection;
       } catch (error) {
         if (!mounted) return false;
         if (error is NasApiError && (error.isUnauthorized || error.kind == NasApiErrorKind.forbidden)) {
@@ -347,21 +373,28 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         }
         // Missing integration is normal. A failed shared read must not restore
         // hidden entities or allow editing an unrelated local layout.
-        if (error is! NasApiError || error.kind != NasApiErrorKind.notFound) {
+        if (error is NasApiError && error.kind == NasApiErrorKind.notFound) {
+          _sharedConnection = null;
+        } else {
           catalogError ??= '暂时无法读取 Fusion 设备组合，请刷新后再编辑。';
-          if (state.haAddress == integration.baseUrl.toString()) {
+          if (_sharedConnection == connection) {
             final previous = {
               for (final row in state.entities)
                 if (row.integrationId == integration.id && row.revision.startsWith('fusion-'))
                   row.id: row,
             };
-            entities = entities.map((row) {
+            entities = entities.where((row) {
               final old = previous[row.id];
-              if (old == null || old.entityId != row.entityId) return row;
+              return !row.usesFusionLayout || old != null && old.target == row.target &&
+                  old.deviceId == row.deviceId;
+            }).map((row) {
+              if (!row.usesFusionLayout) return row;
+              final old = previous[row.id]!;
               return row.withFusion({
                 'group': old.groupId,
-                'name': old.groupName,
-                'area': old.areaName,
+                // A former group alias can describe a now revoked sibling.
+                'name': _canManageIntegration ? old.groupName : row.name,
+                'area': row.areaName,
                 'hidden': old.hidden,
                 'published': old.published,
               }, old.revision);
@@ -1395,6 +1428,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
   }
 
   String _friendlyCommandError(NasApiError error) {
+    if (error.kind == NasApiErrorKind.rateLimited) return error.message;
     if (error.code == 'HA_COMMAND_RESULT_UNKNOWN') {
       return '控制请求结果未知，请先核实设备状态再操作。';
     }
@@ -1579,12 +1613,20 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
     if (members.any((e) => e.integrationId != integrationId || !state.entityCatalog.contains(e))) {
       throw StateError('设备目录已变化，请重新选择。');
     }
+    final publish = action == 'publish' || action == 'publish_batch';
+    final apple = publish || action == 'unpublish';
+    if (apple && (!approved || !exclusive || state.fusion == null ||
+        (publish && !state.fusion!.canPublish(members, batch: action == 'publish_batch')))) {
+      throw StateError('请核对发布范围、设备分组和桥接状态。');
+    }
     state = state.copyWith(isLoading: true, commandError: null);
     try {
       await _repository.changeLayout(integrationId, action, members, name.trim(), idle: idle, active: active,
           approved: approved, exclusive: exclusive);
       if (mounted) await refresh();
       if (mounted && (state.activeIntegration?.id != integrationId || state.catalogError != null ||
+          (apple && state.fusion?.publicationMatches(members, published: publish,
+              name: action == 'publish' ? name.trim() : null) != true) ||
           (members.first.revision.startsWith('fusion-') &&
             (state.fusion == null || state.fusion!.revision == members.first.revision)))) {
         throw StateError('请刷新后核对设备组合。');
@@ -1635,7 +1677,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         state = state.copyWith(commandError: '目录已提交，但刷新失败，请重新刷新后核对。');
         return false;
       }
-      state = state.copyWith(message: '实体发现完成：${result.entities} 个实体。请在下方按角色授权后使用。');
+      state = state.copyWith(message: '目录已同步，共 ${result.entities} 个实体。可在下方选择授权对象并调整设备权限。');
       return true;
     } catch (error) {
       if (mounted) {
@@ -1725,6 +1767,9 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       return (connected: false, message: result.errorCode == 'invalid_credentials'
           ? 'HA 拒绝了访问，请检查令牌和权限。' : 'HA 暂时不可用，请检查地址和服务状态。');
     } on NasApiError catch (error) {
+      if (error.kind == NasApiErrorKind.rateLimited) {
+        return (connected: false, message: error.message);
+      }
       final message = switch (error.code) {
         'HA_UNAVAILABLE' => 'NAS 无法连接 HA，请检查地址和网络。',
         'HA_INVALID_URL' => '请核对 HA 地址，变更地址后需重新输入令牌。',
@@ -1765,9 +1810,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       if (mounted) state = state.copyWith(isCommandLoading: false);
     }
     if (!mounted) return false;
-    // Refresh once for the device. Non-responsive readings do not undo a save.
-    final refreshed = await _refreshChecked();
-    if (mounted && !refreshed) {
+    // Verify the permission reload independently of live device readings.
+    final previousPermissions = state.permissions;
+    await _refreshChecked();
+    if (mounted && identical(previousPermissions, state.permissions)) {
       state = state.copyWith(commandError: '权限已保存，但刷新失败，请刷新后核对。');
     }
     return mounted;

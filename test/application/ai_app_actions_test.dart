@@ -67,6 +67,54 @@ void main() {
     expect(await shopping.watchEntries().first, isEmpty);
   });
 
+  test('助手上下文只携带待购项，已完成的采购仍留在本机', () async {
+    await shopping.addOrMerge(itemName: '已购牙膏', targetQuantity: 1, reason: '手动添加');
+    final completed = (await shopping.readEntries()).single;
+    await shopping.setCompleted(completed.id, true);
+    await shopping.addOrMerge(itemName: '待购牛奶', targetQuantity: 2, reason: '手动添加');
+    final context = await actions.contextSnapshot();
+    expect(context, contains('待购牛奶'));
+    expect(context, isNot(contains('已购牙膏')));
+    expect(context, isNot(contains(completed.id)));
+    expect(await shopping.readEntries(), hasLength(2));
+  });
+
+  test('同一份确认并发提交时只能调用一次设备服务', () async {
+    var commands = 0;
+    final service = AiInventoryActionService(
+      settings,
+      inventory,
+      describeDevice: (_) async => '打开床头灯',
+      executeDevice: (_) async {
+        commands++;
+        return '已开启';
+      },
+    );
+    final proposal = action({'kind': 'device_control', 'id': 'light.bedside', 'command': 'turn_on'});
+    final description = await service.describe(proposal);
+    Future<String> submit() => service.executeWithResult(
+      proposal, confirmedDescription: description,
+    );
+    final first = submit();
+    await expectLater(submit(), throwsStateError);
+    expect(await first, '已开启');
+    expect(commands, 1);
+  });
+
+  test('直接采购建议区分同名物品，确认后只写指定 ID', () async {
+    const draft = IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 1);
+    final first = await inventory.intake(draft);
+    final second = await inventory.intake(draft);
+    final proposed = action({
+      'kind': 'shopping_add', 'name': '牛奶', 'quantity': 2, 'productId': second,
+    });
+    final description = await actions.describe(proposed);
+    expect(description, contains('物品 ID $second'));
+    expect(description, isNot(contains(first)));
+    await actions.execute(proposed, confirmedDescription: description);
+    expect((await shopping.readEntries()).single.productId, second);
+  });
+
   test('采购增量合并、完成、恢复与单条删除走真实服务，未入库', () async {
     final proposed = action({'kind': 'shopping_add', 'name': '纸巾', 'quantity': 3});
     await confirm(proposed);
@@ -164,6 +212,18 @@ void main() {
   });
 
   test('删库/SQL/越权字段/无效日期和错误数量拒绝；合规入库保留日期与元数据', () {
+    for (final extra in [
+      {'sql': 'DELETE FROM products'},
+      {'tool': 'run'},
+      {'reply': ['不能用列表表示回复']},
+    ]) {
+      final mixed = jsonEncode({
+        'action': {'kind': 'shopping_add', 'name': '纸巾', 'quantity': 1},
+        ...extra,
+      });
+      expect(AiInventoryAction.parse(mixed), isNull);
+      expect(AiInventoryAction.displayText(mixed), contains('未执行任何操作'));
+    }
     for (final data in <Map<String, Object?>>[
       {'kind': 'drop_database'}, {'kind': 'execute_sql', 'sql': 'DELETE FROM products'},
       {'kind': 'intake', 'name': '牛奶', 'quantity': 2, 'mergeProductId': 'guessed'},

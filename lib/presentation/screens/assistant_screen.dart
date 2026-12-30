@@ -180,16 +180,24 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
     if (text.isEmpty) return;
     _composerFocus.unfocus();
+    final store = _store;
+    final session = store.current;
     final assertWorkspace = _workspaceGuard();
+    bool canSend() {
+      if (!mounted) return false;
+      assertWorkspace();
+      return identical(store, _store) && identical(session, store.current) &&
+          !_isLoading && (ModalRoute.of(context)?.isCurrent ?? true);
+    }
     _checkingConsent = true;
     try {
       final settings = ref.read(settingsRepositoryProvider);
       const consentKey = 'ai_assistant_context_consent_backend_v2';
       if (await settings.getValue(consentKey) != 'true') {
-        if (!mounted) return;
+        if (!mounted || !canSend()) return;
         final consent = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
           title: const Text('发送给你配置的 AI 服务？'), scrollable: true,
-          content: const Text('提问会携带近期对话，以及当前库存/批次、采购、待处理提醒、已保存家务和已授权设备状态。'
+          content: const Text('提问会携带近期对话，以及当前库存/批次、待购项、待处理提醒、已保存家务和已授权设备状态。'
             '数据先发送到家庭 NAS，再由 NAS 转交给配置的主 AI 服务，必要时也可能发送到备用服务。'
             '不会向模型发送图片、密钥或账号凭据。'
             '\n同意发送不代表同意操作，任何变更仍须逐次确认。此选择会保存在本机。'),
@@ -198,26 +206,21 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('同意并发送')),
           ],
         ));
-        if (consent != true || !mounted) return;
+        if (consent != true || !canSend()) return;
         await settings.setValue(consentKey, 'true');
       }
+      if (!canSend()) return;
+    } on BackendProcessingSetupException catch (error) {
+      if (mounted) showAppSnackBar(context, SnackBar(content: Text(error.message)));
+      return;
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('发送授权保存失败，请重试。')));
       return;
     } finally {
       _checkingConsent = false;
     }
-    if (!mounted || _isLoading) return;
-    try {
-      assertWorkspace();
-    } on BackendProcessingSetupException catch (error) {
-      showAppSnackBar(context, SnackBar(content: Text(error.message)));
-      return;
-    }
-    _textController.clear();
-    final store = _store;
+    if (presetText == null && _textController.text.trim() == text) _textController.clear();
     final service = ref.read(aiAssistantServiceProvider);
-    final session = store.current;
     final operation = store.send(text, service, assertWorkspace: assertWorkspace,
       reviewGrants: (intent, id, check) => _reviewGrants(store, session, intent, id, check),
     );
@@ -310,6 +313,10 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       return '已为指定账号更新 ${plan.changes.length} 项设备权限。'
           '${refreshed ? "" : "家居页未完全刷新，请稍后刷新核对。"}';
     } on NasApiError catch (error) {
+      if (error.kind == NasApiErrorKind.rateLimited) {
+        submitted = false;
+        return error.message;
+      }
       if (const {NasApiErrorKind.notFound, NasApiErrorKind.forbidden,
           NasApiErrorKind.validation, NasApiErrorKind.conflict}.contains(error.kind)) {
         submitted = false;
@@ -546,6 +553,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     final store = _store;
     final origin = _currentSession;
     final service = ref.read(aiInventoryActionServiceProvider);
+    final assertWorkspace = _workspaceGuard();
+    void checkOrigin({bool inSheet = false}) {
+      if (!mounted || !identical(store, _store) || !identical(origin, store.current) ||
+          !origin.messages.contains(message) ||
+          (!inSheet && !(ModalRoute.of(context)?.isCurrent ?? true))) {
+        throw StateError('当前会话已变化，请重新确认。');
+      }
+      assertWorkspace();
+    }
     // Lock before opening the confirmation route to prevent duplicate dialogs.
     if (store.actionReceipts.containsKey(message.id)) return;
     setState(() => store.actionReceipts[message.id] = '等待确认');
@@ -555,25 +571,28 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           ? await service.describePurchasePlan(action) : null;
       final description = purchasePlan?.description ?? await service.describe(action);
       if (!mounted) return;
+      checkOrigin();
       if (action.kind == 'intake') {
         await showModalBottomSheet<void>(
           context: context, isScrollControlled: true, useSafeArea: true,
-          builder: (_) => IntakeSheet(
+          builder: (sheetContext) => IntakeSheet(
             initialDraft: action.intakeDraft,
             initialCategoryFromAi: true,
             beforeIntake: () async {
-              if (!store.sessions.contains(origin)) throw StateError('原会话已删除，请重新提问。');
+              checkOrigin(inSheet: true);
               if (executing) throw StateError('本次入库已提交，请先核实库存。');
               // This guard must precede any await: closing the sheet while a
               // permission/save future is pending must not unlock the proposal.
               executing = true;
               try {
                 await service.checkPermission();
+                checkOrigin(inSheet: true);
                 store.actionReceipts[message.id] = '执行中／中断后请核实结果，勿重复提交';
                 await store.save();
                 await service.checkPermission();
-                if (!store.sessions.contains(origin)) {
-                  throw StateError('原会话已删除，请重新提问。');
+                checkOrigin(inSheet: true);
+                if (!sheetContext.mounted || !(ModalRoute.of(sheetContext)?.isCurrent ?? true)) {
+                  throw StateError('入库草稿已关闭，请重新确认。');
                 }
               } catch (_) {
                 // Intake has not reached the inventory service yet. A failed
@@ -621,21 +640,32 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         );
         if (confirmed != true) return;
       }
-      if (!store.sessions.contains(origin)) return;
+      checkOrigin();
+      await service.checkPermission();
+      checkOrigin();
       store.actionReceipts[message.id] = '执行中／中断后请核实结果，勿重复提交';
       await store.save();
-      executing = true;
+      checkOrigin();
       late final String completionMessage;
       if (action.kind == 'open_page') {
         await service.checkPermission();
         if (!mounted) return;
+        checkOrigin();
+        executing = true;
         await Navigator.of(context).push<void>(MaterialPageRoute(
           builder: (_) => _actionPage(action.string('page')!),
         ));
         completionMessage = '已打开${AiInventoryAction.pages[action.string('page')]}页面；具体操作以页面结果为准。';
       } else {
-        completionMessage = await service.executeWithResult(action,
-          confirmedDescription: description, purchaseSelection: purchaseSelection);
+        completionMessage = await service.executeWithResult(
+          action,
+          confirmedDescription: description,
+          purchaseSelection: purchaseSelection,
+          onSubmitting: () {
+            checkOrigin();
+            executing = true;
+          },
+        );
       }
       store.actionReceipts[message.id] = action.kind == 'open_page' ? '已打开页面' : '已执行';
       if (store.sessions.contains(origin)) {
@@ -647,7 +677,12 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       if (executing && !{'已执行', '已打开页面'}.contains(store.actionReceipts[message.id])) {
         store.actionReceipts[message.id] = '执行结果未确认，请核实后重新提问';
       }
-      final detail = error is StateError ? error.message : '操作或记录保存失败，请先核实实际结果。';
+      final detail = switch (error) {
+        StateError() => error.message,
+        BackendProcessingSetupException() => error.message,
+        FormatException() when !executing => '建议已失效，请重新提问。',
+        _ => executing ? '操作或记录保存失败，请先核实实际结果。' : '操作未提交，请重新确认。',
+      };
       if (executing && !{'已执行', '已打开页面'}.contains(store.actionReceipts[message.id]) &&
           store.sessions.contains(origin)) {
         origin.messages.add(ChatMessage(id: const Uuid().v4(), role: 'assistant',
@@ -792,9 +827,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     final messageIndex = _messages.length - 1 - index + (hasPreview ? 1 : 0);
                     final msg = _messages[messageIndex];
                     final isUser = msg.role == 'user';
-                    final readOnly = msg.isReceipt || msg.isImageQuestion;
-                    final action = isUser || readOnly ? null : AiInventoryAction.parse(msg.content);
-                    final householdLink = isUser || readOnly ? null : _householdLink(msg.content);
+                    final readOnly = msg.role != 'assistant' || msg.isReceipt || msg.isImageQuestion;
+                    final action = readOnly ? null : AiInventoryAction.parse(msg.content);
+                    final householdLink = readOnly ? null : _householdLink(msg.content);
                     return Align(
                       key: ValueKey(msg.id),
                       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -818,7 +853,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                               const Icon(Icons.receipt_long_outlined, size: 20),
                             if (isUser && msg.isImageQuestion)
                               const Icon(Icons.image_outlined, size: 20, semanticLabel: '图片'),
-                            if (!isUser && !readOnly)
+                            if (!readOnly)
                               AssistantMessageBody(content: msg.content)
                             else
                               SelectableText(

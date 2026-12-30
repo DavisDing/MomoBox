@@ -25,6 +25,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          familyTimeZoneProvider.overrideWith(
+            (ref) => Stream.value('America/New_York'),
+          ),
           inventoryProvider.overrideWith(
             (ref) => Stream.value(<InventoryItem>[]),
           ),
@@ -74,6 +77,7 @@ void main() {
     await tester.tap(find.text('保存 ICS'));
     await tester.pumpAndSettle();
     expect(picker.fileName, 'momobox_reminders.ics');
+    expect(picker.content, contains('X-WR-TIMEZONE:America/New_York\r\n'));
     expect(picker.content, contains('DTSTART;VALUE=DATE:20261204\r\n'));
     expect(picker.content, contains('RRULE:FREQ=WEEKLY;INTERVAL=2\r\n'));
     expect(picker.content, contains('TRIGGER:PT9H\r\n'));

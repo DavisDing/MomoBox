@@ -1,13 +1,15 @@
+import 'dart:async';
+
 import 'package:uuid/uuid.dart';
 
 import '../data/repositories/settings_repository.dart';
 import '../domain/models/chore_models.dart';
 
 class ChoreService {
-  ChoreService(this._settingsRepository, {DateTime Function()? clock,this.assertWritable})
+  ChoreService(this._settingsRepository, {FutureOr<DateTime> Function()? clock, this.assertWritable})
       : _clock = clock ?? DateTime.now;
 
-  final DateTime Function() _clock;
+  final FutureOr<DateTime> Function() _clock;
   final void Function()? assertWritable;
   Future<List<ChoreItem>>? _loading;
 
@@ -37,7 +39,7 @@ class ChoreService {
         return const [];
       }
       // 首次初始化默认预设
-      final defaults = ChoreItem.defaultPresets(_clock());
+      final defaults = ChoreItem.defaultPresets(await _clock());
       await _saveChores(defaults);
       return defaults;
     }
@@ -69,17 +71,9 @@ class ChoreService {
     String? notes,
     bool initializePresets = true,
   }) async {
+    if (title.trim().isEmpty) throw ArgumentError('请填写事项名称。');
     final chores = await (initializePresets ? getChores() : readSavedChores());
-    final now = _clock();
-    final due = nextDueDate ?? DateTime(now.year, now.month, now.day +
-        switch (repeatInterval) {
-          ChoreRepeatInterval.daily => 1,
-          ChoreRepeatInterval.weekly => 7,
-          ChoreRepeatInterval.biweekly => 14,
-          ChoreRepeatInterval.monthly => 30,
-          ChoreRepeatInterval.quarterly => 90,
-        },
-    );
+    final due = nextDueDate ?? repeatInterval.nextAfter(await _clock());
 
     final item = ChoreItem(
       id: const Uuid().v4(),
@@ -101,7 +95,7 @@ class ChoreService {
     final index = chores.indexWhere((c) => c.id == id);
     if (index == -1) return null;
 
-    final updatedItem = chores[index].complete(completionDate: completionDate);
+    final updatedItem = chores[index].complete(completionDate: completionDate ?? await _clock());
     final updatedList = List<ChoreItem>.from(chores);
     updatedList[index] = updatedItem;
     await _saveChores(updatedList);
@@ -119,6 +113,7 @@ class ChoreService {
     String? notes,
     bool? isEnabled,
   }) async {
+    if (title.trim().isEmpty) throw ArgumentError('请填写事项名称。');
     final chores = await getChores();
     final index = chores.indexWhere((c) => c.id == id);
     if (index == -1) return;

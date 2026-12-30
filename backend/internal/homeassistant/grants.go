@@ -19,6 +19,9 @@ type GrantRequest struct {
 	Revision      string   `json:"revision,omitempty"`
 	IDs           []string `json:"ids,omitempty"`
 	Access        string   `json:"access,omitempty"`
+	// Supplied only by the NAS, never decoded from the assistant or phone.
+	connection *Integration
+	fusion     *FusionSnapshot
 }
 
 // Membership identity participates in the revision but stays on the NAS.
@@ -74,10 +77,22 @@ func (s *Service) ReviewGrants(ctx context.Context, actor Actor, req GrantReques
 	if !ok {
 		return GrantResult{}, businessError(CodeNotConfigured, "grant storage unavailable", nil)
 	}
+	if client, ok := s.Client.(FusionClient); ok {
+		// Read outside the database transaction on both preview and apply.
+		integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, req.IntegrationID)
+		if err != nil {
+			return GrantResult{}, err
+		}
+		snapshot, err := client.ReadFusion(ctx, integration.BaseURL, token, false)
+		if err != nil || (snapshot != nil && !fusionRevision.MatchString(snapshot.Revision)) {
+			return GrantResult{}, businessError(CodeIntegrationUnavailable, "cannot verify Fusion layout", nil)
+		}
+		req.connection, req.fusion = &integration, snapshot
+	}
 	return store.ReviewGrants(ctx, actor, req)
 }
 
-// Fan speed, volume, scenes and scripts require separate manual authorization.
+// The assistant only grants routine commands. Use the device card for the full list.
 func grantCommands(e HAEntity) []Command {
 	commands := []Command{}
 	if !e.IsControllable {
@@ -125,6 +140,9 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 		integration.ID != req.IntegrationID || integration.FamilyID != actor.FamilyID || !integration.Enabled || integration.Status == IntegrationDisabled {
 		return GrantResult{}, nil, businessError(CodeForbidden, "grant review unavailable", nil)
 	}
+	if req.connection != nil && !sameActiveConnection(integration, *req.connection) {
+		return GrantResult{}, nil, businessError(CodeNotConfigured, "HA connection changed", nil)
+	}
 	current := make(map[string]EntityPermission)
 	for _, p := range permissions {
 		if p.Role != target.Role || p.FamilyID != actor.FamilyID || p.IntegrationID != integration.ID {
@@ -143,8 +161,19 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 	capabilities := make(map[string][]any)
 	for _, e := range entities {
 		if e.FamilyID != actor.FamilyID || e.IntegrationID != integration.ID || e.ID == "" ||
-			!e.IsVisible || e.Layout.Hidden || e.Source.ManagementOnly || strings.TrimSpace(e.Source.RegistryID) == "" ||
+			!e.IsVisible || e.Source.ManagementOnly || strings.TrimSpace(e.Source.RegistryID) == "" ||
 			e.Domain == "scene" || e.Domain == "script" {
+			continue
+		}
+		if req.fusion != nil {
+			row, ok := req.fusion.Entities[e.EntityID]
+			if !ok || !groupID.MatchString(row.Group) || row.Proof != sourceProof(e.EntityID, e.Source) {
+				continue
+			}
+			e.Layout = DeviceLayout{Group: row.Group, Name: row.Name, Hidden: row.Hidden, Revision: req.fusion.Revision}
+			e.AreaName = row.Area
+		}
+		if e.Layout.Hidden {
 			continue
 		}
 		key, name := "entity/"+e.ID, e.Name
@@ -158,7 +187,9 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 		}
 		p := current[e.ID]
 		f := GrantFeature{ID: e.ID, EntityID: e.EntityID, Name: e.Name, Card: key, Device: name,
-			Area: e.AreaName, View: p.CanView, Control: p.CanControl && len(p.AllowedCommands) > 0, Commands: grantCommands(e)}
+			Area: e.AreaName, View: p.CanView, Commands: grantCommands(e)}
+		f.Control = p.CanView && p.CanControl && len(f.Commands) > 0 &&
+			!slices.ContainsFunc(f.Commands, func(c Command) bool { return !slices.Contains(p.AllowedCommands, c) })
 		result.Features = append(result.Features, f)
 		byID[e.ID], sources[e.ID], layouts[e.ID] = f, e.Source, e.Layout
 		capabilities[e.ID] = []any{e.Domain, e.IsControllable, e.Capabilities, e.HVACModes, e.TemperatureMin, e.TemperatureMax}
@@ -182,13 +213,21 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 		f, ok := byID[id]
 		delete(byID, id)
 		control := req.Access == "control" && len(f.Commands) > 0
-		if !ok || f.Control || (f.View && !control) {
+		if !ok || (f.View && (!control || f.Control)) {
 			return GrantResult{}, nil, businessError(CodeInvalidArgument, "invalid or repeated grant target", nil)
 		}
 		p := EntityPermission{EntityRowID: id, EntityID: f.EntityID, IntegrationID: integration.ID,
 			FamilyID: actor.FamilyID, Role: target.Role, UserID: target.UserID, CanView: true, CanControl: control}
+		if existing := current[id]; existing.CanView && existing.CanControl {
+			p.CanControl = true
+			p.AllowedCommands = slices.Clone(existing.AllowedCommands)
+		}
 		if control {
-			p.AllowedCommands = f.Commands
+			for _, command := range f.Commands {
+				if !slices.Contains(p.AllowedCommands, command) {
+					p.AllowedCommands = append(p.AllowedCommands, command)
+				}
+			}
 		}
 		updates = append(updates, p)
 	}

@@ -52,8 +52,13 @@ type FamilyService interface {
 	CreateFamily(context.Context, string, family.CreateFamilyRequest) (family.FamilyResponse, error)
 	CurrentFamily(context.Context, string) (family.FamilyResponse, error)
 	CreateInvite(context.Context, string, string, family.CreateInviteRequest) (family.InviteResponse, error)
-	Join(context.Context, string, family.JoinFamilyRequest) (family.FamilyResponse, error)
+	Join(context.Context, string, family.JoinFamilyRequest) (family.JoinRequestResponse, error)
+	LatestJoinRequest(context.Context, string) (family.JoinRequestResponse, error)
+	ListJoinRequests(context.Context, string, string) (family.JoinRequestsResponse, error)
+	ReviewJoinRequest(context.Context, string, string, family.ReviewJoinRequest) (family.JoinRequestResponse, error)
 	ListMembers(context.Context, string, string) (family.MembersResponse, error)
+	SetMemberRole(context.Context, string, string, family.SetMemberRoleRequest) error
+	RemoveMember(context.Context, string, string, family.RemoveMemberRequest) error
 }
 
 type DeviceService interface {

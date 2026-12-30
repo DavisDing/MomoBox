@@ -66,26 +66,32 @@ FOR SHARE OF d,fm,f`, deviceID, familyID, userID).Scan(&activeID)
 
 func (r *RefreshTokenRepository) Create(ctx context.Context, record auth.RefreshTokenRecord) error {
 	return common.WithTx(ctx, r.db, nil, func(tx *sql.Tx) error {
-		if err := lockSessionScope(ctx, tx, record.UserID, record.FamilyID, record.DeviceID); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, createRefreshTokenSQL,
-			record.ID, record.UserID, record.DeviceID, []byte(record.TokenHash), record.ExpiresAt, record.CreatedAt, record.FamilyID)
-		if common.HasSQLState(err, common.SQLStateUniqueViolation) {
-			return &auth.ServiceError{Code: auth.CodeConflict, Message: "refresh token already exists", Cause: err}
-		}
-		if err != nil {
-			return err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count == 0 {
-			return &auth.ServiceError{Code: auth.CodeConflict, Message: "current family or device is unavailable"}
-		}
-		return nil
+		return CreateSessionTx(ctx, tx, record)
 	})
+}
+
+// CreateSessionTx is also used during invited registration so a failed
+// session write rolls back the application and its invitation use.
+func CreateSessionTx(ctx context.Context, tx *sql.Tx, record auth.RefreshTokenRecord) error {
+	if err := lockSessionScope(ctx, tx, record.UserID, record.FamilyID, record.DeviceID); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, createRefreshTokenSQL,
+		record.ID, record.UserID, record.DeviceID, []byte(record.TokenHash), record.ExpiresAt, record.CreatedAt, record.FamilyID)
+	if common.HasSQLState(err, common.SQLStateUniqueViolation) {
+		return &auth.ServiceError{Code: auth.CodeConflict, Message: "refresh token already exists", Cause: err}
+	}
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return &auth.ServiceError{Code: auth.CodeConflict, Message: "current family or device is unavailable"}
+	}
+	return nil
 }
 
 const createRefreshTokenSQL = `

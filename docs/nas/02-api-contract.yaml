@@ -161,7 +161,7 @@ paths:
   /auth/register:
     post:
       tags: [auth]
-      description: 默认 first_setup 只允许首账号无邀请码注册；后续可携 invite_code 原子创建账号并以 member 加入家庭，不生成半成品账号或误消耗邀请。
+      description: 默认 first_setup 只允许首账号无邀请码注册；后续携 invite_code 原子创建账号并提交待审申请，获批前无家庭权限。
       security: []
       requestBody:
         required: true
@@ -180,6 +180,8 @@ paths:
                 $ref: '#/components/schemas/AuthResponse'
         '400':
           $ref: '#/components/responses/ValidationFailed'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           description: 注册模式不允许或账号已存在
           content:
@@ -314,7 +316,7 @@ paths:
       tags: [families]
       description: |
         幂等初始化当前家庭。尚无家庭时原子创建“我的家庭”（Asia/Shanghai）并授予创建者 owner。
-        当前用户已有家庭时直接返回；NAS 已有家庭但用户不属于其中时返回 403，需要邀请码加入。
+        当前用户已有家庭时直接返回；NAS 已有家庭但用户不属于其中时返回 403，需要凭邀请码申请并获批。
         无请求体。旧 POST /families 同样禁止额外创建活跃家庭，避免绕过邀请。
       responses:
         '200':
@@ -381,21 +383,61 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
         '200':
-          description: 加入成功
+          description: 已提交申请或返回同一待审申请。提交成功消耗一次邀请，获批前不授予家庭身份。
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FamilyResponse'
+                $ref: '#/components/schemas/JoinRequestResponse'
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: 邀请无效
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /families/join-requests/me:
+    get:
+      tags: [families]
+      description: 仅查询本账号最近的申请。批准后需刷新凭据再读取当前家庭。
+      responses:
+        '200':
+          description: 当前申请，无记录时 request 为 null
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                type: object
+                required: [request]
+                properties:
+                  request:
+                    oneOf:
+                      - $ref: '#/components/schemas/FamilyJoinRequest'
+                      - type: 'null'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /families/join-requests:
+    get:
+      tags: [families]
+      description: 仅当前家庭创建人或管理员可读取待审申请。
+      responses:
+        '200':
+          description: 按申请时间排列的待审申请
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests]
+                properties:
+                  requests:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FamilyJoinRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /families/members:
     get:
@@ -417,6 +459,102 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /families/join-requests/review:
+    post:
+      tags: [families]
+      description: 创建人或管理员任一人批准或拒绝。批准后成为普通成员，已复核的申请返回冲突。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, decision]
+              properties:
+                request_id: {type: string, format: uuid}
+                decision: {type: string, enum: [approve, reject]}
+      responses:
+        '200':
+          description: 已复核的申请
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinRequestResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /families/members/role:
+    post:
+      tags: [families]
+      description: 仅创建人可任免管理员，不可更改本人或创建人身份。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, role]
+              properties:
+                user_id: {type: string, format: uuid}
+                role: {type: string, enum: [admin, member]}
+      responses:
+        '204':
+          description: 成员角色已更新
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /families/members/remove:
+    post:
+      tags: [families]
+      description: 创建人可移除管理员和普通成员，管理员只能移除普通成员。禁止移除本人。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id: {type: string, format: uuid}
+      responses:
+        '204':
+          description: 已移除成员并撤销原会话和设备
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /devices:
     post:
@@ -790,7 +928,7 @@ paths:
                           properties:
                             group: {type: string}
                             point: {type: array, minItems: 2, maxItems: 3, items: {type: number}}
-                            lamp: {type: boolean}
+                            lamp_id: {type: string, format: uuid, description: 当前账号可见且属于该点位的灯光目录行 ID}
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -830,7 +968,7 @@ paths:
   /home-assistant/integrations/{integration_id}/layout:
     put:
       tags: [home-assistant]
-      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，无 Fusion 时首次编辑传空版本。共享模式使用同一次 fusion 读取的 revision，名称最多 48 字。group 和 publish 需要名称，其他动作传空串。publish_batch 依据 HA 现有分组及名称发布，每卡最多 11 项，整批最多 150 项，不接受负载阈值。单配件发布和取消发布最多 11 项。所有 Apple 发布操作都需明确确认 approved 与 exclusive。权限独立保存。
+      description: 家庭创建者或管理员原子修改所选实体的展示方式。使用 NAS 实体主键及当前布局版本，无 Fusion 时首次编辑传空版本。共享模式使用同一次 fusion 读取的 revision，名称最多 48 字。group 和 publish 需要名称，其他动作传空串。publish 只选同一张未发布卡片中的可见功能。publish_batch 依据 HA 现有分组及名称发布，每卡最多 11 项，整批最多 150 项，不接受负载阈值。单配件发布和取消发布最多 11 项。所有 Apple 发布操作都需明确确认 approved 与 exclusive。发布的命令范围由 NAS 按当前账号授权计算，Fusion 按实际能力复核。权限独立保存。
       parameters:
         - $ref: '#/components/parameters/IntegrationId'
       requestBody:
@@ -1005,7 +1143,7 @@ paths:
   /home-assistant/permission-grants:
     post:
       tags: [home-assistant]
-      description: 仅当前家庭创建者或管理员可预览本家庭一个账号的日常设备权限。角色由 NAS 读取。确认时按同一账号、连接、预览版本和实体行 ID 一次性新增授权。只读功能只授予查看，已有控制白名单保持不变。
+      description: 仅当前家庭创建者或管理员可预览本家庭一个账号的日常设备权限。角色由 NAS 读取。启用 Fusion 时预览和提交均按共享分组及版本核对，隐藏和换源项排除，无法核对时停止授权。确认时按同一账号、连接、预览版本和实体行 ID 一次性新增授权。只读功能只授予查看。控制授权补齐常规命令并保留已有白名单。
       requestBody:
         required: true
         content:
@@ -1037,7 +1175,7 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
         '200':
-          description: 预览返回目标账号、权限、设备归属和可新增的常规命令，不含实时状态。确认成功只返回写入项数。
+          description: 预览返回目标账号、权限、设备归属和适用的常规命令，不含实时状态。确认成功只返回写入项数。
           content:
             application/json:
               schema:
@@ -1067,7 +1205,7 @@ paths:
                         device: {type: string}
                         area: {type: string}
                         view: {type: boolean}
-                        control: {type: boolean}
+                        control: {type: boolean, description: 该实体的全部适用常规命令均已获授权。}
                         commands:
                           type: array
                           items: {type: string, enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, play, pause]}
@@ -2212,7 +2350,7 @@ components:
 
         invite_code:
           type: string
-          description: 家庭创建者发出的有效邀请码；首账号可省略。原文仅用于本次验证，不写入日志。
+          description: 家庭创建人或管理员发出的有效邀请码；首账号可省略。原文仅用于本次验证，不写入日志。
 
     LoginRequest:
       type: object
@@ -2298,7 +2436,18 @@ components:
         family:
           $ref: '#/components/schemas/Family'
         membership:
-          $ref: '#/components/schemas/FamilyMembership'
+          allOf:
+            - $ref: '#/components/schemas/FamilyMembership'
+            - type: object
+              required: [user_id]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                  description: 当前登录账号，App 在设备登记前核对
+                joined_at:
+                  type: string
+                  format: date-time
 
     Family:
       type: object
@@ -2373,6 +2522,26 @@ components:
           type: string
           minLength: 8
           maxLength: 128
+
+    FamilyJoinRequest:
+      type: object
+      required: [id, family_id, applicant, status, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        family_id: {type: string, format: uuid}
+        applicant:
+          $ref: '#/components/schemas/User'
+        status: {type: string, enum: [pending, approved, rejected]}
+        created_at: {type: string, format: date-time}
+        reviewed_at: {type: string, format: date-time}
+        reviewed_by: {type: string, format: uuid}
+
+    JoinRequestResponse:
+      type: object
+      required: [request]
+      properties:
+        request:
+          $ref: '#/components/schemas/FamilyJoinRequest'
 
     RegisterDeviceRequest:
       type: object

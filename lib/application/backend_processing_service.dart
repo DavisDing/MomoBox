@@ -13,6 +13,10 @@ import '../services/media_storage_service.dart';
 /// NAS processing is required. An unavailable session must throw.
 typedef BackendResolver = Future<NasSyncApi?> Function();
 
+class _MediaIdentityMismatch extends FormatException {
+  const _MediaIdentityMismatch() : super('后端图片关联不匹配。');
+}
+
 class BackendProcessingService {
   static const _mediaPageSize = 50;
   static const _mediaPageBudget = 20;
@@ -175,7 +179,8 @@ class BackendProcessingService {
       rethrow;
     }
     api.assertCurrentSession();
-    if (result['id'] != asset.id || result['ocr_status'] != 'complete') {
+    if (result['id'] != asset.id || result['deleted_at'] != null ||
+        result['ocr_status'] != 'complete' || result['ocr_text'] is! String) {
       await ocrState('ocr_failed', error: '后端 OCR 失败，可重试或手动输入');
       throw StateError(result['ocr_status'] == 'processing'
           ? '后端正在识别，请稍后重试。' : '后端 OCR 失败，可重试或手动输入。');
@@ -265,6 +270,23 @@ class BackendProcessingService {
     return api.processingRequest('/media/$id', method: 'GET', timeout: remaining);
   }
 
+  static final _sourceHash = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool _validProductMetadata(Map<String, dynamic> row) {
+    final product = row['entity_id'];
+    final deleted = row['deleted_at'];
+    final created = row['created_at'];
+    final hash = row['sha256'];
+    final size = row['size_bytes'];
+    return row['entity_type'] == 'product' &&
+        product is String && _uuidPattern.hasMatch(product) &&
+        MediaAssetType.values.any((type) => type.storageValue == row['media_type']) &&
+        hash is String && _sourceHash.hasMatch(hash) &&
+        size is int && size > 0 && size <= 8 * 1024 * 1024 &&
+        created is String && DateTime.tryParse(created) != null &&
+        (deleted == null || (deleted is String && DateTime.tryParse(deleted) != null));
+  }
+
   Future<void> _applyProductMedia(
     NasSyncApi api, String scope, Map<String, dynamic> row, MediaAsset? local, Stopwatch timer, {
     bool includesContent = false,
@@ -282,16 +304,23 @@ class BackendProcessingService {
           ? row
           : await _fetchMedia(api, id, timer);
       api.assertCurrentSession();
-      if (full['id'] != id || full['entity_type'] != 'product' ||
-          full['entity_id'] != row['entity_id']) {
-        throw const FormatException('后端图片关联不匹配。');
+      if (full['id'] != id || !_validProductMetadata(full) ||
+          full['entity_id'] != row['entity_id'] ||
+          full['media_type'] != row['media_type'] || full['sha256'] != row['sha256'] ||
+          full['size_bytes'] != row['size_bytes']) {
+        throw const _MediaIdentityMismatch();
       }
       if (full['deleted_at'] != null) {
         await _deleteCachedMedia(api, id, scope, local);
         return;
       }
       row = full;
-      downloaded = await storage.storeBackendImage(id, base64Decode(full['content'] as String));
+      // SHA-256 identifies the original upload. The NAS returns normalized JPEG bytes.
+      final bytes = base64Decode(full['content'] as String);
+      if (bytes.length != full['size_bytes']) {
+        throw const FormatException('后端图片大小不符。');
+      }
+      downloaded = await storage.storeBackendImage(id, bytes);
     }
     final image = downloaded;
     final entityId = row['entity_id'] as String;
@@ -346,7 +375,7 @@ class BackendProcessingService {
       if (timer.elapsed >= mediaDownloadBudget) return true;
       try {
         final row = await _fetchMedia(api, id, timer);
-        if (row['id'] != id || row['entity_type'] != 'product') {
+        if (row['id'] != id || !_validProductMetadata(row)) {
           throw const FormatException('后端图片关联不匹配。');
         }
         await _applyProductMedia(api, scope, row, locals[id], timer, includesContent: true);
@@ -381,7 +410,7 @@ class BackendProcessingService {
         final cursor = row['cursor'] as int;
         final id = row['id'] as String;
         if (cursor <= previous || !ids.add(id) || !_uuidPattern.hasMatch(id) ||
-            row['entity_type'] != 'product' || row['entity_id'] is! String) {
+            !_validProductMetadata(row)) {
           throw const FormatException('后端媒体分页无效。');
         }
         previous = cursor;
@@ -396,18 +425,23 @@ class BackendProcessingService {
         final blocked = await repository.loadBlockedSyncIds(scope, batch, tombstones: {
           for (final row in rows) if (row['deleted_at'] != null) row['id'] as String,
         });
+        var identityMismatch = false;
         for (final row in rows) {
           api.assertCurrentSession();
           final id = row['id'] as String;
           if (blocked.contains(id)) continue;
           try {
             await _applyProductMedia(api, scope, row, locals[id], timer);
+          } on _MediaIdentityMismatch {
+            // Retry against the same metadata, never by ID alone.
+            identityMismatch = true;
           } catch (_) {
             api.assertCurrentSession();
             hadFailures = true;
             await _state(id, scope, 'download_failed', error: '图片尚未恢复，其余图片继续同步');
           }
         }
+        if (identityMismatch) throw const _MediaIdentityMismatch();
         // Each record was applied or staged for retry before advancing. On a
         // crash before this write, replaying the same page is safe.
         await api.assertProcessingSession();
@@ -441,7 +475,8 @@ class BackendProcessingService {
       final high = response['until'] as int;
       final more = response['has_more'] as bool;
       if (high < after || (until != 0 && until != high) || next < after || next > high ||
-          (more && (next == after || records.isEmpty))) {
+          records.length > 100 || more != (next < high) ||
+          (more && records.length != 100)) {
         throw const FormatException('操作历史分页无效。');
       }
       until = high;
@@ -464,6 +499,9 @@ class BackendProcessingService {
           throw const FormatException('操作历史包含重复操作/批次。');
         }
         previous = cursor;
+      }
+      if (previous != next) {
+        throw const FormatException('操作历史游标与记录不符。');
       }
       api.assertCurrentSession();
       await database.transaction(() async {

@@ -23,6 +23,12 @@ type RefreshTokenRepository interface {
 	RevokeUser(ctx context.Context, userID string) error
 }
 
+// InvitedRegistration commits an unscoped session together with the new
+// account, invitation use and pending application. No raw token is persisted.
+type InvitedRegistration interface {
+	CreateInvited(ctx context.Context, user StoredUser, codeHash string, session RefreshTokenRecord) error
+}
+
 type MembershipReader interface {
 	ListUserMemberships(ctx context.Context, userID string) ([]FamilyMembership, error)
 	CurrentUserMembership(ctx context.Context, userID string) (FamilyMembership, bool, error)

@@ -34,6 +34,105 @@ void main() {
   IntakeDraft draftFor(ShoppingEntry entry) => IntakeDraft(
     name: entry.itemName, category: entry.category ?? '其他物品', quantity: entry.targetQuantity);
 
+  Future<ShoppingEntry> linkedPurchase() async {
+    final inventory = InventoryRepository(database);
+    for (final id in ['first', 'second']) {
+      await inventory.applyRemoteProduct(
+        productId: id,
+        payload: {'name': '牛奶', 'category': '食品'},
+        version: 1,
+        updatedAt: DateTime.utc(2026),
+      );
+    }
+    await repository.addOrMerge(
+      itemName: '牛奶', targetQuantity: 2, reason: '补货', productId: 'second',
+    );
+    return (await repository.readEntries()).single;
+  }
+
+  test('同名商品优先使用采购关联 ID，拒绝改投另一件商品', () async {
+    final entry = await linkedPurchase();
+    final service = intakeService(sync: true);
+    await expectLater(
+      service.intakePurchasedEntry(entry, draftFor(entry), mergeProductId: 'first'),
+      throwsA(isA<StateError>()),
+    );
+    expect(await database.select(database.syncOutbox).get(), isEmpty);
+    expect(await service.intakePurchasedEntry(entry, draftFor(entry)), 'second');
+    expect((await database.select(database.productBatches).getSingle()).productId, 'second');
+    expect((await database.select(database.stockMovements).getSingle()).productId, 'second');
+    expect(await database.select(database.products).get(), hasLength(2));
+    expect(await repository.readEntries(), isEmpty);
+  });
+
+  for (final replacement in <String?>['first', null]) {
+    test('失效关联需单独确认后才能${replacement == null ? '新建' : '改选同名商品'}', () async {
+      final entry = await linkedPurchase();
+      await InventoryRepository(database).applyRemoteProductDelete(
+        productId: 'second', version: 2, deletedAt: DateTime.utc(2026),
+      );
+      final service = intakeService(sync: true);
+      await expectLater(
+        service.intakePurchasedEntry(entry, draftFor(entry), mergeProductId: replacement),
+        throwsA(isA<StateError>()),
+      );
+      expect(await database.select(database.productBatches).get(), isEmpty);
+      expect(await database.select(database.syncOutbox).get(), isEmpty);
+      expect((await repository.readEntries()).single.productId, 'second');
+      final id = await service.intakePurchasedEntry(
+        entry, draftFor(entry), mergeProductId: replacement, replaceMissingLink: true,
+      );
+      if (replacement == null) {
+        expect(['first', 'second'], isNot(contains(id)));
+      } else {
+        expect(id, replacement);
+      }
+      expect((await database.select(database.productBatches).getSingle()).productId, id);
+      expect(await repository.readEntries(), isEmpty);
+    });
+  }
+
+  test('失效商品恢复后拒绝旧的替换确认，保留清单和库存', () async {
+    final entry = await linkedPurchase();
+    final inventory = InventoryRepository(database);
+    await inventory.applyRemoteProductDelete(
+      productId: 'second', version: 2, deletedAt: DateTime.utc(2026),
+    );
+    await inventory.applyRemoteProduct(
+      productId: 'second', payload: {}, version: 3, updatedAt: DateTime.utc(2026),
+    );
+    await expectLater(
+      intakeService().intakePurchasedEntry(
+        entry, draftFor(entry), mergeProductId: 'first', replaceMissingLink: true,
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(await database.select(database.productBatches).get(), isEmpty);
+    expect((await repository.readEntries()).single.productId, 'second');
+  });
+
+  test('增量省略关联时保留，改绑或显式清空后拒绝原采购确认', () async {
+    final entry = await linkedPurchase();
+    final service = intakeService();
+    Future<void> update(int version, Map<String, dynamic> payload) async {
+      await repository.applyRemoteShoppingEntry(
+        entryId: entry.id, payload: payload, version: version, updatedAt: DateTime.utc(2026),
+      );
+    }
+    await update(1, {'name': '牛奶'});
+    expect((await repository.readEntries()).single.productId, 'second');
+    await update(2, {'product_id': 'first'});
+    final changed = (await repository.readEntries()).single;
+    expect(changed.productId, 'first');
+    await expectLater(service.intakePurchasedEntry(entry, draftFor(entry)), throwsA(isA<StateError>()));
+    await update(3, {'product_id': null});
+    expect((await repository.readEntries()).single.productId, isNull);
+    await expectLater(
+      service.intakePurchasedEntry(changed, draftFor(changed)), throwsA(isA<StateError>()),
+    );
+    expect(await database.select(database.productBatches).get(), isEmpty);
+  });
+
   test('采购入库与清单删除及出站在同一事务，重复点击不再增库存', () async {
     final entry = await addPurchase('纸巾');
     final service = intakeService(sync: true);

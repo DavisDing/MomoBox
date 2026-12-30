@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
 
 import '../core/database/app_database.dart';
+import '../domain/inventory/calendar_date.dart';
+import '../domain/inventory/expiry_rules.dart';
 
 class InventoryStatisticsPoint {
   const InventoryStatisticsPoint({
@@ -54,14 +56,17 @@ class InventoryStatistics {
 /// analytics service is involved. The UI can render the returned points with
 /// CustomPainter, keeping the dependency footprint unchanged.
 class InventoryStatisticsService {
-  InventoryStatisticsService(this._database);
+  InventoryStatisticsService(this._database, {this.timeZone});
+
+  final String? timeZone;
 
   final AppDatabase _database;
 
   Future<InventoryStatistics> load({int days = 30, DateTime? now}) async {
     final safeDays = days.clamp(1, 365);
-    final end = (now ?? DateTime.now()).toLocal();
-    final start = DateTime(end.year, end.month, end.day).subtract(Duration(days: safeDays - 1));
+    final end = CalendarDate.today(timeZone: timeZone, instant: now);
+    final start = ExpiryRules.addCalendarDays(end, 1 - safeDays);
+    final tomorrow = ExpiryRules.addCalendarDays(end, 1);
     final rows = await _database.customSelect(
       '''
       SELECT sm.created_at, sm.type, sm.quantity, sm.product_id,
@@ -72,21 +77,26 @@ class InventoryStatisticsService {
       WHERE sm.created_at >= ? AND sm.created_at < ?
       ORDER BY sm.created_at ASC
       ''',
-      variables: [Variable.withDateTime(start), Variable.withDateTime(end.add(const Duration(days: 1)))],
+      variables: [
+        Variable.withDateTime(CalendarDate.startOfDay(start, timeZone: timeZone)),
+        Variable.withDateTime(CalendarDate.startOfDay(tomorrow, timeZone: timeZone)),
+      ],
       readsFrom: {_database.stockMovements, _database.products},
     ).get();
 
     final pointsByDay = <DateTime, _MutablePoint>{};
     for (var index = 0; index < safeDays; index++) {
-      final date = DateTime(start.year, start.month, start.day).add(Duration(days: index));
+      final date = ExpiryRules.addCalendarDays(start, index);
       pointsByDay[date] = _MutablePoint(date);
     }
     final productConsumed = <String, _MutableProduct>{};
 
     for (final row in rows) {
-      final timestamp = row.read<DateTime>('created_at').toLocal();
-      final date = DateTime(timestamp.year, timestamp.month, timestamp.day);
-      final point = pointsByDay.putIfAbsent(date, () => _MutablePoint(date));
+      final date = CalendarDate.today(
+        timeZone: timeZone,
+        instant: row.read<DateTime>('created_at'),
+      );
+      final point = pointsByDay[date]!;
       final type = row.read<String>('type');
       final quantity = row.read<int>('quantity').abs();
       if (type == 'consume') {
@@ -101,7 +111,7 @@ class InventoryStatisticsService {
           ),
         );
         product.consumed += quantity;
-      } else if (type == 'intake' || type == 'adjustment') {
+      } else if (const {'intake', 'restock', 'adjust', 'adjustment'}.contains(type)) {
         point.intake += quantity;
       } else if (type == 'discard') {
         point.discarded += quantity;

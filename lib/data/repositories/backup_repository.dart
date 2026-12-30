@@ -75,7 +75,7 @@ class BackupRepository {
         return const JsonEncoder.withIndent('  ').convert({
           'format': BackupFormat.formatName,
           'version': BackupFormat.supportedVersion,
-          'exported_at': DateTime.now().toIso8601String(),
+          'exported_at': DateTime.now().toUtc().toIso8601String(),
           'coverage': BackupFormat.coverage,
           'products': products.map(_productToJson).toList(),
           'batches': calendarBatches,
@@ -256,8 +256,14 @@ class BackupRepository {
   }) async {
     final existingProductRows = await _database.select(_database.products).get();
     final existingProducts = existingProductRows.map((row) => row.id).toSet();
-    final existingDeletedProductIds = existingProductRows
-        .where((row) => row.deletedAt != null).map((row) => row.id).toSet();
+    // Existing IDs win on restore, including their current deletion state.
+    final deletedProductIds = {
+      for (final row in existingProductRows)
+        if (row.deletedAt != null) row.id,
+      for (final row in products)
+        if (!existingProducts.contains(row['id']) && row['deleted_at'] != null)
+          row['id'] as String,
+    };
     final existingBatches = await _database.select(_database.productBatches).get();
     final existingBatchProductById = {
       for (final row in existingBatches) row.id: row.productId,
@@ -310,14 +316,12 @@ class BackupRepository {
       } else if (row['deleted_at'] == null &&
           row['is_discarded'] != true &&
           (row['remaining_quantity'] as int) > 0 &&
-          existingDeletedProductIds.contains(productId)) {
-        // Duplicate parents remain untouched. Refuse to hide newly restored
-        // stock under their local tombstone; archived/deleted batches and
-        // historical movements are still valid backup content.
+          deletedProductIds.contains(productId)) {
+        final reason = existingProducts.contains(productId) ? '已在本机删除' : '在备份中已删除';
         failures.add(ImportFailure(
           section: 'batches',
           index: i + 1,
-          message: '商品 $productId 已在本机删除，无法导入其有余量批次。请先核对备份与本机数据。',
+          message: '商品 $productId $reason，无法导入其有余量批次。请先核对备份与本机数据。',
         ));
       }
     }
@@ -393,9 +397,9 @@ class BackupRepository {
         'location': row.location,
         'unit': row.unit,
         'low_stock_threshold': row.lowStockThreshold,
-        'created_at': row.createdAt.toIso8601String(),
-        'updated_at': row.updatedAt.toIso8601String(),
-        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toIso8601String(),
+        'created_at': row.createdAt.toUtc().toIso8601String(),
+        'updated_at': row.updatedAt.toUtc().toIso8601String(),
+        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toUtc().toIso8601String(),
       };
 
   Map<String, Object?> _batchToJson(BatchRecord row) => {
@@ -410,9 +414,9 @@ class BackupRepository {
         'remaining_quantity': row.remainingQuantity,
         'is_opened': row.isOpened,
         'is_discarded': row.isDiscarded,
-        'created_at': row.createdAt.toIso8601String(),
-        'updated_at': row.updatedAt.toIso8601String(),
-        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toIso8601String(),
+        'created_at': row.createdAt.toUtc().toIso8601String(),
+        'updated_at': row.updatedAt.toUtc().toIso8601String(),
+        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toUtc().toIso8601String(),
       };
 
   Map<String, Object?> _movementToJson(StockMovementRecord row) => {
@@ -422,7 +426,7 @@ class BackupRepository {
         'type': row.type,
         'quantity': row.quantity,
         'note': row.note,
-        'created_at': row.createdAt.toIso8601String(),
+        'created_at': row.createdAt.toUtc().toIso8601String(),
       };
 
   Map<String, Object?> _shoppingToJson(ShoppingEntryRecord row) => {
@@ -433,21 +437,21 @@ class BackupRepository {
         'target_quantity': row.targetQuantity,
         'reason': row.reason,
         'is_completed': row.isCompleted,
-        'created_at': row.createdAt.toIso8601String(),
-        'updated_at': row.updatedAt.toIso8601String(),
-        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toIso8601String(),
+        'created_at': row.createdAt.toUtc().toIso8601String(),
+        'updated_at': row.updatedAt.toUtc().toIso8601String(),
+        if (row.deletedAt != null) 'deleted_at': row.deletedAt!.toUtc().toIso8601String(),
       };
 
   Map<String, Object?> _settingToJson(AppSettingRecord row) => {
         'key': row.key,
         'value': BackupFormat.portableSettingValue(row.key, row.value),
-        'updated_at': row.updatedAt.toIso8601String(),
+        'updated_at': row.updatedAt.toUtc().toIso8601String(),
       };
 
   Map<String, Object?> _acknowledgementToJson(ReminderAcknowledgmentRecord row) => {
         'reminder_key': row.reminderKey,
         'fingerprint': row.fingerprint,
-        'acknowledged_at': row.acknowledgedAt.toIso8601String(),
+        'acknowledged_at': row.acknowledgedAt.toUtc().toIso8601String(),
       };
 
   ProductsCompanion _productFromJson(Map<String, dynamic> row) => ProductsCompanion.insert(
@@ -534,8 +538,8 @@ class BackupRepository {
         'barcode': row.barcode,
         'payload_json': row.payloadJson,
         'source': row.source,
-        'fetched_at': row.fetchedAt.toIso8601String(),
-        'expires_at': row.expiresAt.toIso8601String(),
+        'fetched_at': row.fetchedAt.toUtc().toIso8601String(),
+        'expires_at': row.expiresAt.toUtc().toIso8601String(),
       };
 
   BarcodeLookupCacheCompanion _barcodeCacheFromJson(Map<String, dynamic> row) => BarcodeLookupCacheCompanion.insert(

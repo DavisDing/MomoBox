@@ -14,7 +14,6 @@ void main() {
         nextDueDate: baseToday.add(const Duration(days: 7)),
       );
 
-      expect(weeklyChore.intervalDays, 7);
       expect(weeklyChore.repeatDescription, '每周');
       expect(weeklyChore.daysUntil(today: baseToday), 7);
       expect(weeklyChore.isDue(today: baseToday), isFalse);
@@ -31,7 +30,6 @@ void main() {
         repeatInterval: ChoreRepeatInterval.biweekly,
         nextDueDate: baseToday.subtract(const Duration(days: 1)),
       );
-      expect(biweeklyChore.intervalDays, 14);
       expect(biweeklyChore.isDue(today: baseToday), isTrue);
       expect(biweeklyChore.daysUntil(today: baseToday), -1);
 
@@ -47,7 +45,6 @@ void main() {
         repeatInterval: ChoreRepeatInterval.daily,
         nextDueDate: baseToday,
       );
-      expect(dailyChore.intervalDays, 1);
       expect(dailyChore.isDue(today: baseToday), isTrue);
 
       final nextDaily = dailyChore.complete(completionDate: baseToday);
@@ -60,7 +57,13 @@ void main() {
         repeatInterval: ChoreRepeatInterval.monthly,
         nextDueDate: baseToday.add(const Duration(days: 30)),
       );
-      expect(monthlyChore.intervalDays, 30);
+      for (final (start, due) in [
+        (DateTime(2027, 1, 31), DateTime(2027, 2, 28)),
+        (DateTime(2028, 1, 31), DateTime(2028, 2, 29)),
+        (DateTime(2027, 12, 31), DateTime(2028, 1, 31)),
+      ]) {
+        expect(monthlyChore.complete(completionDate: start).nextDueDate, due);
+      }
       expect(monthlyChore.repeatDescription, '每月');
     });
 

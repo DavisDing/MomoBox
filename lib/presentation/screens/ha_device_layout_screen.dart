@@ -64,6 +64,15 @@ class _LayoutState extends ConsumerState<HaDeviceLayoutScreen> {
     for (final item in items) {
       selectedPerCard.update(item.cardKey, (count) => count + 1, ifAbsent: () => 1);
     }
+    final fusion = ref.read(smartHomeControllerProvider).fusion;
+    if (publish && fusion?.blocked == true) {
+      setState(() => _feedback = '桥接已暂停，请先在 HA 核对来源、重复发布和存储状态。');
+      return;
+    }
+    if (action == 'publish' && fusion?.canPublish(items, batch: false) != true) {
+      setState(() => _feedback = '单件发布请选择同一张未发布卡片的可见功能。多张卡片可按卡片批量发布。');
+      return;
+    }
     var idleText = '', activeText = '';
     var approved = false;
     var exclusive = false;

@@ -135,6 +135,15 @@ void main() {
     expect(uri.queryParameters, {'region': 'local'});
   });
 
+  test('条码接口地址不携带片段中的凭据', () {
+    const endpoint = 'https://service.invalid/{barcode}?region=local#access_token=secret';
+    final sanitized = BackupFormat.portableSettingValue(
+      'barcode_api_profiles', jsonEncode([{'endpoint': endpoint}]),
+    )!;
+    expect((jsonDecode(sanitized) as List).single['endpoint'],
+        'https://service.invalid/{barcode}?region=local');
+  });
+
   test('含凭据的条码地址脱敏后仍保留可替换的条码模板', () {
     final profiles = BackupFormat.portableSettingValue('barcode_api_profiles',
         jsonEncode([

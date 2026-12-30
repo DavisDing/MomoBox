@@ -12,6 +12,7 @@ import 'package:momo_box/core/database/app_database.dart';
 import 'package:momo_box/data/repositories/inventory_repository.dart';
 import 'package:momo_box/data/repositories/shopping_repository.dart';
 import 'package:momo_box/data/repositories/settings_repository.dart';
+import 'package:momo_box/domain/models/chore_models.dart';
 import 'package:momo_box/domain/models/inventory_models.dart';
 import 'package:momo_box/domain/inventory/inventory_sorting.dart';
 import 'package:momo_box/presentation/controllers/providers.dart';
@@ -32,6 +33,24 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  testWidgets('今日先过滤已暂停家务，再按最近到期取三项', (tester) async {
+    final settings = SettingsRepository(database);
+    await settings.setValue(homeSectionOrderKey, 'chores_card');
+    await settings.setValue('recurring_chores_list', ChoreItem.encodeList([
+      for (final i in [0, 4, 3, 2, 1])
+        ChoreItem(id: '$i', title: '任务$i', category: '家居清洁',
+          repeatInterval: ChoreRepeatInterval.monthly, isEnabled: i != 0,
+          nextDueDate: DateTime(2027, 1, i + 1)),
+    ]));
+    await _pumpApp(tester, database);
+    await _pumpUntilFound(tester, find.text('任务1'));
+    expect(find.text('任务0'), findsNothing);
+    expect(find.text('任务4'), findsNothing);
+    expect(tester.getTopLeft(find.text('任务1')).dy, lessThan(tester.getTopLeft(find.text('任务2')).dy));
+    expect(tester.getTopLeft(find.text('任务2')).dy, lessThan(tester.getTopLeft(find.text('任务3')).dy));
+    await _disposeWidgetTree(tester);
+  });
 
   testWidgets('今日保留单一入库入口并移除重复服务和提醒汇总', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 720));
@@ -246,6 +265,80 @@ void main() {
     expect(_fieldController(tester, '物品名称 *').text, '洗衣液');
     expect(_fieldController(tester, '入库数量 *').text, '3');
     await _dismissModalRoute(tester);
+    await _disposeWidgetTree(tester);
+  });
+
+  testWidgets('单项编辑按关联 ID 补入同名商品，保留另一商品库存', (tester) async {
+    final repository = InventoryRepository(database);
+    const draft = IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 2);
+    final first = await repository.createProductWithBatch(draft);
+    final second = await repository.createProductWithBatch(draft);
+    await ShoppingRepository(database).addOrMerge(
+      itemName: '旧名称', productId: second, category: '食品生鲜',
+      targetQuantity: 3, reason: '补货',
+    );
+    await _pumpScreen(tester, database, const ShoppingScreen());
+    await _pumpUntilFound(tester, find.byTooltip('编辑入库'));
+    await tester.tap(find.byTooltip('编辑入库'));
+    await _pumpUntilFound(tester, _field('物品名称 *'));
+    expect(_fieldController(tester, '物品名称 *').text, '牛奶');
+    expect(tester.widget<TextField>(_field('物品名称 *')).readOnly, isTrue);
+    expect(_fieldController(tester, '入库数量 *').text, '3');
+    await _submitSheet(tester);
+    await _pumpUntilAbsent(tester, find.byType(IntakeSheet));
+    final items = await repository.loadInventory();
+    expect({for (final item in items) item.id: item.totalStock}, {first: 2, second: 5});
+    expect(await ShoppingRepository(database).readEntries(), isEmpty);
+    await _disposeWidgetTree(tester);
+  });
+
+  testWidgets('关联失效时取消编辑保留采购和库存记录', (tester) async {
+    final repository = InventoryRepository(database);
+    final id = await repository.createProductWithBatch(
+      const IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 2),
+    );
+    final shopping = ShoppingRepository(database);
+    await shopping.addOrMerge(
+      itemName: '牛奶', productId: id, category: '食品生鲜',
+      targetQuantity: 3, reason: '补货',
+    );
+    await repository.applyRemoteProductDelete(
+      productId: id, version: 1, deletedAt: DateTime.utc(2027),
+    );
+    await _pumpScreen(tester, database, const ShoppingScreen());
+    await _pumpUntilFound(tester, find.byTooltip('编辑入库'));
+    await tester.tap(find.byTooltip('编辑入库'));
+    await _pumpUntilFound(tester, find.text('关联商品已不存在'));
+    await tester.tap(find.text('取消'));
+    await _pumpForUi(tester);
+    expect(find.byType(IntakeSheet), findsNothing);
+    expect((await shopping.readEntries()).single.productId, id);
+    expect(await database.select(database.productBatches).get(), hasLength(1));
+    await _disposeWidgetTree(tester);
+  });
+
+  testWidgets('采购批量选择时同名同资料候选按 ID 区分', (tester) async {
+    final repository = InventoryRepository(database);
+    const draft = IntakeDraft(
+      name: '纸巾', category: '纸品湿巾', quantity: 2, location: '储物间',
+    );
+    final first = await repository.createProductWithBatch(draft);
+    final second = await repository.createProductWithBatch(draft);
+    await ShoppingRepository(database).addOrMerge(
+      itemName: '纸巾', category: '纸品湿巾', targetQuantity: 3, reason: '补货',
+    );
+    await _pumpScreen(tester, database, const ShoppingScreen());
+    await _pumpUntilFound(tester, find.byType(Checkbox));
+    await tester.tap(find.byType(Checkbox));
+    await _pumpForUi(tester);
+    await tester.tap(find.text('入库（1）'));
+    await _pumpUntilFound(tester, find.textContaining('储物间 · 物品 ID $first'));
+    await tester.tap(find.textContaining('储物间 · 物品 ID $second'));
+    await _pumpUntilFound(tester, find.text('确认批量入库'));
+    await tester.tap(find.text('确认入库'));
+    await _pumpUntilAbsent(tester, find.text('纸巾'));
+    final items = await repository.loadInventory();
+    expect({for (final item in items) item.id: item.totalStock}, {first: 2, second: 5});
     await _disposeWidgetTree(tester);
   });
 

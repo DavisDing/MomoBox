@@ -9,6 +9,7 @@ import 'package:momo_box/application/nas_connection_service.dart';
 import 'package:momo_box/application/settings_service.dart';
 import 'package:momo_box/data/nas/nas_api_client.dart';
 import 'package:momo_box/data/nas/nas_api_error.dart';
+import 'package:momo_box/data/repositories/sync_workspace_repository.dart';
 import 'package:momo_box/domain/models/nas_models.dart';
 import 'package:momo_box/presentation/controllers/nas_account_controller.dart';
 import 'package:momo_box/services/nas_credentials_service.dart';
@@ -31,7 +32,12 @@ void main() {
         final repository = MemorySettingsRepository();
         repository.values[nasServerUrlKey] = 'https://nas.example';
         const device = '11111111-1111-4111-8111-111111111111';
-        repository.values[nasDeviceIdKey] = device;
+        final api = NasApiClient('https://nas.example');
+        final scope = SyncWorkspaceIdentity(
+          endpoint: api.serverIdentity, userId: 'user', familyId: 'family',
+        ).encode();
+        api.close();
+        repository.values[nasDeviceIdKey] = jsonEncode({scope: device});
         final settings = SettingsService(repository);
         final connection = NasConnectionService(settings);
         var reads = 0, registrations = 0, refreshes = 0;
@@ -67,7 +73,7 @@ void main() {
                         'name': 'Home',
                         'created_at': '2026-11-13T00:00:00Z',
                       },
-                      'membership': {'family_id': 'family', 'role': 'owner'},
+                      'membership': {'family_id': 'family', 'user_id': 'user', 'role': 'owner'},
                     });
                   }
                   if (request.url.path.endsWith('/families/members')) {
@@ -91,7 +97,9 @@ void main() {
                   if (request.url.path.endsWith('/devices') &&
                       request.method == 'POST') {
                     registrations++;
-                    return json(registered(), 201);
+                    final body = jsonDecode(request.body) as Map<String, dynamic>;
+                    expect(body['device_id'], isNot(device));
+                    return json({...registered(), 'id': body['device_id']}, 201);
                   }
                   return json({}, 404);
                 }),
@@ -118,6 +126,9 @@ void main() {
         if (revoked) {
           expect(controller.state.devices.errorMessage, contains('已被撤销'));
         } else {
+          expect(controller.state.devices.currentDeviceId, isNot(device));
+          final ids = jsonDecode(repository.values[nasDeviceIdKey]!) as Map<String, dynamic>;
+          expect(controller.state.devices.currentDeviceId, ids[scope]);
           await controller.prepareCurrentDevice();
           expect(reads, 2);
           expect(registrations, 1);

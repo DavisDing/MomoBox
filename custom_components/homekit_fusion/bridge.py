@@ -8,7 +8,7 @@ from pyhap.accessory_driver import AccessoryDriver
 from pyhap.const import HAP_SERVER_STATUS
 from pyhap.util import callback as hap_callback
 
-from .accessories import COLOR_KEYS, TEMPERATURE_KEYS, build_tree
+from .accessories import TEMPERATURE_KEYS, build_tree
 from .coordinator import Coordinator, INVALID
 from .identity import Identity, atomic_write
 
@@ -104,7 +104,7 @@ class FusionDriver(AccessoryDriver):
         queries = chars_query["characteristics"]
         try:
             seen = set()
-            colors = {}
+            lights = {}
             active_on = set()
             active_off = set()
             targets = {}
@@ -112,9 +112,6 @@ class FusionDriver(AccessoryDriver):
             temperatures = {}
             temperature_batch = {}
             temperature_keys = {}
-            light_off = {}
-            light_temp = set()
-            light_details = set()
             for query in queries:
                 if "value" not in query:
                     continue
@@ -129,22 +126,14 @@ class FusionDriver(AccessoryDriver):
                         raise ValueError
                 else:
                     key, source = binding.key, binding.ref["id"]
+                    if binding.ref["slot"] == "light":
+                        lights.setdefault(source, {})[key] = (binding, query["value"])
+                        continue
                     if key in TEMPERATURE_KEYS:
                         _, values = temperatures.setdefault(source, (binding, {}))
                         values[key] = query["value"]
                         continue
                     _, args = self.coordinator.validate(binding, query["value"])
-                    if key in COLOR_KEYS:
-                        _, requested = colors.setdefault(source, (binding, {}))
-                        requested[key] = query["value"]
-                    if binding.ref["slot"] == "light":
-                        if key in COLOR_KEYS | {"Brightness", "ColorTemperature"}:
-                            light_details.add(source)
-                        if key in ("On", "Brightness") and query["value"] == 0:
-                            if source not in light_off or key == "On":
-                                light_off[source] = key
-                        if key == "ColorTemperature":
-                            light_temp.add(source)
                     if key == "Active" and query["value"] == 1:
                         active_on.add(source)
                         powered_modes[source] = args["hvac_mode"]
@@ -159,15 +148,8 @@ class FusionDriver(AccessoryDriver):
                 self.coordinator.temperature_command(binding, mode, values)
                 temperature_batch[source] = mode, values
                 temperature_keys[source] = binding.key
-            color_batch = {}
-            for source, (binding, requested) in colors.items():
-                if source in light_off or source in light_temp:
-                    continue
-                # Validate every write now, but only freeze an explicit pair.
-                # Single coordinates need the latest readback under the source lock.
-                target = self.coordinator.color_target(binding, requested)
-                if COLOR_KEYS.issubset(requested):
-                    color_batch[source] = binding.key, target
+            for requested in lights.values():
+                self.coordinator.light_command(requested)
         except INVALID:
             return {"characteristics": [
                 {"aid": q["aid"], "iid": q["iid"],
@@ -184,13 +166,8 @@ class FusionDriver(AccessoryDriver):
             if binding and "value" in query:
                 key, source = binding.key, binding.ref["id"]
                 if binding.ref["slot"] == "light":
-                    # Match the native bridge when power and styling arrive
-                    # together. Off must never be followed by a turn_on.
-                    if source in light_off:
-                        skip = key != light_off[source]
-                    else:
-                        skip = ((key == "On" and source in light_details)
-                                or (key in COLOR_KEYS and source in light_temp))
+                    # Only one setter enqueues the whole source command.
+                    skip = key != next(iter(lights[source]))
                 elif binding.ref["slot"] == "climate":
                     skip = ((key == "Active" and source in combined)
                             or (key != "Active" and source in active_off)
@@ -210,12 +187,12 @@ class FusionDriver(AccessoryDriver):
                             and binding.key in TEMPERATURE_KEYS.keys() | {"Active", "TargetHeaterCoolerState"}))
 
         updates.sort(key=climate_order)
-        self.coordinator.color_batch = color_batch
+        self.coordinator.light_batch = lights
         self.coordinator.temperature_batch = temperature_batch
         try:
             return super().set_characteristics({**chars_query, "characteristics": updates}, client_addr)
         finally:
-            self.coordinator.color_batch = {}
+            self.coordinator.light_batch = {}
             self.coordinator.temperature_batch = {}
 
 

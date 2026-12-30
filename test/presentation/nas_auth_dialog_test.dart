@@ -20,6 +20,12 @@ void main() {
     expect(error.message, contains('42 秒'));
     final fallback = NasApiError.fromResponse(http.Response('', 429));
     expect(fallback.message, contains('稍后重试'));
+    for (final invalid in ['-1', '0', '0x10', '+9', '1.5']) {
+      final error = NasApiError.fromResponse(http.Response(
+        '', 429, headers: {'retry-after': invalid},
+      ));
+      expect(error.message, fallback.message);
+    }
   });
 
   test('NAS family and registration errors give actionable guidance', () {

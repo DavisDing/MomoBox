@@ -79,6 +79,37 @@ void main() {
     expect(item.nextDueDate, DateTime(2030, 1, 8));
   });
 
+  test('空白名称在初始化或修改数据前拒绝', () async {
+    final service = ChoreService(settings, clock: () => day);
+    await expectLater(service.addChore(
+      title: '   ', category: '清洁', repeatInterval: ChoreRepeatInterval.daily,
+    ), throwsArgumentError);
+    expect(await settings.getValue('recurring_chores_list'), isNull);
+    final saved = (await service.getChores()).first;
+    await expectLater(service.updateChore(
+      id: saved.id, title: ' ', category: '清洁', repeatInterval: ChoreRepeatInterval.daily,
+    ), throwsArgumentError);
+    expect((await service.readSavedChores()).first.title, saved.title);
+  });
+
+  test('预设、新增与完成按实际完成日和自然月计算', () async {
+    var now = DateTime(2027, 1, 31);
+    final service = ChoreService(settings, clock: () => now);
+    final preset = (await service.getChores()).firstWhere(
+      (c) => c.repeatInterval == ChoreRepeatInterval.monthly,
+    );
+    expect(preset.nextDueDate, DateTime(2027, 2, 28));
+    final item = await service.addChore(
+      title: '清洁', category: '家务', repeatInterval: ChoreRepeatInterval.quarterly,
+    );
+    expect(item.nextDueDate, DateTime(2027, 4, 30));
+    now = DateTime(2027, 11, 30);
+    final done = await service.completeChore(item.id);
+    expect(done!.lastCompletedDate, now);
+    expect(done.nextDueDate, DateTime(2028, 2, 29));
+    expect(await database.select(database.stockMovements).get(), isEmpty);
+  });
+
   test('AI 确认新增仅保存该家务，不暗中初始化预设', () async {
     final service = ChoreService(settings, clock: () => day);
     final added = await service.addChore(title: '清洗滤网', category: '设备维护',

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/momobox/backend/internal/auth"
 	"github.com/momobox/backend/internal/family"
 )
 
@@ -121,4 +122,102 @@ func (h *Handler) listMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Applicants have an authenticated account but no family yet. The user ID
+// always comes from the verified session, never from a query parameter.
+func (h *Handler) latestJoinRequest(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodGet) || !h.requireService(w, r, "family", h.deps.Family) {
+		return
+	}
+	claims, _, ok := h.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	response, err := h.deps.Family.LatestJoinRequest(r.Context(), claims.UserID)
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) familyManager(w http.ResponseWriter, r *http.Request, permission family.Permission) (auth.AccessTokenClaims, bool) {
+	if !h.requireService(w, r, "family", h.deps.Family) {
+		return auth.AccessTokenClaims{}, false
+	}
+	claims, _, ok := h.requireAuth(w, r)
+	if !ok {
+		return auth.AccessTokenClaims{}, false
+	}
+	if claims.FamilyID == "" || !family.Authorize(family.Role(claims.Role), permission) {
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "family management permission required", nil)
+		return auth.AccessTokenClaims{}, false
+	}
+	return claims, true
+}
+
+func (h *Handler) listJoinRequests(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodGet) {
+		return
+	}
+	claims, ok := h.familyManager(w, r, family.PermissionReviewJoin)
+	if !ok {
+		return
+	}
+	response, err := h.deps.Family.ListJoinRequests(r.Context(), claims.UserID, claims.FamilyID)
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) reviewJoinRequest(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPost) {
+		return
+	}
+	claims, ok := h.familyManager(w, r, family.PermissionReviewJoin)
+	var request family.ReviewJoinRequest
+	if !ok || !h.decodeJSON(w, r, &request) {
+		return
+	}
+	response, err := h.deps.Family.ReviewJoinRequest(r.Context(), claims.UserID, claims.FamilyID, request)
+	if err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) setMemberRole(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPost) {
+		return
+	}
+	claims, ok := h.familyManager(w, r, family.PermissionSetRole)
+	var request family.SetMemberRoleRequest
+	if !ok || !h.decodeJSON(w, r, &request) {
+		return
+	}
+	if err := h.deps.Family.SetMemberRole(r.Context(), claims.UserID, claims.FamilyID, request); err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeNoContent(w)
+}
+
+func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
+	if !h.method(w, r, http.MethodPost) {
+		return
+	}
+	claims, ok := h.familyManager(w, r, family.PermissionRemoveMember)
+	var request family.RemoveMemberRequest
+	if !ok || !h.decodeJSON(w, r, &request) {
+		return
+	}
+	if err := h.deps.Family.RemoveMember(r.Context(), claims.UserID, claims.FamilyID, request); err != nil {
+		h.serviceError(w, r, err)
+		return
+	}
+	writeNoContent(w)
 }

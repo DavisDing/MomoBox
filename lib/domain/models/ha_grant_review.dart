@@ -103,7 +103,8 @@ class HaGrantFeature {
   final List<String> commands;
 
   bool needs(String access) => !control && (!view || (access == 'control' && commands.isNotEmpty));
-  String get status => control ? '可控制' : view ? '仅查看' : '未授权';
+  String get status => !view ? '未授权' : control ? '常规控制已授权'
+      : commands.isEmpty ? '查看已授权' : '常规控制待补齐';
 }
 
 class HaGrantReview {
@@ -139,7 +140,7 @@ class HaGrantReview {
 
   late final pending = cards.values.where((card) => card.any((f) => f.needs('control'))).toList();
   String get summary {
-    if (features.isEmpty) return '当前连接没有可授权的日常设备，请先在 HA 设置中更新目录。';
+    if (features.isEmpty) return '当前连接没有可授权的日常设备，请先在 HA 设置中核对目录。';
     if (pending.isEmpty) return '该账号没有待授权的日常设备。';
     return '该账号有 ${pending.length} 台设备尚未完全授权。可按名称或编号指定要授权的设备。';
   }
@@ -151,7 +152,7 @@ class HaGrantReview {
         '${i + 1}. ${card.first.device}',
         ...card.map((f) => f.area).where((s) => s.isNotEmpty).toSet(),
         for (final f in card.where((f) => f.needs('control')))
-          '${f.name}（${f.status}${f.commands.isEmpty ? "，只读" : ""}）',
+          '${f.name}（${f.status}${f.commands.isEmpty ? "，可授予查看" : ""}）',
       ].join(' · '),
   ].join('\n\n');
 
@@ -212,7 +213,7 @@ class HaGrantPlan {
     '仅授权给 ${review.label}，共 ${changes.length} 项功能。',
     for (final f in changes)
       '${f.device} · ${f.name}（${f.entityId}）\n${f.status} → '
-      '${access == "control" && f.commands.isNotEmpty ? "查看并控制（${f.commands.map((c) => _labels[c] ?? c).join("、")}）" : "仅查看"}',
+      '${access == "control" && f.commands.isNotEmpty ? "查看与常规控制（${f.commands.map((c) => _labels[c] ?? c).join("、")}）" : "仅查看"}',
   ].join('\n\n');
 
   Map<String, dynamic> toJson() => {

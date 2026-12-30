@@ -1,7 +1,5 @@
 package family
 
-import "errors"
-
 type ErrorCode string
 
 const (
@@ -30,8 +28,4 @@ func newError(code ErrorCode, message string) error {
 }
 func withCause(code ErrorCode, message string, cause error) error {
 	return &ServiceError{Code: code, Message: message, Cause: cause}
-}
-func hasCode(err error, code ErrorCode) bool {
-	var serviceErr *ServiceError
-	return errors.As(err, &serviceErr) && serviceErr.Code == code
 }

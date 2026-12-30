@@ -11,7 +11,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
 
 from .const import DEFAULT_PORT, DOMAIN, SLOTS, TEMPLATES, TITLE
-from .mapping import Invalid, assemble, compile_config, eligible, resolve
+from .mapping import Invalid, assemble, compile_config, device_allowed, eligible, resolve
 
 
 def form_schema(previous=None):
@@ -98,7 +98,7 @@ def propose(hass, entities, name, strict, *, reject_ambiguity=False):
                 slot = cls
             elif entry.domain in ("climate", "light"):
                 slot = entry.domain
-        if not slot or not eligible(entry, slot):
+        if not slot or not eligible(entry, slot) or not device_allowed(hass, entry):
             if strict:
                 raise Invalid("unsupported")
             continue
@@ -325,6 +325,33 @@ class MappingSteps:
         rows, self.layout_revision = catalog(self.hass, self.config_entry)
         return rows
 
+    def _check_cards(self, devices, rows, *, replacing=()):
+        """Manual options and imports must also respect reviewed splits."""
+        if rows is None:
+            return
+        overrides = self.config_entry.data.get("layout", {})
+        released = {ref["id"] for old in replacing for ref in old["sources"]}
+        occupied = {rows[entity]["group"] for ref in self.previous["sources"]
+                    if ref["id"] not in released and (entity := resolve(self.hass, ref)) in rows}
+        for device in devices:
+            members = [rows.get(resolve(self.hass, ref)) for ref in device["sources"]]
+            if any(not row or row["hidden"] and not row["published"] for row in members):
+                raise Invalid("source_changed")
+            groups = {row["group"] for row in members}
+            if groups & occupied:
+                raise Invalid("duplicate")
+            occupied.update(groups)
+            fixed = any(overrides.get(row["proof"], {}).get("group") for row in members)
+            if "card_group" in device:
+                if groups != {device["card_group"]}:
+                    raise Invalid("card_split")
+            elif fixed:
+                if len(groups) != 1:
+                    raise Invalid("card_split")
+                device["card_group"], = groups
+            elif len(groups) == 1 and not any(row["published"] for row in members):
+                device["card_group"], = groups
+
     def _compile(self):
         self.layout_revision = None
         self.skipped = []
@@ -337,18 +364,28 @@ class MappingSteps:
             if form.get("batch_devices"):
                 raise Invalid("incomplete")
             data = decode(form["import_json"])
-            return restore(self.hass, form, data, self._shared_rows())
+            rows = self._shared_rows()
+            restored = restore(self.hass, form, data, rows)
+            self._check_cards(restored["devices"], rows, replacing=self.previous.get("devices", ()))
+            # Restoring a mapping must not undo a later local denial.
+            excluded = set(restored["exclude"]) | set(form.get("exclude", ()))
+            if self.previous:
+                excluded.update(exclusions(self.hass, self.previous))
+            return assemble(self.hass, form, restored["devices"], sorted(excluded),
+                            denied_ids=self.previous.get("denied", ()))
         devices = list(self.previous.get("devices", []))
         target = form.get("target", "add")
         excluded = form.get("exclude", [])
-        if self.previous and form.get("batch_devices"):
-            # Use the reviewed deny list when adding a batch.
+        preserve_denials = form.get("batch_devices") or (target != "bridge" and "exclude" not in form)
+        if self.previous and preserve_denials:
             excluded = sorted(set(excluded) | set(exclusions(self.hass, self.previous)))
         if form.get("batch_devices"):
             devices = batch_accessories(self.hass, {**form, "exclude": excluded},
                                         devices, self._shared_rows(), skipped=self.skipped)
         elif target == "add":
-            devices.extend(compile_config(self.hass, form)["devices"])
+            additions = compile_config(self.hass, form)["devices"]
+            self._check_cards(additions, self._shared_rows())
+            devices.extend(additions)
         elif target != "bridge":
             index = int(target)
             if form.get("remove"):
@@ -359,20 +396,11 @@ class MappingSteps:
                     raise Invalid("incomplete")
                 retain_anchor(updated[0], devices[index]["anchor"])
                 if "card_group" in devices[index]:
-                    rows = self._shared_rows()
-                    group = devices[index]["card_group"]
-                    if any(rows.get(resolve(self.hass, ref), {}).get("group") != group
-                           for ref in updated[0]["sources"]):
-                        raise Invalid("card_split")
-                    updated[0]["card_group"] = group
+                    updated[0]["card_group"] = devices[index]["card_group"]
+                self._check_cards(updated, self._shared_rows(), replacing=[devices[index]])
                 devices[index] = updated[0]
-        config = assemble(self.hass, form, devices, excluded)
-        if form.get("batch_devices"):
-            denied = set(self.previous.get("denied", ()))
-            config["denied"] = sorted(set(config["denied"]) | denied)
-            if any(ref["id"] in denied for ref in config["sources"]):
-                raise Invalid("excluded")
-        return config
+        denied = self.previous.get("denied", ()) if preserve_denials else ()
+        return assemble(self.hass, form, devices, excluded, denied_ids=denied)
 
     def _suggest(self):
         form = self.form

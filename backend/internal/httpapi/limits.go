@@ -31,11 +31,15 @@ var limitedRoutes = map[string]ratePolicy{
 	"/api/v1/auth/logout-all":                                         {"logout_all", 0, 5},
 	"/api/v1/families/join":                                           {"join", 0, 10},
 	"/api/v1/families/invites":                                        {"invite", 0, 10},
+	"/api/v1/families/join-requests/review":                           {"join_review", 0, 30},
+	"/api/v1/families/members/role":                                   {"member_change", 0, 30},
+	"/api/v1/families/members/remove":                                 {"member_change", 0, 30},
 	"/api/v1/home-assistant/connection-test":                          {"ha_probe", 0, 20},
 	"/api/v1/home-assistant/integrations/{integration_id}/test":       {"ha_probe", 0, 20},
 	"/api/v1/home-assistant/integrations/{integration_id}/discover":   {"ha_discover", 0, 20},
 	"/api/v1/home-assistant/entities/{entity_id}/commands":            {"ha_command", 0, 120},
 	"/api/v1/home-assistant/permission-grants":                        {"ha_grant", 0, 60},
+	"/api/v1/home-assistant/permissions":                              {"ha_grant", 0, 60},
 	"/api/v1/sync/push":                                               {"push", 0, 240},
 }
 
@@ -220,7 +224,9 @@ func (h *Handler) withLimits(mux *http.ServeMux) http.Handler {
 	next := platform.RouteTemplateHandler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
-		if policy, ok := limitedRoutes[pattern]; ok {
+		// Only POST operations consume these budgets. GET /permissions must
+		// remain available to verify the outcome of a previous grant.
+		if policy, ok := limitedRoutes[pattern]; ok && r.Method == http.MethodPost {
 			r = r.WithContext(context.WithValue(r.Context(), policyKey{}, policy))
 			if policy.peer > 0 && !h.allow(w, r, "peer", h.limits.peer(r)) {
 				return

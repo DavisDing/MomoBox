@@ -97,6 +97,11 @@ class PublicWeatherService {
   }
 }
 
+final _waterTemperature = RegExp(
+  r'水温|水壶|养生壶|kettle|water[ _-]?(?:temp|heater|boiler)',
+  caseSensitive: false,
+);
+
 /// Temperature units are unambiguous even for template sensors without a
 /// device class. Percent alone is ambiguous (for example battery percentage).
 bool isEnvironmentSensor(NasHaEntity entity, NasHaEntityState? state, String kind) {
@@ -104,6 +109,8 @@ bool isEnvironmentSensor(NasHaEntity entity, NasHaEntityState? state, String kin
   final attrs = state!.attributes;
   final deviceClass = attrs['device_class'];
   if (kind == 'humidity') return deviceClass == 'humidity' && attrs['unit_of_measurement'] == '%';
+  if ([entity.entityId, entity.name, entity.deviceName, entity.model, attrs['friendly_name']]
+      .whereType<String>().any(_waterTemperature.hasMatch)) return false;
   return (deviceClass == null || deviceClass == '' || deviceClass == 'temperature') &&
     environmentCelsius(0, attrs['unit_of_measurement']) != null;
 }

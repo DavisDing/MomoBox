@@ -28,6 +28,39 @@ type DeviceLayout struct {
 	Revision string `json:"revision,omitempty"`
 }
 
+// The entity endpoint still carries the standalone layout when Fusion owns
+// the active cards. Its aliases must respect the same visibility boundary.
+func protectLayoutNames(family string, catalog []HAEntity, visible []EntityDTO) {
+	type key struct{ integration, group string }
+	missing := make(map[key]int)
+	for _, row := range catalog {
+		if row.FamilyID == family && row.Layout.Group != "" {
+			missing[key{row.IntegrationID, row.Layout.Group}]++
+		}
+	}
+	names := make(map[key]string)
+	for _, row := range visible {
+		if row.Layout.Group == "" || row.Layout.Hidden || row.Source.ManagementOnly {
+			continue
+		}
+		k := key{row.IntegrationID, row.Layout.Group}
+		missing[k]--
+		name := strings.TrimSpace(row.Name)
+		if name == "" {
+			name = row.EntityID
+		}
+		if names[k] == "" || name < names[k] {
+			names[k] = name
+		}
+	}
+	for i, row := range visible {
+		k := key{row.IntegrationID, row.Layout.Group}
+		if missing[k] > 0 {
+			visible[i].Layout.Name = names[k]
+		}
+	}
+}
+
 type LayoutMember struct {
 	ID       string `json:"id"`
 	Revision string `json:"revision"`

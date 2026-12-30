@@ -7,7 +7,6 @@ import '../services/local_network_permission_service.dart';
 import 'settings_service.dart';
 
 const nasServerUrlKey = 'nas_server_url';
-const nasFamilyCodeKey = 'nas_family_code';
 const nasLastCheckedAtKey = 'nas_last_checked_at';
 
 /// The NAS status is based only on a real health request. A configured URL or
@@ -24,14 +23,12 @@ class NasConnectionState {
   const NasConnectionState({
     required this.status,
     this.serverUrl = '',
-    this.familyCode = '',
     this.message,
     this.checkedAt,
   });
 
   final NasConnectionStatus status;
   final String serverUrl;
-  final String familyCode;
   final String? message;
   final DateTime? checkedAt;
 
@@ -40,7 +37,6 @@ class NasConnectionState {
   NasConnectionState copyWith({
     NasConnectionStatus? status,
     String? serverUrl,
-    String? familyCode,
     String? message,
     bool clearMessage = false,
     DateTime? checkedAt,
@@ -48,7 +44,6 @@ class NasConnectionState {
     return NasConnectionState(
       status: status ?? this.status,
       serverUrl: serverUrl ?? this.serverUrl,
-      familyCode: familyCode ?? this.familyCode,
       message: clearMessage ? null : message ?? this.message,
       checkedAt: checkedAt ?? this.checkedAt,
     );
@@ -82,30 +77,30 @@ class NasConnectionService {
 
   Future<NasConnectionState> loadState() async {
     final serverUrl = await _settings.getValue(nasServerUrlKey) ?? '';
-    final familyCode = await _settings.getValue(nasFamilyCodeKey) ?? '';
+    // Invitations belong only to the submission form. Scrub any plaintext
+    // remaining in shared settings without returning it to other sessions.
+    if ((await _settings.getValue('nas_family_code'))?.isNotEmpty == true) {
+      await _settings.setValue('nas_family_code', '');
+    }
     return NasConnectionState(
       status: serverUrl.trim().isEmpty ? NasConnectionStatus.unconfigured : NasConnectionStatus.unavailable,
       serverUrl: serverUrl,
-      familyCode: familyCode,
     );
   }
 
   Future<NasConnectionState> saveAndCheck({
     required String serverUrl,
-    required String familyCode,
   }) async {
     final normalized = normalizeServerUrl(serverUrl);
     if (normalized == null) {
       return NasConnectionState(
         status: NasConnectionStatus.failed,
         serverUrl: serverUrl.trim(),
-        familyCode: familyCode.trim(),
         message: '请输入有效的 NAS 地址，例如 http://192.168.1.20:18473。',
       );
     }
 
     await _settings.setValue(nasServerUrlKey, normalized);
-    await _settings.setValue(nasFamilyCodeKey, familyCode.trim());
     final checkedAt = DateTime.now();
     await _settings.setValue(nasLastCheckedAtKey, checkedAt.toIso8601String());
 
@@ -113,7 +108,6 @@ class NasConnectionService {
     return NasConnectionState(
       status: health.status,
       serverUrl: normalized,
-      familyCode: familyCode.trim(),
       message: health.message,
       checkedAt: checkedAt,
     );

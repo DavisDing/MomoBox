@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -35,6 +37,8 @@ enum NasFamilyStatus {
   available,
   missing,
   inviteRequired,
+  joinPending,
+  joinRejected,
   error,
 }
 
@@ -51,6 +55,10 @@ class NasFamilyState {
     this.status = NasFamilyStatus.idle,
     this.current,
     this.members = const <NasFamilyMemberDto>[],
+    this.joinRequest,
+    this.joinRequests = const <NasJoinRequestDto>[],
+    this.managementBusy = false,
+    this.managementErrorMessage,
     this.errorMessage,
     this.membersErrorMessage,
   });
@@ -58,17 +66,29 @@ class NasFamilyState {
   final NasFamilyStatus status;
   final NasFamilyResponseDto? current;
   final List<NasFamilyMemberDto> members;
+  final NasJoinRequestDto? joinRequest;
+  final List<NasJoinRequestDto> joinRequests;
+  final bool managementBusy;
+  final String? managementErrorMessage;
   final String? errorMessage;
   final String? membersErrorMessage;
 
   bool get hasFamily => current != null && status == NasFamilyStatus.available;
+  bool get awaitingMembership =>
+      status == NasFamilyStatus.joinPending || status == NasFamilyStatus.joinRejected;
   String? get familyId => current?.family.id;
+  bool get isOwner => hasFamily && current!.membership.role == 'owner';
+  bool get canManage => isOwner || (hasFamily && current!.membership.role == 'admin');
 
   NasFamilyState copyWith({
     NasFamilyStatus? status,
     NasFamilyResponseDto? current,
     bool clearCurrent = false,
     List<NasFamilyMemberDto>? members,
+    List<NasJoinRequestDto>? joinRequests,
+    bool? managementBusy,
+    String? managementErrorMessage,
+    bool clearManagementError = false,
     String? errorMessage,
     bool clearError = false,
     String? membersErrorMessage,
@@ -78,6 +98,12 @@ class NasFamilyState {
       status: status ?? this.status,
       current: clearCurrent ? null : current ?? this.current,
       members: members ?? this.members,
+      joinRequest: joinRequest,
+      joinRequests: joinRequests ?? this.joinRequests,
+      managementBusy: managementBusy ?? this.managementBusy,
+      managementErrorMessage: clearManagementError
+          ? null
+          : managementErrorMessage ?? this.managementErrorMessage,
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
       membersErrorMessage: clearMembersError
           ? null
@@ -210,6 +236,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
   NasFamilyService? _familyService;
   String? _configuredServerUrl;
   int _sessionRevision = 0;
+  bool _needsFamilyRefresh = false;
 
   String? get serverIdentity => state.isAuthenticated ? _apiClient?.serverIdentity : null;
   NasAccountState get snapshot => state;
@@ -221,6 +248,8 @@ class NasAccountController extends StateNotifier<NasAccountState> {
   Future<void> restore() => _restoreInternal();
 
   Future<void> _restoreInternal() async {
+    // A foreground reconnect must not invalidate an in-flight revocation.
+    if (state.status == NasAccountStatus.signingOut) return;
     final revision = ++_sessionRevision;
     _authService?.cancelPending();
     state = state.copyWith(
@@ -244,8 +273,12 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       }
 
       _configure(serverUrl);
+      final tokenRevision = _authService!.tokenRevision;
       final auth = await _authService!.restore();
       if (!_isCurrentSession(revision)) return;
+      // Approval may have happened while this installation was closed.
+      // A still-valid saved token can lack the newly assigned family scope.
+      _needsFamilyRefresh = tokenRevision == _authService!.tokenRevision;
       if (!auth.isAuthenticated) {
         state = state.copyWith(
           status: _accountStatusFor(auth),
@@ -304,8 +337,10 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final authService = _authService;
     final apiClient = _apiClient;
     final revision = _sessionRevision;
-    bool current() => _isCurrentSession(revision) && (isWorkspaceCurrent?.call() ?? true);
-    if (baseUrl == null || authService == null || !state.isAuthenticated) {
+    bool current() => _isCurrentSession(revision) && !state.family.awaitingMembership &&
+        (isWorkspaceCurrent?.call() ?? true);
+    if (baseUrl == null || authService == null || !state.isAuthenticated ||
+        state.family.awaitingMembership) {
       return null;
     }
     final api = NasSyncApi(
@@ -336,11 +371,8 @@ class NasAccountController extends StateNotifier<NasAccountState> {
   }
 
   Future<void> refreshSession() async {
-    if (state.status == NasAccountStatus.restoring ||
-        state.status == NasAccountStatus.signingIn ||
-        state.status == NasAccountStatus.signingOut) {
-      return;
-    }
+    if (state.isLoading || state.family.managementBusy) return;
+    if (state.family.awaitingMembership) return refreshJoinStatus();
     final authService = _authService;
     if (authService == null) {
       await restore();
@@ -354,6 +386,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
         _setSignedOut(auth.error?.message);
         return;
       }
+      _needsFamilyRefresh = false;
       state = state.copyWith(
         status: NasAccountStatus.authenticated,
         auth: auth,
@@ -389,13 +422,19 @@ class NasAccountController extends StateNotifier<NasAccountState> {
         return;
       }
       final scope = allDevices ? '所有设备' : '本次登录';
-      _setSignedOut('本机已退出，未能确认 NAS 已注销$scope。请联网后重新登录并选择“退出所有设备”。');
+      final delay = error is NasApiError && error.kind == NasApiErrorKind.rateLimited
+          ? error.message : '';
+      _setSignedOut('本机已退出，未能确认 NAS 已注销$scope。$delay请联网后重新登录并选择“退出所有设备”。');
     }
   }
 
   Future<void> refreshFamilyAndDevices() async {
     final familyService = _familyService;
-    if (!state.isAuthenticated || familyService == null) return;
+    if (!state.isAuthenticated || familyService == null ||
+        state.family.status == NasFamilyStatus.loading || state.family.managementBusy) {
+      return;
+    }
+    if (state.family.awaitingMembership) return refreshJoinStatus();
 
     final revision = _sessionRevision;
     state = state.copyWith(
@@ -409,31 +448,24 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     );
 
     try {
-      final family = await familyService.currentFamily();
+      final tokenRevision = _authService!.tokenRevision;
+      final NasFamilyResponseDto family;
+      try {
+        family = await familyService.currentFamily();
+      } on NasApiError catch (error) {
+        if (!_isCurrentSession(revision)) return;
+        if (error.reason != NasApiErrorReason.currentFamilyMissing) rethrow;
+        await _loadMissingFamily(familyService, revision);
+        return;
+      }
       if (!_isCurrentSession(revision)) return;
-      state = state.copyWith(
-        family: NasFamilyState(
-          status: NasFamilyStatus.available,
-          current: family,
-        ),
-        devices: const NasDeviceState(status: NasDeviceStatus.loading),
-      );
-      await _persistFamilyTimeZone(family, revision);
-      await _loadMembers(familyService);
-      if (!_isCurrentSession(revision) || !state.isAuthenticated) return;
-      await _loadDevices(familyService);
+      if (_needsFamilyRefresh &&
+          !await _refreshFamilyToken(revision, tokenRevision: tokenRevision)) return;
+      await _publishFamily(family, familyService, revision);
     } on NasApiError catch (error) {
       if (!_isCurrentSession(revision)) return;
       if (error.isUnauthorized) {
         await _expireSession(error.message);
-        return;
-      }
-      if (error.reason == NasApiErrorReason.currentFamilyMissing) {
-        state = state.copyWith(
-          family: const NasFamilyState(status: NasFamilyStatus.missing),
-          devices: const NasDeviceState(),
-          clearError: true,
-        );
         return;
       }
       final message = _familyConnectionMessage(error);
@@ -450,11 +482,79 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     }
   }
 
+  Future<void> _loadMissingFamily(NasFamilyService service, int revision) async {
+    _needsFamilyRefresh = true;
+    // Losing membership invalidates offline access for this account only.
+    // Business data, binding, cursors and outbox remain intact.
+    final complete = await _settings.getValue('nas_setup_complete');
+    if (!_isCurrentSession(revision)) return;
+    if (complete != null && complete.isNotEmpty) {
+      final owner = SyncWorkspaceIdentity.decode(complete);
+      if (owner.endpoint == serverIdentity && owner.userId == state.auth.user?.id) {
+        await _settings.setValue('nas_setup_complete', '');
+      }
+    }
+    if (!_isCurrentSession(revision)) return;
+    final tokenRevision = _authService!.tokenRevision;
+    final request = await service.myJoinRequest();
+    if (!_isCurrentSession(revision)) return;
+    await _applyJoinStatus(service, request, revision, tokenRevision);
+  }
+
+  Future<bool> _refreshFamilyToken(int revision, {int? tokenRevision}) async {
+    final userId = state.auth.user?.id;
+    final service = _authService!;
+    final auth = tokenRevision != null && tokenRevision != service.tokenRevision
+        ? service.snapshot
+        : await service.refresh();
+    if (!_isCurrentSession(revision)) return false;
+    if (!auth.isAuthenticated || userId == null || auth.user?.id != userId) {
+      await _expireSession('无法确认家庭身份，请重新登录 NAS。');
+      return false;
+    }
+    _needsFamilyRefresh = false;
+    state = state.copyWith(auth: auth);
+    return true;
+  }
+
+  void _checkMembership(NasFamilyResponseDto family) {
+    final membership = family.membership;
+    if (family.family.id != membership.familyId ||
+        !const {'owner', 'admin', 'member'}.contains(membership.role) ||
+        membership.userId == null || membership.userId != state.auth.user?.id) {
+      throw NasApiError.invalidResponse();
+    }
+  }
+
+  Future<void> _publishFamily(
+    NasFamilyResponseDto family,
+    NasFamilyService service,
+    int revision,
+  ) async {
+    if (!_isCurrentSession(revision)) return;
+    _checkMembership(family);
+    state = state.copyWith(
+      family: NasFamilyState(status: NasFamilyStatus.available, current: family),
+      devices: const NasDeviceState(status: NasDeviceStatus.loading),
+      clearError: true,
+    );
+    await _persistFamilyTimeZone(family, revision);
+    bool current() => _isCurrentSession(revision) && state.family.hasFamily &&
+        state.family.familyId == family.family.id;
+    if (!current()) return;
+    await _loadMembers(service);
+    if (!current()) return;
+    await _loadDevices(service);
+  }
+
   Future<void> _loadMembers(NasFamilyService familyService) async {
     final revision = _sessionRevision;
+    final family = state.family;
+    bool current() => _isCurrentSession(revision) && state.isAuthenticated &&
+        identical(state.family, family);
     try {
       final members = await familyService.listMembers();
-      if (!_isCurrentSession(revision) || !state.isAuthenticated) return;
+      if (!current()) return;
       state = state.copyWith(
         family: state.family.copyWith(
           members: members,
@@ -462,7 +562,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
         ),
       );
     } catch (error) {
-      if (!_isCurrentSession(revision)) return;
+      if (!current()) return;
       state = state.copyWith(
         family: state.family.copyWith(membersErrorMessage: _messageFor(error)),
       );
@@ -483,11 +583,24 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     );
     try {
       final devices = await familyService.listDevices();
+      if (!_isCurrentSession(revision) || !state.family.hasFamily) return;
       final currentDeviceId = await _readDeviceId();
       if (!_isCurrentSession(revision) || !state.isAuthenticated) return;
+      if (devices.any((device) => device.id == currentDeviceId && device.revokedAt != null)) {
+        state = state.copyWith(devices: NasDeviceState(
+          status: NasDeviceStatus.error,
+          devices: List<NasDeviceDto>.unmodifiable(devices),
+          errorMessage: '此设备已被撤销，自动连接已暂停；请联系家庭创建者核实。',
+        ));
+        return;
+      }
       final matched = _currentDeviceId(devices, currentDeviceId);
       if (matched != null && !await _authorizeSyncDevice(matched, revision)) return;
       if (!_isCurrentSession(revision)) return;
+      if (matched != null && matched != currentDeviceId) {
+        await _storeDeviceId(matched, revision);
+        if (!_isCurrentSession(revision)) return;
+      }
       state = state.copyWith(
         devices: NasDeviceState(
           status: matched == null
@@ -514,6 +627,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
   }
 
   Future<void> createFamily(String name) async {
+    if (state.family.status != NasFamilyStatus.missing || state.family.managementBusy) return;
     final familyService = _familyService;
     if (familyService == null) {
       _setFamilyError('请先配置并登录 NAS。');
@@ -531,6 +645,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final service = _familyService;
     if (service == null ||
         !state.isAuthenticated ||
+        state.family.managementBusy ||
         state.family.status != NasFamilyStatus.missing) {
       return;
     }
@@ -538,42 +653,258 @@ class NasAccountController extends StateNotifier<NasAccountState> {
   }
 
   Future<void> joinFamily(String code) async {
-    final familyService = _familyService;
-    if (familyService == null) {
-      _setFamilyError('请先配置并登录 NAS。');
-      return;
-    }
     final normalized = code.trim();
+    if (state.family.hasFamily || state.family.status == NasFamilyStatus.joinPending) return;
     if (normalized.isEmpty) {
-      _setFamilyError('邀请码不能为空。');
+      state = state.copyWith(family: state.family.copyWith(errorMessage: '邀请码不能为空。'));
       return;
     }
-    await _changeFamily(() => familyService.joinFamily(normalized));
+    await _requestJoinStatus(code: normalized);
+  }
+
+  Future<void> refreshJoinStatus() => _requestJoinStatus();
+
+  Future<void> _requestJoinStatus({String? code}) async {
+    final service = _familyService;
+    final previous = state.family;
+    if (service == null || !state.isAuthenticated || state.isLoading ||
+        previous.hasFamily || previous.managementBusy) return;
+    final revision = _sessionRevision;
+    state = state.copyWith(
+      family: previous.copyWith(managementBusy: true, clearError: true),
+      devices: const NasDeviceState(),
+      clearError: true,
+    );
+    try {
+      final tokenRevision = _authService!.tokenRevision;
+      final request = code == null
+          ? await service.myJoinRequest()
+          : await service.joinFamily(code);
+      if (!_isCurrentSession(revision)) return;
+      await _applyJoinStatus(service, request, revision, tokenRevision);
+    } catch (error) {
+      if (!_isCurrentSession(revision)) return;
+      if (error is NasApiError && error.isUnauthorized) {
+        await _expireSession(error.message);
+        return;
+      }
+      final message = _messageFor(error);
+      state = state.copyWith(
+        family: previous.copyWith(errorMessage: message),
+        errorMessage: message,
+      );
+    }
+  }
+
+  Future<void> _applyJoinStatus(
+    NasFamilyService service,
+    NasJoinRequestDto? request,
+    int revision,
+    int tokenRevision,
+  ) async {
+    if (request != null && request.applicant.id != state.auth.user?.id) {
+      throw NasApiError.invalidResponse();
+    }
+    if (request != null && request.status == 'approved') {
+      if (!await _refreshFamilyToken(revision, tokenRevision: tokenRevision)) return;
+      final family = await service.currentFamily();
+      if (!_isCurrentSession(revision)) return;
+      if (family.family.id != request.familyId) throw NasApiError.invalidResponse();
+      await _publishFamily(family, service, revision);
+      return;
+    }
+    state = state.copyWith(
+      family: NasFamilyState(
+        status: switch (request?.status) {
+          'pending' => NasFamilyStatus.joinPending,
+          'rejected' => NasFamilyStatus.joinRejected,
+          null => NasFamilyStatus.missing,
+          _ => throw NasApiError.invalidResponse(),
+        },
+        joinRequest: request,
+      ),
+      devices: const NasDeviceState(),
+      clearError: true,
+    );
   }
 
   Future<NasFamilyInviteDto?> createInvite({
     int expiresInHours = 72,
     int maxUses = 1,
   }) async {
-    final revision = _sessionRevision;
-    final familyService = _familyService;
-    if (familyService == null) {
-      _setFamilyError('请先配置并登录 NAS。');
-      return null;
-    }
-    if (!state.family.hasFamily) {
-      _setFamilyError('请先加入或创建家庭。');
-      return null;
-    }
-    try {
-      final invite = await familyService.createInvite(
+    if (!state.family.canManage) return null;
+    NasFamilyInviteDto? invite;
+    final accepted = await _manageFamily(reload: false, write: (service) async {
+      invite = await service.createInvite(
         expiresInHours: expiresInHours,
         maxUses: maxUses,
       );
-      return _isCurrentSession(revision) ? invite : null;
+    });
+    return accepted ? invite : null;
+  }
+
+  // A health check alone cannot detect a revoked session or a changed role.
+  // Leave a healthy session untouched so periodic checks do not restart sync.
+  Future<void> recheckMembership() async {
+    final service = _familyService;
+    final revision = _sessionRevision;
+    final previous = state.family;
+    if (service == null || !state.isAuthenticated || state.isLoading ||
+        !previous.hasFamily || previous.managementBusy) return;
+    bool current() => _isCurrentSession(revision) && state.isAuthenticated &&
+        identical(state.family, previous) && !state.isLoading;
+    try {
+      final latest = await service.currentFamily();
+      if (!current()) return;
+      _checkMembership(latest);
+      if (latest.family.id != previous.familyId) {
+        await _expireSession('家庭归属已改变，请重新登录 NAS。');
+        return;
+      }
+      if (latest.membership.role != previous.current!.membership.role) {
+        _applyRoleChange(latest);
+        await _loadMembers(service);
+      }
+    } on NasApiError catch (error) {
+      if (!current()) return;
+      if (error.isUnauthorized || error.reason == NasApiErrorReason.currentFamilyMissing ||
+          error.kind == NasApiErrorKind.forbidden) {
+        await _expireSession('家庭访问权限已失效，请重新登录 NAS。');
+      }
+      // A transient failure is not evidence that a membership was removed.
+    } on NasCredentialsException {
+      if (current()) await _expireSession('无法核验本机凭据，请重新登录 NAS。');
+    }
+  }
+
+  void _applyRoleChange(NasFamilyResponseDto latest) {
+    // An administrator may have seen devices belonging to other accounts.
+    // Keep only this device until the next authorized device listing.
+    final device = state.devices.currentDevice;
+    state = state.copyWith(
+      family: NasFamilyState(
+        status: NasFamilyStatus.available,
+        current: latest,
+        managementBusy: state.family.managementBusy,
+      ),
+      devices: state.devices.copyWith(devices: [if (device != null) device]),
+    );
+  }
+
+  Future<void> refreshFamilyManagement() async {
+    await _manageFamily();
+  }
+
+  Future<bool> reviewJoinRequest(String requestId, {required bool approve}) async {
+    final family = state.family;
+    final request = family.joinRequests.where((item) => item.id == requestId).firstOrNull;
+    if (!family.canManage || request == null || request.status != 'pending' ||
+        request.familyId != family.familyId || request.applicant.id == state.auth.user?.id) {
+      return false;
+    }
+    return _manageFamily(write: (service) async {
+      final result = await service.reviewJoinRequest(requestId, approve: approve);
+      if (result.id != request.id || result.familyId != request.familyId ||
+          result.applicant.id != request.applicant.id ||
+          result.status != (approve ? 'approved' : 'rejected')) {
+        throw NasApiError.invalidResponse();
+      }
+    });
+  }
+
+  Future<bool> changeMemberRole(String userId, String role) async {
+    final family = state.family;
+    final member = family.members.where((item) => item.id == userId).firstOrNull;
+    if (!family.isOwner || member == null || userId == state.auth.user?.id ||
+        !((member.role == 'member' && role == 'admin') ||
+            (member.role == 'admin' && role == 'member'))) return false;
+    return _manageFamily(write: (service) => service.changeMemberRole(userId, role));
+  }
+
+  Future<bool> removeMember(String userId) async {
+    final family = state.family;
+    final member = family.members.where((item) => item.id == userId).firstOrNull;
+    if (!family.canManage || member == null || userId == state.auth.user?.id ||
+        !(member.role == 'member' || (family.isOwner && member.role == 'admin'))) {
+      return false;
+    }
+    return _manageFamily(write: (service) => service.removeMember(userId));
+  }
+
+  // Keep management refreshes independent from device registration. Recheck
+  // membership before fetching private requests, including after a demotion.
+  Future<bool> _manageFamily({
+    Future<void> Function(NasFamilyService service)? write,
+    bool reload = true,
+  }) async {
+    final service = _familyService;
+    final family = state.family;
+    final revision = _sessionRevision;
+    if (service == null || !state.isAuthenticated || !family.hasFamily ||
+        family.managementBusy) return false;
+    bool current() => _isCurrentSession(revision) && state.isAuthenticated &&
+        state.family.hasFamily && state.family.familyId == family.familyId;
+    state = state.copyWith(family: family.copyWith(
+      managementBusy: true, clearManagementError: true,
+    ));
+    var accepted = false;
+    try {
+      if (write != null) {
+        await write(service);
+        if (!current()) return false;
+        accepted = true;
+      }
+      if (reload) {
+        final latest = await service.currentFamily();
+        if (!current()) return false;
+        _checkMembership(latest);
+        if (latest.family.id != family.familyId) throw NasApiError.invalidResponse();
+        if (latest.membership.role != family.current!.membership.role) {
+          _applyRoleChange(latest);
+        } else {
+          state = state.copyWith(family: state.family.copyWith(joinRequests: const []));
+        }
+        final members = await service.listMembers();
+        if (!current()) return false;
+        state = state.copyWith(family: state.family.copyWith(
+          members: members, clearMembersError: true,
+        ));
+        if (state.family.canManage) {
+          final requests = await service.listJoinRequests();
+          if (!current()) return false;
+          final ids = <String>{};
+          if (requests.any((item) => item.familyId != family.familyId ||
+              item.status != 'pending' || !ids.add(item.id))) {
+            throw NasApiError.invalidResponse();
+          }
+          state = state.copyWith(family: state.family.copyWith(joinRequests: requests));
+        }
+      }
+      return true;
     } catch (error) {
-      if (_isCurrentSession(revision)) await _handleFailure(error);
-      return null;
+      if (!current()) return false;
+      if (error is NasApiError && error.isUnauthorized) {
+        await _expireSession(error.message);
+      } else if (error is NasApiError && error.reason == NasApiErrorReason.currentFamilyMissing) {
+        state = state.copyWith(
+          family: const NasFamilyState(status: NasFamilyStatus.idle),
+          devices: const NasDeviceState(),
+        );
+        await refreshFamilyAndDevices();
+      } else {
+        final message = error is NasApiError && error.kind == NasApiErrorKind.conflict
+            ? '家庭申请或成员状态已变化，请刷新后再确认。'
+            : _messageFor(error);
+        state = state.copyWith(family: state.family.copyWith(
+          joinRequests: const [],
+          managementErrorMessage: accepted ? '操作已完成，刷新失败：$message' : message,
+        ));
+      }
+      return accepted;
+    } finally {
+      if (current()) {
+        state = state.copyWith(family: state.family.copyWith(managementBusy: false));
+      }
     }
   }
 
@@ -590,15 +921,6 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       if (!_isCurrentSession(revision) || state.family.familyId != familyId) return;
     }
     if (state.devices.status == NasDeviceStatus.needsRegistration) {
-      final stored = await _readDeviceId();
-      if (!_isCurrentSession(revision) || state.family.familyId != familyId ||
-          state.devices.status != NasDeviceStatus.needsRegistration) {
-        return;
-      }
-      if (state.devices.devices.any((device) => device.id == stored && device.revokedAt != null)) {
-        _setDeviceError('此设备已被撤销，自动连接已暂停；请联系家庭创建者核实。');
-        return;
-      }
       await registerCurrentDevice(deviceName: 'MomoBox ${_platformName()}');
     }
   }
@@ -614,10 +936,14 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       _setDeviceError('请先配置并登录 NAS。');
       return;
     }
-    if (!state.family.hasFamily) {
+    if (!state.isAuthenticated || !state.family.hasFamily) {
       _setDeviceError('请先加入或创建家庭。');
       return;
     }
+    if (state.devices.status != NasDeviceStatus.needsRegistration) return;
+    final familyId = state.family.familyId;
+    bool current() => _isCurrentSession(revision) && state.family.hasFamily &&
+        state.family.familyId == familyId;
     final normalizedName = deviceName.trim();
     if (normalizedName.isEmpty) {
       _setDeviceError('设备名称不能为空。');
@@ -632,17 +958,23 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       clearError: true,
     );
     try {
-      final deviceId = await _ensureDeviceId();
-      if (!_isCurrentSession(revision)) return;
+      // Registration is reached only after a complete list. Retired devices
+      // from a removed membership are absent; explicit revocations are not.
+      final deviceId = const Uuid().v4();
+      await _storeDeviceId(deviceId, revision);
+      if (!current()) return;
       final device = await familyService.registerDevice(
         deviceId: deviceId,
         deviceName: normalizedName,
         platform: platform ?? _platformName(),
         appVersion: appVersion,
       );
-      if (!_isCurrentSession(revision)) return;
+      if (!current()) return;
+      if (device.id != deviceId || device.revokedAt != null) {
+        throw NasApiError.invalidResponse();
+      }
       if (!await _authorizeSyncDevice(device.id, revision)) return;
-      if (!_isCurrentSession(revision)) return;
+      if (!current()) return;
       final devices = <NasDeviceDto>[
         ...state.devices.devices.where((item) => item.id != device.id),
         device,
@@ -711,8 +1043,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       state = state.copyWith(
         devices: NasDeviceState(
           status: currentId == null
-              ? NasDeviceStatus.needsRegistration
+              ? NasDeviceStatus.error
               : NasDeviceStatus.ready,
+          errorMessage: currentId == null ? '此设备已被撤销，自动连接已暂停。' : null,
           devices: List<NasDeviceDto>.unmodifiable(remaining),
           currentDeviceId: currentId,
         ),
@@ -742,6 +1075,7 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       if (!_isCurrentSession(revision)) return;
       final auth = await operation();
       if (!_isCurrentSession(revision)) return;
+      _needsFamilyRefresh = false;
       if (!auth.isAuthenticated) {
         state = state.copyWith(
           status: _accountStatusFor(auth),
@@ -792,27 +1126,8 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     try {
       final family = await operation();
       if (!_isCurrentSession(revision)) return;
-      // The create/join response has no tokens. Refresh before publishing the
-      // new family so HA, members and devices use its server-issued scope.
-      final auth = await _authService!.refresh();
-      if (!_isCurrentSession(revision)) return;
-      if (!auth.isAuthenticated) {
-        _setSignedOut(auth.error?.message ?? '家庭已保存，请重新登录 NAS 以更新家庭身份。');
-        return;
-      }
-      state = state.copyWith(
-        auth: auth,
-        family: NasFamilyState(
-          status: NasFamilyStatus.available,
-          current: family,
-        ),
-        devices: const NasDeviceState(status: NasDeviceStatus.loading),
-        clearError: true,
-      );
-      await _persistFamilyTimeZone(family, revision);
-      await _loadMembers(familyService);
-      if (!_isCurrentSession(revision) || !state.isAuthenticated) return;
-      await _loadDevices(familyService);
+      if (!await _refreshFamilyToken(revision)) return;
+      await _publishFamily(family, familyService, revision);
     } catch (error) {
       if (!_isCurrentSession(revision)) return;
       if (error is NasApiError && error.isUnauthorized) {
@@ -888,18 +1203,34 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     _configuredServerUrl = normalized;
   }
 
-  Future<String?> _readDeviceId() async {
-    final value = await _settings.getValue(nasDeviceIdKey);
-    final normalized = value?.trim();
-    return normalized == null || normalized.isEmpty ? null : normalized;
+  String get _deviceOwner => SyncWorkspaceIdentity(
+    endpoint: serverIdentity!,
+    userId: state.auth.user!.id,
+    familyId: state.family.familyId!,
+  ).encode();
+
+  Future<Map<String, String>> _deviceIds() async {
+    final raw = await _settings.getValue(nasDeviceIdKey);
+    if (raw == null) return {};
+    final map = jsonDecode(raw);
+    if (map is! Map<String, dynamic> ||
+        map.values.any((value) => value is! String || value.trim().isEmpty)) {
+      throw const FormatException('无效的本机设备绑定');
+    }
+    return Map<String, String>.from(map);
   }
 
-  Future<String> _ensureDeviceId() async {
-    final existing = await _readDeviceId();
-    if (existing != null) return existing;
-    final generated = const Uuid().v4();
-    await _settings.setValue(nasDeviceIdKey, generated);
-    return generated;
+  Future<String?> _readDeviceId() async {
+    final owner = _deviceOwner;
+    return (await _deviceIds())[owner];
+  }
+
+  Future<void> _storeDeviceId(String deviceId, int revision) async {
+    final owner = _deviceOwner;
+    final ids = await _deviceIds();
+    if (!_isCurrentSession(revision) || !state.family.hasFamily || owner != _deviceOwner) return;
+    ids[owner] = deviceId;
+    await _settings.setValue(nasDeviceIdKey, jsonEncode(ids));
   }
 
   String? _currentDeviceId(List<NasDeviceDto> devices, String? persistedId) {

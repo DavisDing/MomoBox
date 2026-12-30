@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:momo_box/application/nas_connection_service.dart';
 import 'package:momo_box/application/settings_service.dart';
 import 'package:momo_box/data/nas/nas_api_client.dart';
+import 'package:momo_box/data/repositories/sync_workspace_repository.dart';
 import 'package:momo_box/domain/models/nas_models.dart';
 import 'package:momo_box/presentation/controllers/nas_account_controller.dart';
 import 'package:momo_box/services/nas_credentials_service.dart';
@@ -46,7 +47,17 @@ void main() {
         () async {
           final settingsRepository = MemorySettingsRepository();
           settingsRepository.values[nasServerUrlKey] = 'https://nas.example';
-          if (restored) settingsRepository.values[nasDeviceIdKey] = 'phone';
+          final api = NasApiClient('https://nas.example');
+          final scope = SyncWorkspaceIdentity(
+            endpoint: api.serverIdentity, userId: 'user', familyId: 'family',
+          ).encode();
+          api.close();
+          final otherScope = const SyncWorkspaceIdentity(
+            endpoint: 'https://nas.example/api/v1/', userId: 'another', familyId: 'family',
+          ).encode();
+          settingsRepository.values[nasDeviceIdKey] = jsonEncode({
+            otherScope: 'other-phone', if (restored) scope: 'phone',
+          });
           final settings = SettingsService(settingsRepository);
           final connection = NasConnectionService(settings);
           final credentials = NasCredentialsService();
@@ -73,7 +84,7 @@ void main() {
                           'name': '家庭',
                           'created_at': '2026-11-12T00:00:00Z',
                         },
-                        'membership': {'family_id': 'family', 'role': 'owner'},
+                        'membership': {'family_id': 'family', 'user_id': 'user', 'role': 'owner'},
                       });
                     }
                     if (path.endsWith('/families/members')) {
@@ -93,10 +104,10 @@ void main() {
                       final body = jsonDecode(request.body) as Map;
                       expect(body['refresh_token'], 'refresh-without-device');
                       boundDeviceId = body['device_id'] as String;
-                      expect(
-                        boundDeviceId,
-                        settingsRepository.values[nasDeviceIdKey],
-                      );
+                      final ids = jsonDecode(settingsRepository.values[nasDeviceIdKey]!) as Map<String, dynamic>;
+                      expect(boundDeviceId, ids[scope]);
+                      expect(boundDeviceId, isNot('other-phone'));
+                      expect(ids[otherScope], 'other-phone');
                       entered.complete();
                       return release.future;
                     }

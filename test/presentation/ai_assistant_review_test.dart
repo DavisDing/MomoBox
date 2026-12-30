@@ -13,6 +13,25 @@ import 'package:momo_box/presentation/screens/assistant_screen.dart';
 import '../support/memory_settings_repository.dart';
 
 void main() {
+  testWidgets('授权期间切换会话不会把原问题发送给新会话，也不会保存授权', (tester) async {
+    final service = _ControlledAssistant();
+    await _pumpAssistant(tester, service);
+    final container = ProviderScope.containerOf(tester.element(find.byType(AssistantScreen)));
+    final settings = container.read(settingsRepositoryProvider) as MemorySettingsRepository;
+    const key = 'ai_assistant_context_consent_backend_v2';
+    settings.values.remove(key);
+    await _ask(tester, '原会话的提问');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('待购项'), findsOneWidget);
+    container.read(aiConversationStoreProvider).create();
+    await tester.pump();
+    await tester.tap(find.text('同意并发送'));
+    await tester.pumpAndSettle();
+    expect(service.questions, isEmpty);
+    expect(settings.values.containsKey(key), isFalse);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '原会话的提问');
+  });
+
   testWidgets('流式文字先显示，完整回复到达后原位替换', (tester) async {
     final service = _ControlledAssistant();
     await _pumpAssistant(tester, service);

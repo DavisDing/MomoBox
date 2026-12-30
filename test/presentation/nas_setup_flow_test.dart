@@ -53,8 +53,20 @@ http.Response _family([String role = 'owner']) => _json({
     'name': '家庭',
     'created_at': '2026-11-11T00:00:00Z',
   },
-  'membership': {'family_id': 'family', 'role': role},
+  'membership': {'family_id': 'family', 'user_id': 'user', 'role': role},
 });
+
+Map<String, Object?> _application(String status, {String userId = 'user'}) => {
+  'id': 'application',
+  'family_id': 'family',
+  'applicant': {'id': userId, 'email': '$userId@example.com', 'nickname': '申请人'},
+  'status': status,
+  'created_at': '2026-12-20T00:00:00Z',
+  if (status != 'pending') ...{
+    'reviewed_at': '2026-12-21T00:00:00Z',
+    'reviewed_by': 'reviewer',
+  },
+};
 
 http.Response _boundDeviceList() => _json({
   'devices': [
@@ -75,6 +87,7 @@ void main() {
         requests.add('${request.method} ${request.url.path}');
         return switch (request.url.path) {
           '/api/v1/auth/login' => _auth('access'),
+          '/api/v1/families/join-requests/me' => _json({'request': null}),
           '/api/v1/families/current' => routeFixed
               ? _missingFamily()
               : proxy404
@@ -110,6 +123,7 @@ void main() {
       expect(setup.state.message, contains('邀请码'));
       expect(requests, [
         'GET /api/v1/families/current',
+        'GET /api/v1/families/join-requests/me',
         'POST /api/v1/families/initialize',
       ]);
     });
@@ -120,6 +134,7 @@ void main() {
       return switch (request.url.path) {
         '/api/v1/auth/login' => _auth('access'),
         '/api/v1/families/current' => _missingFamily(),
+        '/api/v1/families/join-requests/me' => _json({'request': null}),
         '/api/v1/families/initialize' => _apiError(404, 'NOT_FOUND', 'route not found'),
         _ => throw StateError('unexpected request: ${request.url.path}'),
       };
@@ -205,6 +220,227 @@ void main() {
     await fixture.close(disposeAccount: false);
   });
 
+  test('待审和拒绝均不初始化家庭，拒绝后可重新申请', () async {
+    var status = 'pending';
+    var submissions = 0;
+    final paths = <String>[];
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      paths.add(path);
+      if (path.endsWith('/auth/register')) {
+        expect(jsonDecode(request.body)['invite_code'], 'register-code');
+        return _auth('applicant');
+      }
+      if (path.endsWith('/families/current')) return _missingFamily();
+      if (path.endsWith('/families/join-requests/me')) {
+        return _json({'request': _application(status)});
+      }
+      if (path.endsWith('/families/join')) {
+        submissions++;
+        expect(jsonDecode(request.body), {'code': 'second-code'});
+        return _json({'request': {..._application('pending'), 'id': 'second'}});
+      }
+      throw StateError('unexpected request: $path');
+    });
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final setup = _setupController(fixture, db);
+    addTearDown(fixture.close);
+    addTearDown(db.close);
+    addTearDown(setup.dispose);
+    await fixture.account.register(const NasRegisterRequest(
+      email: 'user@example.com', password: 'valid-password',
+      nickname: '申请人', inviteCode: 'register-code',
+    ));
+    await setup.prepare();
+    expect(setup.state.status, NasSetupStatus.joinPending);
+    await fixture.account.joinFamily('second-code');
+    expect(submissions, 0);
+    status = 'rejected';
+    await fixture.account.refreshJoinStatus();
+    await setup.prepare();
+    expect(setup.state.status, NasSetupStatus.joinRejected);
+    expect(fixture.account.state.family.hasFamily, isFalse);
+    await fixture.account.joinFamily('second-code');
+    expect(submissions, 1);
+    expect(fixture.account.state.family.joinRequest?.id, 'second');
+    expect(fixture.account.state.family.status, NasFamilyStatus.joinPending);
+    expect(paths, isNot(contains('/api/v1/families/initialize')));
+    expect(paths, isNot(contains('/api/v1/devices')));
+  });
+
+  for (final userId in [null, 'someone-else']) {
+    test('家庭归属缺失或错配时禁止访问成员和设备 userId=$userId', () async {
+      final paths = <String>[];
+      final fixture = _Fixture((request) async {
+        final path = request.url.path;
+        paths.add(path);
+        if (path.endsWith('/auth/login')) return _auth('access');
+        if (path.endsWith('/families/current')) {
+          return _json({
+            'family': {'id': 'family', 'name': '家庭', 'created_at': '2026-11-11T00:00:00Z'},
+            'membership': {
+              'family_id': 'family', 'role': 'owner', if (userId != null) 'user_id': userId,
+            },
+          });
+        }
+        throw StateError('unexpected request: $path');
+      });
+      addTearDown(fixture.close);
+      await fixture.login();
+      expect(fixture.account.state.family.status, NasFamilyStatus.error);
+      expect(fixture.account.state.hasBoundDevice, isFalse);
+      expect(paths, ['/api/v1/auth/login', '/api/v1/families/current']);
+    });
+  }
+
+  test('批准后旧令牌失效，自动续签一次再开放当前家庭', () async {
+    var approved = false;
+    var refreshes = 0;
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('pending');
+      if (path.endsWith('/auth/refresh')) {
+        refreshes++;
+        expect(jsonDecode(request.body), {'refresh_token': 'refresh-pending'});
+        return _auth('approved');
+      }
+      if (path.endsWith('/families/current') && !approved) return _missingFamily();
+      if (path.endsWith('/families/join-requests/me')) {
+        if (approved && request.headers['Authorization'] == 'Bearer pending') {
+          return _apiError(401, 'AUTH_INVALID_TOKEN', 'scope changed');
+        }
+        return _json({'request': _application(approved ? 'approved' : 'pending')});
+      }
+      expect(request.headers['Authorization'], 'Bearer approved');
+      if (path.endsWith('/families/current')) return _family('member');
+      if (path.endsWith('/families/members')) return _json({'members': []});
+      if (path.endsWith('/devices')) return _json({'devices': []});
+      throw StateError('unexpected request: $path');
+    });
+    addTearDown(fixture.close);
+    await fixture.login();
+    expect(fixture.account.state.family.status, NasFamilyStatus.joinPending);
+    approved = true;
+    await fixture.account.refreshJoinStatus();
+    expect(refreshes, 1);
+    expect(fixture.account.state.family.hasFamily, isTrue);
+    expect(fixture.account.state.family.canManage, isFalse);
+    expect(fixture.account.state.devices.status, NasDeviceStatus.needsRegistration);
+  });
+
+  test('前台复核保留未变的会话，降权时清除待审信息，移除后关闭访问', () async {
+    var role = 'admin';
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('manager');
+      if (path.endsWith('/families/current')) {
+        if (role == 'removed') return _apiError(401, 'AUTH_INVALID_TOKEN', 'removed');
+        return _family(role);
+      }
+      if (path.endsWith('/auth/refresh')) {
+        return _apiError(401, 'AUTH_REFRESH_REVOKED', 'revoked');
+      }
+      if (path.endsWith('/families/members')) return _json({'members': []});
+      if (path.endsWith('/families/join-requests')) {
+        return _json({'requests': [_application('pending', userId: 'new')]});
+      }
+      if (path.endsWith('/devices')) return _boundDeviceList();
+      throw StateError('unexpected request: $path');
+    });
+    addTearDown(fixture.close);
+    await fixture.login();
+    final account = fixture.account;
+    await account.refreshFamilyManagement();
+    expect(account.state.family.joinRequests, hasLength(1));
+    final original = account.state;
+    await account.recheckMembership();
+    expect(account.state, same(original));
+    role = 'member';
+    await account.recheckMembership();
+    expect(account.state.family.canManage, isFalse);
+    expect(account.state.family.joinRequests, isEmpty);
+    expect(account.state.hasBoundDevice, isTrue);
+    expect(await account.reviewJoinRequest('application', approve: true), isFalse);
+    role = 'removed';
+    await account.recheckMembership();
+    expect(account.state.isAuthenticated, isFalse);
+    expect(account.state.hasBoundDevice, isFalse);
+    expect(account.state.family.hasFamily, isFalse);
+  });
+
+  for (final role in ['owner', 'admin', 'member']) {
+    testWidgets('家庭管理按当前角色展示和提交复核操作 $role', (tester) async {
+      var requestsRead = 0;
+      var reviews = 0;
+      final fixture = _Fixture((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/auth/login')) return _auth('access');
+        if (path.endsWith('/families/current')) return _family(role);
+        if (path.endsWith('/families/members')) {
+          return _json({'members': [
+            for (final target in ['owner', 'admin', 'member'])
+              {'id': target, 'nickname': target, 'email': '$target@example.com',
+               'role': target, 'joined_at': '2026-12-10T00:00:00Z'},
+          ]});
+        }
+        if (path.endsWith('/devices')) return _boundDeviceList();
+        if (path.endsWith('/families/join-requests')) {
+          requestsRead++;
+          return _json({'requests': [
+            if (reviews == 0) _application('pending', userId: 'new'),
+          ]});
+        }
+        if (path.endsWith('/families/join-requests/review')) {
+          reviews++;
+          expect(jsonDecode(request.body), {
+            'request_id': 'application', 'decision': 'approve',
+          });
+          return _json({'request': _application('approved', userId: 'new')});
+        }
+        throw StateError('unexpected request: $path');
+      }, health: (_) async => _json({'status': 'ok', 'database': 'ok'}));
+      await fixture.login();
+      await tester.binding.setSurfaceSize(const Size(430, 1800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(ProviderScope(overrides: [
+        settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
+        nasConnectionServiceProvider.overrideWithValue(fixture.connection),
+        nasAccountProvider.overrideWith((ref) => fixture.account),
+      ], child: const MaterialApp(home: NasSettingsScreen())));
+      await tester.pumpAndSettle();
+      final manager = role != 'member';
+      expect(requestsRead, manager ? 1 : 0);
+      expect(find.text('生成邀请码'), manager ? findsOneWidget : findsNothing);
+      expect(find.text('批准加入'), manager ? findsOneWidget : findsNothing);
+      expect(find.text('拒绝申请'), manager ? findsOneWidget : findsNothing);
+      expect(find.byTooltip('管理成员 owner@example.com'), findsNothing);
+      expect(find.byTooltip('管理成员 admin@example.com'), role == 'owner' ? findsOneWidget : findsNothing);
+      expect(find.byTooltip('管理成员 member@example.com'), manager ? findsOneWidget : findsNothing);
+      if (manager) {
+        await tester.tap(find.byTooltip('管理成员 member@example.com'));
+        await tester.pumpAndSettle();
+        expect(find.text('设为管理员'), role == 'owner' ? findsOneWidget : findsNothing);
+        await tester.tap(find.text('移出家庭'));
+        await tester.pumpAndSettle();
+        expect(find.text('确认移出家庭'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('批准加入'));
+        await tester.pumpAndSettle();
+        expect(reviews, 0);
+        await tester.tap(find.text('确认批准加入'));
+        await tester.pumpAndSettle();
+        expect(reviews, 1);
+        expect(find.text('new@example.com'), findsNothing);
+        expect(find.text('批准加入'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await fixture.close(disposeAccount: false);
+    });
+  }
+
   for (final join in [false, true]) {
     for (final refreshFails in [false, true]) {
       test(
@@ -221,9 +457,19 @@ void main() {
             final path = request.url.path;
             if (path.endsWith('/auth/login')) return _auth('without-family');
             if (path.endsWith('/families/current')) {
-              return familyCreated ? _family() : _missingFamily();
+              if (!familyCreated) return _missingFamily();
+              expect(request.headers['Authorization'], 'Bearer with-family');
+              return _family(join ? 'member' : 'owner');
             }
-            if (path.endsWith('/families') || path.endsWith('/families/join')) {
+            if (path.endsWith('/families/join-requests/me')) {
+              return _json({'request': familyCreated ? _application('approved') : null});
+            }
+            if (path.endsWith('/families/join')) {
+              familyCalls++;
+              expect(jsonDecode(request.body), {'code': 'invite-code'});
+              return _json({'request': _application('pending')});
+            }
+            if (path.endsWith('/families')) {
               familyCalls++;
               familyCreated = true;
               return _family();
@@ -259,10 +505,16 @@ void main() {
           final missing = fixture.account.createHomeAssistantRepository();
           addTearDown(missing.close);
           expect(await missing.restoreCredentials(), isFalse);
-          final operation =
-              join
-                  ? fixture.account.joinFamily('invite')
-                  : fixture.account.createFamily('家庭');
+          if (join) {
+            await fixture.account.joinFamily('invite-code');
+            expect(fixture.account.state.family.status, NasFamilyStatus.joinPending);
+            expect(refreshCalls, 0);
+            expect(fixture.account.state.family.hasFamily, isFalse);
+            familyCreated = true;
+          }
+          final operation = join
+              ? fixture.account.refreshJoinStatus()
+              : fixture.account.createFamily('家庭');
           await refreshEntered.future;
           expect(fixture.account.state.family.hasFamily, isFalse);
           final pending = fixture.account.createHomeAssistantRepository();
@@ -314,6 +566,7 @@ void main() {
         final fixture = _Fixture((request) async {
           final path = request.url.path;
           if (path.endsWith('/auth/login')) return _auth('access');
+          if (path.endsWith('/families/join-requests/me')) return _json({'request': null});
           if (path.endsWith('/families/current')) {
             return role == null ? _missingFamily() : _family(role);
           }
@@ -391,12 +644,39 @@ void main() {
       },
     );
   }
+  test('前台重连不能打断退出所有设备，限流提示保留等待秒数', () async {
+    final entered = Completer<void>();
+    final release = Completer<http.Response>();
+    final fixture = _Fixture((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/auth/login')) return _auth('owner-session');
+      if (path.endsWith('/families/current')) return _missingFamily();
+      if (path.endsWith('/families/join-requests/me')) return _json({'request': null});
+      if (path.endsWith('/auth/logout-all')) {
+        entered.complete();
+        return release.future;
+      }
+      return _json({}, 404);
+    });
+    addTearDown(fixture.close);
+    await fixture.login();
+    final logout = fixture.account.logout(allDevices: true);
+    await entered.future;
+    await fixture.account.restore();
+    release.complete(http.Response('', 429, headers: {'retry-after': '38'}));
+    await logout;
+    expect(fixture.account.state.status, NasAccountStatus.signedOut);
+    expect(fixture.account.state.errorMessage, contains('38 秒'));
+    expect(fixture.account.state.errorMessage, contains('未能确认 NAS 已注销所有设备'));
+  });
+
   testWidgets('退出所有设备须确认，远程失败仍退出本机并提示', (tester) async {
     final calls = <http.Request>[];
     final fixture = _Fixture((request) async {
       final path = request.url.path;
       if (path.endsWith('/auth/login')) return _auth('owner-session');
       if (path.endsWith('/families/current')) return _missingFamily();
+      if (path.endsWith('/families/join-requests/me')) return _json({'request': null});
       if (path.endsWith('/auth/logout-all')) {
         calls.add(request);
         return _json({}, 503);
@@ -611,12 +891,18 @@ void main() {
     await fixture.close(disposeAccount: false);
   });
 
-  testWidgets('owner can grant a newly discovered entity without borrowing another role permission', (tester) async {
-    final grants = <String, Map<String, dynamic>>{};
+  testWidgets('single-entity permissions grant all supported commands and can revoke them independently', (tester) async {
+    final grants = <String, Map<String, dynamic>>{
+      'peer': {
+        'integration_id': 'ha', 'entity_id': 'light.kitchen', 'role': 'owner',
+        'user_id': 'peer', 'can_view': true, 'can_control': true,
+        'allowed_commands': ['turn_on'],
+      },
+    };
     final writes = <Map<String, dynamic>>[];
     final entity = {'id': 'row', 'integration_id': 'ha', 'entity_id': 'light.kitchen',
       'domain': 'light', 'name': '厨房灯', 'is_visible': true, 'is_controllable': true,
-      'capabilities': ['on_off']};
+      'capabilities': ['on_off', 'brightness', 'set_color_temp']};
     final sensor = {'id': 'sensor-row', 'integration_id': 'ha', 'entity_id': 'sensor.living_temperature',
       'domain': 'sensor', 'name': '客厅温度', 'is_visible': true, 'is_controllable': false,
       'capabilities': <String>[]};
@@ -634,13 +920,14 @@ void main() {
       }
       if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
       if (path.endsWith('/catalog')) return _json({'entities': [entity, sensor]});
-      if (path.endsWith('/entities')) return _json({'entities': grants['owner']?['can_view'] == true ? [entity] : []});
+      if (path.endsWith('/entities')) return _json({'entities': grants['user']?['can_view'] == true ? [entity] : []});
       if (path.endsWith('/permissions')) {
-        if (request.method == 'PUT') {
+        if (request.method == 'POST') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
-          writes.add(body);
-          grants[body['role'] as String] = body;
-          return _json(body);
+          final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
+          writes.add(permission);
+          grants[permission['user_id'] as String] = permission;
+          return http.Response('', 204);
         }
         return _json({'permissions': grants.values.toList()});
       }
@@ -657,6 +944,7 @@ void main() {
       settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
       nasConnectionServiceProvider.overrideWithValue(fixture.connection),
       nasAccountProvider.overrideWith((ref) => fixture.account),
+      nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
     ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
     await tester.pumpAndSettle();
     expect(writes, isEmpty);
@@ -667,7 +955,7 @@ void main() {
     await tester.tap(find.text('客厅温度'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SwitchListTile, '允许查看状态'), findsOneWidget);
-    expect(find.widgetWithText(SwitchListTile, '允许控制实体'), findsNothing);
+    expect(find.byType(CheckboxListTile), findsNothing);
     expect(writes, isEmpty);
     await tester.tap(find.text('客厅温度'));
     await tester.pumpAndSettle();
@@ -676,21 +964,37 @@ void main() {
     await tester.tap(find.text('厨房灯'));
     await tester.pumpAndSettle();
     final view = find.widgetWithText(SwitchListTile, '允许查看状态');
-    final control = find.widgetWithText(SwitchListTile, '允许控制实体');
+    final colorTemp = find.widgetWithText(CheckboxListTile, '色温');
+    final grantAll = find.text('允许此项查看与全部控制');
     expect(tester.widget<SwitchListTile>(view).value, isFalse);
-    expect(tester.widget<SwitchListTile>(control).onChanged, isNull);
-    await tester.ensureVisible(view);
+    expect(find.text('允许控制实体'), findsNothing);
+    expect(tester.widget<CheckboxListTile>(colorTemp).onChanged, isNull);
+    await tester.ensureVisible(grantAll);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('允许查看状态'));
+    await tester.tap(grantAll);
+    await tester.pumpAndSettle();
+    expect(writes, isEmpty);
+    expect(find.textContaining('厨房灯 ·'), findsOneWidget);
+    await tester.tap(find.text('确认授权'));
     await tester.pumpAndSettle();
     expect(writes.single['role'], 'owner');
     expect(writes.single['user_id'], 'user');
+    expect(writes.single['entity_row_id'], 'row');
     expect(writes.single['can_view'], isTrue);
-    await tester.ensureVisible(control);
+    expect(writes.single['can_control'], isTrue);
+    expect(writes.single['allowed_commands'], unorderedEquals([
+      'turn_on', 'turn_off', 'toggle', 'set_brightness', 'set_color_temp',
+    ]));
+    expect(tester.widget<CheckboxListTile>(colorTemp).value, isTrue);
+    await tester.ensureVisible(colorTemp);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('允许控制实体'));
+    await tester.tap(colorTemp);
     await tester.pumpAndSettle();
-    expect(writes.last['allowed_commands'], ['turn_on', 'turn_off', 'toggle']);
+    expect(writes.last['can_control'], isTrue);
+    expect(writes.last['allowed_commands'], unorderedEquals([
+      'turn_on', 'turn_off', 'toggle', 'set_brightness',
+    ]));
+    expect(tester.widget<CheckboxListTile>(colorTemp).value, isFalse);
     await tester.ensureVisible(view);
     await tester.pumpAndSettle();
     await tester.tap(find.text('允许查看状态'));
@@ -707,6 +1011,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(view).value, isFalse);
     expect(writes, hasLength(3));
+    expect(grants['peer']!['allowed_commands'], ['turn_on']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -862,7 +1167,7 @@ void main() {
             });
           }
           if (path.endsWith('/permissions')) {
-            if (request.method == 'PUT') {
+            if (request.method == 'POST') {
               writes++;
               if (scrollDuringSave) await permissionGate.future;
               if (fails) {
@@ -874,8 +1179,9 @@ void main() {
                 }, 503);
               }
               final body = jsonDecode(request.body) as Map<String, dynamic>;
-              grants[body['entity_id'] as String] = body;
-              return _json(body);
+              final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
+              grants[permission['entity_id'] as String] = permission;
+              return http.Response('', 204);
             }
             return _json({'permissions': grants.values.toList()});
           }
@@ -907,6 +1213,7 @@ void main() {
                 fixture.connection,
               ),
               nasAccountProvider.overrideWith((ref) => fixture.account),
+              nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
             ],
             child: const MaterialApp(home: HomeAssistantSettingsScreen()),
           ),

@@ -167,3 +167,42 @@ func TestLogoutAllRequiresExplicitConfirmationAndNoTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestManualAndAssistantGrantsShareWriteLimit(t *testing.T) {
+	claims := contractHAClaims()
+	claims.Role = "owner"
+	now := time.Now()
+	h := NewRouter(Dependencies{
+		HomeAssistant: &contractHAHTTPService{},
+		Authorizer:    allowTestClaims{},
+		Verifier:      testVerifier{claims: claims},
+		Config:        Config{Now: func() time.Time { return now }},
+	})
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/v1/home-assistant/"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer test")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	const patch = `{"permissions":[{"entity_id":"light.bed","role":"member","can_view":true}]}`
+	for i := 0; i < 60; i++ {
+		if w := send(http.MethodPost, "permissions", patch); w.Code != http.StatusNoContent {
+			t.Fatalf("manual grant %d failed: %d", i, w.Code)
+		}
+	}
+	for _, path := range []string{"permissions", "permission-grants"} {
+		w := send(http.MethodPost, path, patch)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "60" {
+			t.Fatalf("%s should be throttled: %d", path, w.Code)
+		}
+	}
+	if w := send(http.MethodGet, "permissions", ""); w.Code != http.StatusOK {
+		t.Fatalf("cannot verify saved permissions during cooldown: %d", w.Code)
+	}
+	now = now.Add(time.Minute)
+	if w := send(http.MethodPost, "permissions", patch); w.Code != http.StatusNoContent {
+		t.Fatalf("grant budget did not recover: %d", w.Code)
+	}
+}

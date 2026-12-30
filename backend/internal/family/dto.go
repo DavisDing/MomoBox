@@ -28,6 +28,28 @@ type JoinFamilyRequest struct {
 	Code string `json:"code"`
 }
 
+type JoinRequestResponse struct {
+	Request *JoinRequest `json:"request"`
+}
+
+type JoinRequestsResponse struct {
+	Requests []JoinRequest `json:"requests"`
+}
+
+type ReviewJoinRequest struct {
+	RequestID string `json:"request_id"`
+	Decision  string `json:"decision"`
+}
+
+type SetMemberRoleRequest struct {
+	UserID string `json:"user_id"`
+	Role   Role   `json:"role"`
+}
+
+type RemoveMemberRequest struct {
+	UserID string `json:"user_id"`
+}
+
 type MembersResponse struct {
 	Members []FamilyMember `json:"members"`
 }

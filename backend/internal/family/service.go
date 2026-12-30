@@ -55,9 +55,6 @@ func (s *Service) CreateFamily(ctx context.Context, userID string, request Creat
 	if err := s.families.CreateWithOwner(ctx, family, membership); err != nil {
 		return empty, err
 	}
-	if err := s.families.SetCurrentForUser(ctx, userID, familyID); err != nil {
-		return empty, err
-	}
 	return FamilyResponse{Family: family, Membership: membership}, nil
 }
 
@@ -89,7 +86,7 @@ func (s *Service) CurrentFamily(ctx context.Context, userID string) (FamilyRespo
 	}
 	family, membership, err := s.families.FindCurrentForUser(ctx, userID)
 	if err != nil {
-		return empty, newError(CodeNotFound, "current family was not found")
+		return empty, err
 	}
 	if membership.UserID == "" {
 		membership.UserID = userID
@@ -125,46 +122,6 @@ func (s *Service) CreateInvite(ctx context.Context, userID, familyID string, req
 	return InviteResponse{InviteID: invite.ID, Code: code, ExpiresAt: invite.ExpiresAt.UTC(), RemainingUses: invite.RemainingUses()}, nil
 }
 
-func (s *Service) Join(ctx context.Context, userID string, request JoinFamilyRequest) (FamilyResponse, error) {
-	var empty FamilyResponse
-	if strings.TrimSpace(userID) == "" {
-		return empty, newError(CodeUnauthorized, "user is required")
-	}
-	code := strings.TrimSpace(request.Code)
-	if utf8.RuneCountInString(code) < 8 || utf8.RuneCountInString(code) > 128 {
-		return empty, newError(CodeValidation, "invite code is invalid")
-	}
-	now := s.clock.Now()
-	invite, err := s.invites.FindByHash(ctx, s.inviteHash.Hash(code))
-	if err != nil {
-		return empty, newError(CodeInviteInvalid, "invite code is invalid")
-	}
-	if !invite.ExpiresAt.After(now) {
-		return empty, newError(CodeInviteExpired, "invite code has expired")
-	}
-	if invite.RemainingUses() <= 0 {
-		return empty, newError(CodeInviteExhausted, "invite code has no remaining uses")
-	}
-	if existing, findErr := s.memberships.Find(ctx, invite.FamilyID, userID); findErr == nil && existing.UserID != "" {
-		family, familyErr := s.families.FindByID(ctx, invite.FamilyID)
-		if familyErr != nil {
-			return empty, familyErr
-		}
-		return FamilyResponse{Family: family, Membership: existing}, nil
-	}
-	family, membership, err := s.joiner.JoinWithInvite(ctx, invite.CodeHash, userID, now)
-	if err != nil {
-		if hasCode(err, CodeInviteExpired) || hasCode(err, CodeInviteExhausted) || hasCode(err, CodeAlreadyMember) {
-			return empty, err
-		}
-		return empty, newError(CodeInviteInvalid, "invite code is invalid")
-	}
-	if err := s.families.SetCurrentForUser(ctx, userID, family.ID); err != nil {
-		return empty, err
-	}
-	return FamilyResponse{Family: family, Membership: membership}, nil
-}
-
 func (s *Service) ListMembers(ctx context.Context, userID, familyID string) (MembersResponse, error) {
 	membership, err := s.requireMembership(ctx, familyID, userID)
 	if err != nil {
@@ -181,8 +138,11 @@ func (s *Service) ListMembers(ctx context.Context, userID, familyID string) (Mem
 }
 
 func (s *Service) requireMembership(ctx context.Context, familyID, userID string) (Membership, error) {
-	if strings.TrimSpace(familyID) == "" || strings.TrimSpace(userID) == "" {
-		return Membership{}, newError(CodeUnauthorized, "family and user are required")
+	if strings.TrimSpace(userID) == "" {
+		return Membership{}, newError(CodeUnauthorized, "user is required")
+	}
+	if strings.TrimSpace(familyID) == "" {
+		return Membership{}, newError(CodeForbidden, "active family membership required")
 	}
 	membership, err := s.memberships.Find(ctx, familyID, userID)
 	if err != nil || membership.UserID == "" {
@@ -195,5 +155,4 @@ func CanViewFamily(role Role) bool {
 	return role == RoleOwner || role == RoleAdmin || role == RoleMember
 }
 func CanCreateInvite(role Role) bool { return role == RoleOwner || role == RoleAdmin }
-func CanRemoveMember(role Role) bool { return role == RoleOwner || role == RoleAdmin }
 func CanRenameFamily(role Role) bool { return role == RoleOwner }

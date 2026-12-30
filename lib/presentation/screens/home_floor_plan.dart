@@ -98,7 +98,7 @@ class HomeFloorPlanScreen extends ConsumerWidget {
             plan == null
                 ? const Center(child: Text('当前没有可查看的户型图'))
                 : _OrbitViewer(
-                  key: ValueKey((home.fusion!.integrationId, plan.revision)),
+                  key: ValueKey((home.haAddress, home.fusion!.integrationId, plan.revision)),
                   plan: plan,
                   cards: cards,
                   home: home,
@@ -130,6 +130,26 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
   Set<String>? choices;
   bool rotate = false;
 
+  @override
+  void didUpdateWidget(_OrbitViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    Set<(String, String, bool)> bindings(_OrbitViewer view, String key) {
+      final targets = view.cards[key]?.functions.map((f) => f.id).toSet();
+      return {
+        for (final row in view.home.entities)
+          if (row.cardKey == key && targets?.contains(row.target) == true)
+            (row.id, row.target, view.home.accessDeniedEntityIds.contains(row.target)),
+      };
+    }
+    bool changed(String key) {
+      final before = bindings(oldWidget, key);
+      final after = bindings(widget, key);
+      return after.isEmpty || before.length != after.length || !before.containsAll(after);
+    }
+    if (selected != null && changed(selected!)) selected = null;
+    if (choices?.any(changed) == true) choices = null;
+  }
+
   void reset() => setState(() {
     angle = widget.plan.angle;
     tilt = widget.plan.tilt;
@@ -147,6 +167,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
   @override
   Widget build(BuildContext context) {
     final card = widget.cards[selected];
+    final lit = widget.home.litFloorPins;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return PopScope(
@@ -171,6 +192,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                       pan,
                     );
                     final clusters = <Offset, List<SmartDevice>>{};
+                    final activePins = <Offset>{};
                     for (final pin in widget.plan.pins) {
                       final item = widget.cards[pin.key];
                       if (item == null) continue;
@@ -179,7 +201,11 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                           clusters.keys
                               .where((k) => (k - p).distance < 46)
                               .firstOrNull;
-                      final group = clusters.putIfAbsent(near ?? p, () => []);
+                      final center = near ?? p;
+                      final group = clusters.putIfAbsent(center, () => []);
+                      if (pin.lampId != null ? lit.contains(pin) : item.isOn && item.isReachable) {
+                        activePins.add(center);
+                      }
                       if (!group.contains(item)) group.add(item);
                     }
                     return ClipRect(
@@ -223,13 +249,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                               child: CustomPaint(
                                 painter: _OrbitPainter(
                                   camera,
-                                  lit: widget.plan.pins.any(
-                                    (p) =>
-                                        p.lamp &&
-                                        widget.cards[p.key]?.isOn == true &&
-                                        widget.cards[p.key]?.isReachable ==
-                                            true,
-                                  ),
+                                  lit: lit,
                                 ),
                               ),
                             ),
@@ -238,7 +258,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                             Positioned(
                               left: entry.key.dx - 23,
                               top: entry.key.dy - 23,
-                              child: _pin(entry.value, colors),
+                              child: _pin(entry.value, colors, activePins.contains(entry.key)),
                             ),
                         ],
                       ),
@@ -287,7 +307,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                         child: ChoiceChip(
                           selected: item == card,
                           showCheckmark: false,
-                          label: Text(item.name),
+                          label: Text(item.name, semanticsLabel: _description(item)),
                           onSelected: (v) => select(v ? item.cardKey : null),
                         ),
                       ),
@@ -352,10 +372,16 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
     );
   }
 
-  Widget _pin(List<SmartDevice> items, ColorScheme colors) {
+  String _description(SmartDevice item) {
+    final writable = item.functions.any((f) => f.isReachable &&
+        !widget.home.accessDeniedEntityIds.contains(f.id) &&
+        widget.home.entities.any((e) => e.target == f.id && e.isControllable));
+    return '${item.room}，${item.name}，${item.statusText}，${writable ? "可控制" : "只读"}';
+  }
+
+  Widget _pin(List<SmartDevice> items, ColorScheme colors, bool on) {
     final active = items.any((d) => d.cardKey == selected);
-    final on = items.any((d) => d.isOn && d.isReachable);
-    final label = items.map((d) => '${d.name}，${d.statusText}').join('；');
+    final label = items.map(_description).join('；');
     return Tooltip(
       message: label,
       child: Material(
@@ -391,7 +417,7 @@ class _OrbitViewerState extends ConsumerState<_OrbitViewer> {
                         ),
                       )
                       : Icon(
-                        items.first.isReachable
+                        items.first.functions.any((f) => f.isReachable)
                             ? _deviceIcon(items.first)
                             : Icons.cloud_off,
                         color: on ? Colors.black87 : colors.primary,
@@ -442,12 +468,12 @@ class _Camera {
 }
 
 class _OrbitPainter extends CustomPainter {
-  _OrbitPainter(this.cam, {this.lit = false});
-  final bool lit;
+  _OrbitPainter(this.cam, {this.lit = const {}});
+  final Set<OrbitPin> lit;
   final _Camera cam;
   @override
   bool shouldRepaint(_OrbitPainter old) =>
-      lit != old.lit ||
+      lit.length != old.lit.length || !lit.containsAll(old.lit) ||
       cam.plan.revision != old.cam.plan.revision ||
       cam.yaw != old.cam.yaw ||
       cam.pitch != old.cam.pitch ||
@@ -498,8 +524,8 @@ class _OrbitPainter extends CustomPainter {
     for (final face in faces) {
       canvas.drawPath(face.path, brush..color = face.color);
     }
-    if (lit) {
-      for (final pin in cam.plan.pins.where((p) => p.lamp)) {
+    if (lit.isNotEmpty) {
+      for (final pin in lit) {
         final center = cam.screen(pin.point);
         final radius = math.min(size.shortestSide * .4, 40.0 * cam.scale);
         if (radius <= 0) continue;

@@ -223,7 +223,9 @@ class _NasSetupPageState extends ConsumerState<_NasSetupPage> {
         setup.status == NasSetupStatus.workspaceMismatch;
     final isCurrentRoute = ModalRoute.of(context)?.isCurrent == true;
     if (setup.status == NasSetupStatus.connectionRequired ||
-        setup.status == NasSetupStatus.inviteRequired) {
+        setup.status == NasSetupStatus.inviteRequired ||
+        setup.status == NasSetupStatus.joinPending ||
+        setup.status == NasSetupStatus.joinRejected) {
       _shownProblem = null;
     }
     if (hasProblem &&

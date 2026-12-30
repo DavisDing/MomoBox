@@ -632,6 +632,59 @@ void main() {
     }
   });
 
+  test('补货批次、数量或版本冲突时保留库存和游标，修正后可按原回执重试', () async {
+    await seedCommandBatches();
+    const row = <String, dynamic>{
+      'id': 'batch-a', 'product_id': 'product',
+      'initial_quantity': 13, 'quantity': 11, 'version': 7,
+    };
+    const allocation = <String, dynamic>{
+      'batch_id': 'batch-a', 'quantity': 3, 'before_quantity': 8,
+      'final_quantity': 11, 'before_version': 6, 'after_version': 7,
+    };
+    NasSyncPullChange restock({
+      Map<String, dynamic> fields = const {},
+      Map<String, dynamic> changes = const {},
+      int version = 7,
+    }) => inventoryCommand(
+      command: 'restock', version: version, resultFields: {...row, ...fields},
+      allocations: [{...allocation, ...changes}],
+    );
+    for (final invalid in [
+      restock(fields: {'id': 'batch-b'}),
+      restock(fields: {'product_id': 'different'}),
+      restock(fields: {'product_id': null}),
+      restock(fields: {'quantity': 12}),
+      restock(fields: {'version': 8}),
+      restock(version: 8),
+      NasSyncPullChange(
+        changeId: 'command', cursor: 21, operation: 'inventory_command',
+        entity: 'product_batches', entityId: 'batch-a', payload: restock().payload,
+      ),
+      restock(changes: {'before_quantity': 9}),
+      restock(changes: {'before_version': 4}),
+      restock(changes: {'after_quantity': 10}),
+      restock(changes: {'version': 8}),
+      restock(changes: {'quantity': 12, 'before_quantity': -1}),
+      // Same-version delivery still needs a valid total before a receipt.
+      inventoryCommand(
+        version: 1, command: 'restock', resultFields: {'initial_quantity': '13'},
+        allocations: [
+          {'batch_id': 'batch-a', 'quantity': 3, 'final_quantity': 11, 'after_version': 1},
+        ],
+      ),
+    ]) {
+      await expectLater(adapter.applyRemoteChange(invalid), throwsFormatException);
+      await expectCommandUnchanged('command');
+    }
+    await adapter.applyRemoteChange(restock());
+    await adapter.applyRemoteChange(restock());
+    final batch = (await inventory.getBatchRecord('batch-a'))!;
+    expect([batch.initialQuantity, batch.remainingQuantity, batch.serverVersion], [13, 11, 7]);
+    expect(await outbox.listAppliedChanges(scopeId: scope), hasLength(1));
+    expect((await outbox.getState(scope))!.pullCursor, 21);
+  });
+
   test('依赖 blocked 的库存命令仍需保护，不可绕过冲突检查', () async {
     await seedCommandBatches();
     await outbox.enqueue(const SyncOutboxDraft(

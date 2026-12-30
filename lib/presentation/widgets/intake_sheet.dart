@@ -21,6 +21,7 @@ import '../../domain/recognition/product_barcode.dart';
 import '../controllers/providers.dart';
 
 class _IntakeDraftMemory {
+  String? workspace;
   String? mediaDraftId;
   String? name;
   String? brand;
@@ -49,6 +50,7 @@ class _IntakeDraftMemory {
       expiryDate != null;
 
   void clear() {
+    workspace = null;
     mediaDraftId = null;
     name = null;
     brand = null;
@@ -75,6 +77,7 @@ final _intakeDraft = _IntakeDraftMemory();
 class IntakeSheet extends ConsumerStatefulWidget {
   const IntakeSheet({
     this.initialDraft,
+    this.linkedProductId,
     this.initialCategoryFromAi = false,
     this.initialName,
     this.initialCategory,
@@ -86,6 +89,7 @@ class IntakeSheet extends ConsumerStatefulWidget {
   });
 
   final IntakeDraft? initialDraft;
+  final String? linkedProductId;
   /// AI categories are validated, not reclassified by local name hints.
   /// Explicit/manual categories (including legacy values) remain untouched.
   final bool initialCategoryFromAi;
@@ -116,6 +120,11 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
   final _shelfLife = TextEditingController();
   final _picker = ImagePicker();
   late final String _mediaDraftId;
+  late final String? _workspace;
+
+  bool _sameWorkspace() => mounted &&
+      ref.read(syncWorkspaceIdentityProvider)?.encode() == _workspace;
+
   String _category = ProductCategories.fallback;
   bool _categoryManuallySelected = false;
   bool _useLocalCategoryHints = true;
@@ -132,6 +141,8 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
   @override
   void initState() {
     super.initState();
+    _workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
+    if (_intakeDraft.workspace != _workspace) _intakeDraft.clear();
     final restoreDraft = widget.initialDraft == null && widget.initialName == null &&
         widget.initialCategory == null && _intakeDraft.hasContent;
     _mediaDraftId = restoreDraft
@@ -167,7 +178,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       } else {
         _category = ProductCategories.forManualEntry(name: _name.text);
       }
-    } else if (_intakeDraft.hasContent) {
+    } else if (restoreDraft) {
       _name.text = _intakeDraft.name ?? '';
       _brand.text = _intakeDraft.brand ?? '';
       _specification.text = _intakeDraft.specification ?? '';
@@ -192,10 +203,10 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
   }
 
   void _saveDraft() {
-    // Assistant drafts remain in their proposal; do not overwrite a separate
-    // manual draft when opening, cancelling or completing one from chat.
+    // Assistant and purchase drafts must not replace the manual draft.
     if (_intakeCompleted || widget.initialDraft != null) return;
     // Keep the media identity even when the draft contains only photos/OCR.
+    _intakeDraft.workspace = _workspace;
     _intakeDraft.mediaDraftId = _mediaDraftId;
     _intakeDraft.name = _name.text;
     _intakeDraft.brand = _brand.text;
@@ -264,11 +275,17 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
         builder: (_) => const _BarcodeScannerScreen(),
       ),
     );
-    if (scan == null || !mounted) return;
+    if (scan == null || !mounted || !_sameWorkspace()) return;
     final barcode = scan.number;
-    setState(() => _barcode.text = barcode);
-    bool isCurrent() => mounted && request == _barcodeRequest &&
-        !_saving && !_recognizing && !_parsingAi && _barcode.text.trim() == barcode;
+    final linked = widget.linkedProductId != null;
+    if (linked && _barcode.text.isNotEmpty &&
+        !ProductBarcode.equivalents(barcode).contains(_barcode.text.trim())) {
+      _message('条码与关联商品不符，未应用扫描结果。');
+      return;
+    }
+    if (!linked) setState(() => _barcode.text = barcode);
+    bool isCurrent() => _sameWorkspace() && request == _barcodeRequest &&
+        !_saving && !_recognizing && !_parsingAi && (linked || _barcode.text.trim() == barcode);
     try {
       if (scan.hasBatchData && await _showScannedBatch(scan) == true && isCurrent()) {
         setState(() {
@@ -280,6 +297,10 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
             _datePrecision = scan.datePrecision;
           }
         });
+      }
+      if (linked) {
+        if (isCurrent() && !scan.hasBatchData) _message('已关联商品，仅可扫描批号和日期。');
+        return;
       }
       if (!isCurrent()) return;
       final savedProducts = await ref.read(inventoryServiceProvider).findProductsByBarcode(barcode);
@@ -322,15 +343,9 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       action: '拍摄或选择包装',
     );
     if (!usePhoto || !mounted || !isCurrent()) return;
-    final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
     final image = await pickHouseholdPhoto(context);
-    if (image == null || !isCurrent() ||
-        workspace != ref.read(syncWorkspaceIdentityProvider)?.encode()) {
-      return;
-    }
+    if (image == null || !isCurrent()) return;
     setState(() => _recognizing = true);
-    bool sameWorkspace() => mounted &&
-        workspace == ref.read(syncWorkspaceIdentityProvider)?.encode();
     try {
       final media = ref.read(mediaServiceProvider);
       final ai = ref.read(aiDraftServiceProvider);
@@ -338,21 +353,21 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
         source: image, entityType: 'intake_draft',
         entityId: _mediaDraftId, type: MediaAssetType.productImage,
       );
-      if (!sameWorkspace()) return;
+      if (!_sameWorkspace()) return;
       final text = (await media.runOcr(asset)).trim();
-      if (!sameWorkspace()) return;
+      if (!_sameWorkspace()) return;
       if (text.isEmpty) {
         _message('包装没有识别到文字，仍可手动填写。');
         return;
       }
       final allowed = await _confirmAiUpload(text.length);
-      if (allowed != true || !sameWorkspace()) return;
+      if (allowed != true || !_sameWorkspace()) return;
       final suggestion = await ai.parseOcrText(text);
-      if (!sameWorkspace()) return;
+      if (!_sameWorkspace()) return;
       final apply = await _showAiSuggestion(suggestion);
-      if (apply == true && sameWorkspace()) _applyAiSuggestion(suggestion);
+      if (apply == true && _sameWorkspace()) _applyAiSuggestion(suggestion);
     } catch (_) {
-      if (sameWorkspace()) _message('包装识别失败，条码已保留，可以手动填写。');
+      if (_sameWorkspace()) _message('包装识别失败，条码已保留，可以手动填写。');
     } finally {
       if (mounted) setState(() => _recognizing = false);
     }
@@ -383,18 +398,19 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
     List<ProductMatchCandidate> products,
   ) => showDialog<ProductMatchCandidate>(
     context: context,
-    builder: (context) => SimpleDialog(
-      title: const Text('选择同码物品'),
-      children: [
-        for (final product in products)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, product),
-            child: Text([
-              product.name, product.brand, product.specification, product.location,
-            ].nonNulls.join(' · ')),
-          ),
-      ],
-    ),
+    builder: (context) {
+      final descriptions = productMatchDescriptions(products);
+      return SimpleDialog(
+        title: const Text('选择同码物品'),
+        children: [
+          for (final product in products)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, product),
+              child: Text('${product.name} · ${descriptions[product.id]}'),
+            ),
+        ],
+      );
+    },
   );
 
   Future<bool?> _showBarcodeResult(BarcodeLookupResult result) => showDialog<bool>(
@@ -478,10 +494,10 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
         ),
       ),
     );
-    if (choice == null || !mounted) return;
+    if (choice == null || !_sameWorkspace()) return;
     try {
       final image = await _picker.pickImage(source: choice.source, imageQuality: 100);
-      if (image == null || !mounted) return;
+      if (image == null || !_sameWorkspace()) return;
       await ref.read(mediaServiceProvider).attachImage(
             source: image,
             entityType: 'intake_draft',
@@ -506,6 +522,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       var failedCount = 0;
       final mediaService = ref.read(mediaServiceProvider);
       for (final asset in images) {
+        if (!_sameWorkspace()) return;
         try {
           final text = await mediaService.runOcr(asset);
           if (text.isNotEmpty) textCount++;
@@ -527,23 +544,23 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
     setState(() => _parsingAi = true);
     try {
       final image = await pickReceiptImage(context);
-      if (!mounted || image == null) return;
+      if (!mounted || image == null || !_sameWorkspace()) return;
       final items = await recognizeReceipt(
         context,
         image: image,
         media: ref.read(mediaServiceProvider),
         ai: ref.read(aiDraftServiceProvider),
-        canContinue: () => mounted,
+        canContinue: _sameWorkspace,
         onCleanupFailure: () {
           if (mounted) _message(receiptCleanupWarning);
         },
       );
-      if (!mounted || items == null) return;
+      if (!mounted || items == null || !_sameWorkspace()) return;
       final count = await reviewReceiptIntake(
         context,
         items: items,
         inventory: ref.read(inventoryServiceProvider),
-        canContinue: () => mounted,
+        canContinue: _sameWorkspace,
       );
       if (mounted && count != null) _message('已批量入库 $count 项。');
     } on ReceiptRecognitionException catch (error) {
@@ -565,13 +582,13 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       return;
     }
     final confirmed = await _confirmAiUpload(text.length);
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !_sameWorkspace()) return;
     setState(() => _parsingAi = true);
     try {
       final suggestion = await ref.read(aiDraftServiceProvider).parseOcrText(text);
-      if (!mounted) return;
+      if (!_sameWorkspace()) return;
       final apply = await _showAiSuggestion(suggestion);
-      if (apply == true && mounted) _applyAiSuggestion(suggestion);
+      if (apply == true && _sameWorkspace()) _applyAiSuggestion(suggestion);
     } catch (error) {
       if (mounted) _message('AI 解析未写入草稿：$error');
     } finally {
@@ -606,10 +623,12 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
                 children: [
                   const Text('AI 结果仅供辅助，请核对包装后再应用；不会自动入库。'),
                   const SizedBox(height: 10),
-                  _CandidateLine('名称', suggestion.name),
-                  _CandidateLine('品牌', suggestion.brand),
-                  _CandidateLine('规格', suggestion.specification),
-                  _CandidateLine('分类', suggestion.category),
+                  if (widget.linkedProductId == null) ...[
+                    _CandidateLine('名称', suggestion.name),
+                    _CandidateLine('品牌', suggestion.brand),
+                    _CandidateLine('规格', suggestion.specification),
+                    _CandidateLine('分类', suggestion.category),
+                  ],
                   _CandidateLine('批次号', suggestion.batchNo),
                   _CandidateLine('生产日期', _dateText(suggestion.productionDate)),
                   _CandidateLine('到期日期', _dateText(suggestion.expiryDate)),
@@ -631,9 +650,11 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
   void _applyAiSuggestion(IntakeDraftSuggestion suggestion) {
     final category = ProductCategories.validateAiCategory(suggestion.category) ?? ProductCategories.fallback;
     setState(() {
-      if (suggestion.name != null) _name.text = suggestion.name!;
-      if (suggestion.brand != null) _brand.text = suggestion.brand!;
-      if (suggestion.specification != null) _specification.text = suggestion.specification!;
+      if (widget.linkedProductId == null) {
+        if (suggestion.name != null) _name.text = suggestion.name!;
+        if (suggestion.brand != null) _brand.text = suggestion.brand!;
+        if (suggestion.specification != null) _specification.text = suggestion.specification!;
+      }
       if (suggestion.batchNo != null) _batchNo.text = suggestion.batchNo!;
       if (suggestion.shelfLifeAmount != null) _shelfLife.text = suggestion.shelfLifeAmount.toString();
       if (suggestion.shelfLifeUnit != null) _shelfLifeUnit = suggestion.shelfLifeUnit!;
@@ -686,7 +707,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
   }
 
   Future<void> _submit() async {
-    if (_saving || _intakeCompleted || _recognizing || _parsingAi) return;
+    if (_saving || _intakeCompleted || _recognizing || _parsingAi || !_sameWorkspace()) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _saving = true);
     try {
@@ -694,6 +715,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
         name: _name.text,
         category: _category,
         quantity: int.parse(_quantity.text),
+        unit: widget.initialDraft?.unit ?? '件',
         brand: _brand.text,
         specification: _specification.text,
         barcode: _barcode.text,
@@ -708,21 +730,24 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
         datePrecision: _datePrecision,
       );
       final service = ref.read(inventoryServiceProvider);
-      final matches = await service.findMatchingProducts(draft);
-      if (!mounted) return;
-      String? mergeProductId;
+      String? mergeProductId = widget.linkedProductId;
+      final matches = mergeProductId == null
+          ? await service.findMatchingProducts(draft)
+          : const <ProductMatchCandidate>[];
+      if (!mounted || !_sameWorkspace()) return;
       if (matches.isNotEmpty) {
         final decision = await showProductMatchConfirmation(context, matches);
         if (!mounted || decision.choice == MatchChoice.cancel) return;
         if (decision.choice == MatchChoice.merge) mergeProductId = decision.candidate!.id;
       }
-      if (!mounted) return;
+      if (!_sameWorkspace()) return;
       await widget.beforeIntake?.call();
+      if (!_sameWorkspace()) return;
       final productId = widget.onIntake == null
           ? await service.intake(draft, mergeProductId: mergeProductId)
           : await widget.onIntake!(draft, mergeProductId);
       _intakeCompleted = true;
-      if (widget.initialDraft == null) _intakeDraft.clear();
+      if (widget.initialDraft == null && _intakeDraft.workspace == _workspace) _intakeDraft.clear();
       // Record committed intake even if the sheet was closed while SQLite ran.
       String? receiptWarning;
       try {
@@ -730,6 +755,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
       } catch (_) {
         receiptWarning = '库存已入库，但后续记录保存失败，请核实结果后再操作。';
       }
+      if (!mounted || !_sameWorkspace()) return;
       String? mediaWarning;
       try {
         await ref.read(mediaServiceProvider).reassignIntakeAssets(
@@ -762,6 +788,15 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(syncWorkspaceIdentityProvider)?.encode() != _workspace) {
+      return SafeArea(
+        child: TextButton(
+          onPressed: () => Navigator.of(context).maybePop(),
+          child: const Text('家庭或账号已切换，关闭草稿'),
+        ),
+      );
+    }
+    final linked = widget.linkedProductId != null;
     final attachments = ref.watch(mediaAssetsProvider((entityType: 'intake_draft', entityId: _mediaDraftId)));
     final assets = attachments.valueOrNull ?? const <MediaAsset>[];
     return Padding(
@@ -802,7 +837,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
                   ),
                   Row(
                     children: [
-                      Expanded(child: Text('入库', style: Theme.of(context).textTheme.titleLarge)),
+                      Expanded(child: Text(linked ? '为关联商品新增批次' : '入库', style: Theme.of(context).textTheme.titleLarge)),
                       IconButton(
                         tooltip: '扫描条码',
                         onPressed: _saving || _recognizing || _parsingAi ? null : _scanBarcode,
@@ -839,6 +874,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
                     ),
                   const SizedBox(height: 12),
                   TextFormField(
+                    readOnly: linked,
                     controller: _name,
                     decoration: const InputDecoration(labelText: '物品名称 *'),
                     textInputAction: TextInputAction.next,
@@ -856,7 +892,7 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
                     decoration: InputDecoration(labelText: '分类 *', helperText: _categoryHint, helperMaxLines: 4),
                     items: [if (!_categories.contains(_category)) _category, ..._categories]
                         .map((category) => DropdownMenuItem(value: category, child: Text(category))).toList(),
-                    onChanged: (value) => setState(() {
+                    onChanged: linked ? null : (value) => setState(() {
                       _category = value ?? _category;
                       _categoryManuallySelected = true;
                     }),
@@ -864,26 +900,27 @@ class _IntakeSheetState extends ConsumerState<IntakeSheet> {
                   const SizedBox(height: 8),
                   _AdaptiveIntakeRow(
                     children: [
-                      TextFormField(controller: _brand, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: '品牌（可选）')),
-                      TextFormField(controller: _specification, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: '规格（可选）')),
+                      TextFormField(readOnly: linked, controller: _brand, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: '品牌（可选）')),
+                      TextFormField(readOnly: linked, controller: _specification, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: '规格（可选）')),
                     ],
                   ),
                   const SizedBox(height: 8),
                   _AdaptiveIntakeRow(
                     children: [
                       TextFormField(controller: _quantity, decoration: const InputDecoration(labelText: '入库数量 *'), keyboardType: TextInputType.number, validator: _positiveIntegerValidator),
-                      TextFormField(controller: _threshold, decoration: const InputDecoration(labelText: '低库存阈值 *'), keyboardType: TextInputType.number, validator: _positiveIntegerValidator),
+                      TextFormField(readOnly: linked, controller: _threshold, decoration: const InputDecoration(labelText: '低库存阈值 *'), keyboardType: TextInputType.number, validator: _positiveIntegerValidator),
                     ],
                   ),
                   const SizedBox(height: 8),
                   _AdaptiveIntakeRow(
                     children: [
-                      TextFormField(controller: _location, decoration: const InputDecoration(labelText: '存放位置')),
+                      TextFormField(readOnly: linked, controller: _location, decoration: const InputDecoration(labelText: '存放位置')),
                       TextFormField(controller: _batchNo, decoration: const InputDecoration(labelText: '批次号')),
                     ],
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
+                    readOnly: linked,
                     controller: _barcode,
                     decoration: InputDecoration(
                       labelText: '条码',

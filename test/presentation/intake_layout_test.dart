@@ -292,6 +292,7 @@ Future<void> _pumpIntake(
   await tester.pumpWidget(ProviderScope(
     key: UniqueKey(),
     overrides: [
+      syncWorkspaceIdentityProvider.overrideWithValue(null),
       mediaAssetsProvider.overrideWith((ref, target) => Stream.value(assets)),
       if (aiDraftService != null) aiDraftServiceProvider.overrideWithValue(aiDraftService),
     ],

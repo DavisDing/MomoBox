@@ -13,6 +13,7 @@ import '../data/repositories/sync_category_repository.dart';
 import '../data/repositories/sync_outbox_repository.dart';
 import '../data/repositories/sync_workspace_repository.dart';
 import '../domain/inventory/calendar_date.dart';
+import '../domain/inventory/stock_movement_rules.dart';
 import '../domain/models/initial_import_models.dart';
 import '../domain/models/nas_import_models.dart';
 import 'sync_engine.dart';
@@ -93,7 +94,7 @@ class InitialImportService {
     final source = await _readSource();
     final blockers = <String>[];
     final exclusions = <String>[
-      '图片、说明书和 OCR 仅保留本机。',
+      '图片、说明书和 OCR 不进入本次清单，由 NAS 媒体与识别流程单独处理。',
       '提醒已处理记录、账号凭据、NAS/HA 绑定与运行现场不导入。',
     ];
     if (await _outbox.hasSnapshotBlockingChanges(scopeId: _identity.familyId)) {
@@ -190,10 +191,7 @@ class InitialImportService {
         'updated_at': item.updatedAt.toUtc().toIso8601String()});
     }
     for (final movement in source.movements) {
-      if (!const ['intake', 'restock', 'consume', 'discard', 'adjust', 'adjustment'].contains(movement.type) ||
-          movement.quantity == 0 ||
-          (const ['intake', 'restock'].contains(movement.type) && movement.quantity < 0) ||
-          (const ['consume', 'discard'].contains(movement.type) && movement.quantity > 0)) {
+      if (!isValidStockMovement(movement.type, movement.quantity)) {
         blockers.add('历史 ${movement.id} 类型或数量符号不支持，请保留原记录核对。');
       }
       history.add({'id': movement.id, 'product_id': movement.productId,
@@ -380,10 +378,14 @@ class InitialImportService {
         var until = stored.historyUntil;
         for (var pages = 0; pages < 20; pages++) {
           await _assertCurrent(revision);
-          final page = await _api.importHistory(deviceId: _deviceId, after: after, until: until);
+          const pageSize = 100;
+          final page = await _api.importHistory(
+            deviceId: _deviceId, after: after, until: until, limit: pageSize,
+          );
           await _assertCurrent(revision);
           if ((until != 0 && page.until != until) || page.nextCursor < after ||
-              (page.hasMore && page.nextCursor <= after) ||
+              page.records.length > pageSize ||
+              (page.hasMore && (page.nextCursor <= after || page.nextCursor >= page.until)) ||
               page.until < (stored.receipt?.historyCursor ?? 0)) {
             throw const FormatException('历史分页未保持固定高水位或未推进。');
           }

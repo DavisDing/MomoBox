@@ -61,7 +61,7 @@ func registryRequest(ctx context.Context, conn *websocket.Conn, id int, command 
 
 var maintenanceName = regexp.MustCompile("(?i)reset|factory|reboot|restart|firmware|restore_default|重置|复位|恢复默认|恢复出厂|重启|固件升级")
 
-var sensitiveControl = regexp.MustCompile("(?i)camera|surveillance|kettle|heater|cooking|door_lock|gas_valve|摄像|监控|门锁|燃气|电水壶|养生壶|加热|保温|烧水|烹饪")
+var sensitiveControl = regexp.MustCompile("(?i)camera|surveillance|kettle|heater|cooking|door_lock|gas_valve|water[ _-]?boiler|keep[ _-]?warm|摄像|监控|门锁|燃气|水壶|养生壶|加热|保温|烧水|烹饪")
 
 // Discover uses one finite session. No new long-lived subscription is created.
 // Never replace a working catalog with a partially authorized registry read.

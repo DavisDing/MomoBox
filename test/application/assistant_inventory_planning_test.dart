@@ -41,6 +41,75 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test('文字问答只发送最近六条有效对话，排除小票、系统消息和超长内容', () async {
+    ChatMessage message(String text, {String role = 'user', bool receipt = false}) =>
+        ChatMessage(
+          id: text,
+          role: role,
+          content: text,
+          isReceipt: receipt,
+          timestamp: DateTime.utc(2026),
+        );
+    await assistant.ask('继续', [
+      for (var i = 0; i < 7; i++) message('消息$i'),
+      message('小票', role: 'assistant', receipt: true),
+      message('系统', role: 'system'),
+      message('超' * 14000, role: 'assistant'),
+      message('{"reply":"最后回复","action":null}', role: 'assistant'),
+      message(
+        '{"reply":"请确认","action":{"kind":"shopping_delete","id":"private-id"}}',
+        role: 'assistant',
+      ),
+    ]);
+    expect(model.history, [
+      for (var i = 3; i < 7; i++) {'role': 'user', 'content': '消息$i'},
+      {'role': 'assistant', 'content': '最后回复'},
+      {'role': 'assistant', 'content': '操作建议已生成，尚未执行。请查看具体内容后确认。'},
+    ]);
+  });
+
+  test('空库存按家庭日期提示和核对菜单，跨日后旧菜单不得提交', () async {
+    var today = DateTime.utc(2031, 1, 31);
+    final service = AiInventoryActionService(
+      settings,
+      inventory,
+      shopping: shopping,
+      clock: () async => today,
+    );
+    final chat = AiAssistantService(
+      settings,
+      InventoryRepository(db),
+      fallbackExecutor: model,
+      actionService: service,
+    );
+    model.output = {
+      'meal': {
+        'dish': '两餐菜单',
+        'meals': [
+          for (final date in ['2031-01-31', '2031-02-06'])
+            {
+              'date': date,
+              'dish': '蒸玉米',
+              'ingredients': [
+                {'name': '玉米', 'amount': '1 根', 'quantity': 1},
+              ],
+            },
+        ],
+      },
+    };
+    final response = await chat.ask('帮我准备这周的菜单', []);
+    expect(model.prompt, contains('【家庭今天】：2031-01-31'));
+    final action = AiInventoryAction.parse(response)!;
+    final review = await service.describePurchasePlan(action);
+    expect(review.items, ['玉米 × 2 件']);
+    today = DateTime.utc(2031, 2, 1);
+    await expectLater(
+      service.execute(action, confirmedDescription: review.description),
+      throwsFormatException,
+    );
+    expect(await shopping.readEntries(), isEmpty);
+  });
+
   test('洗涤用品建议包含可用库存，只返回文字，不生成库存操作', () async {
     final detergent = await inventory.intake(
       const IntakeDraft(name: '无香洗衣液', category: '家居清洁', quantity: 2),
@@ -200,6 +269,26 @@ void main() {
     expect(review.items, [contains('物品 ID $first'), contains('物品 ID $second')]);
   });
 
+  test('补货确认后待购原因变化，即使数量相同也须重新确认', () async {
+    final id = await inventory.intake(
+      const IntakeDraft(name: '牛奶', category: '食品生鲜', quantity: 1),
+    );
+    await shopping.addOrMerge(itemName: '牛奶', productId: id, targetQuantity: 1, reason: '原计划');
+    final action = AiInventoryAction(kind: 'restock_shop', arguments: {
+      'meal': {
+        'dish': '补牛奶',
+        'ingredients': [
+          {'name': '牛奶', 'amount': '3 件', 'quantity': 3, 'productId': id},
+        ],
+      },
+    });
+    final review = await actions.describePurchasePlan(action);
+    await db.customStatement("UPDATE shopping_entries SET reason = '新计划'");
+    await expectLater(actions.executeWithResult(action, confirmedDescription: review.description),
+        throwsStateError);
+    expect((await shopping.readEntries()).single.targetQuantity, 1);
+  });
+
   test('补货建议使用消耗历史并扣掉已在采购清单的数量', () async {
     final capsules = await inventory.intake(
       const IntakeDraft(name: '咖啡胶囊', category: '粮油调味', quantity: 12),
@@ -342,6 +431,7 @@ class _PlanningModel extends AiFallbackExecutor {
   _PlanningModel() : super(backendResolver: () async => null);
   Map<String, Object?> output = {};
   String prompt = '';
+  List<Map<String, String>> history = [];
 
   @override
   Future<AiFallbackResponse> execute({
@@ -353,6 +443,7 @@ class _PlanningModel extends AiFallbackExecutor {
     void Function()? assertCurrent,
   }) async {
     prompt = systemPrompt;
+    history = chatHistory;
     return AiFallbackResponse(
       content: jsonEncode(output),
       rawDecoded: const {},

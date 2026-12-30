@@ -200,14 +200,18 @@ class NasHaEntity {
   final bool published;
   final String? bindingProof;
 
-  NasHaEntity withFusion(Map<String, dynamic> data, String edition) => NasHaEntity(
+  // A missing binding keeps the catalog row for review without reusing a
+  // local alias, publication status or editable layout revision.
+  NasHaEntity withFusion(Map<String, dynamic>? data, String edition) => NasHaEntity(
     id: id, integrationId: integrationId, entityId: entityId, domain: domain, name: name,
     isVisible: isVisible, isControllable: isControllable, deviceId: deviceId,
-    areaName: data['area'] == '' ? null : _nullableString(data['area']), deviceName: deviceName,
+    areaName: data == null ? areaName : data['area'] == '' ? null : _nullableString(data['area']),
+    deviceName: deviceName,
     manufacturer: manufacturer, model: model, deviceClass: deviceClass, unit: unit,
-    bindingProof: bindingProof, groupId: _requiredString(data,'group'),
-    groupName: _requiredString(data,'name'), hidden: data['hidden'] == true,
-    published: data['published'] == true, revision: edition, managementOnly: managementOnly,
+    bindingProof: bindingProof, groupId: data == null ? null : _requiredString(data,'group'),
+    groupName: data == null ? null : _requiredString(data,'name'),
+    hidden: data == null || data['hidden'] == true,
+    published: data?['published'] == true, revision: data == null ? '' : edition, managementOnly: managementOnly,
     capabilities: capabilities, hvacModes: hvacModes, fanModes: fanModes,
     temperatureMin: temperatureMin, temperatureMax: temperatureMax,
     currentState: currentState, lastStateAt: lastStateAt,
@@ -218,6 +222,7 @@ class NasHaEntity {
   final bool managementOnly;
   final bool hidden;
   bool get isDailyVisible => isVisible && !hidden && !managementOnly;
+  bool get usesFusionLayout => !const {'scene', 'script', 'weather'}.contains(domain);
 
   String get target => '$integrationId::$entityId';
   String get cardKey => groupId != null

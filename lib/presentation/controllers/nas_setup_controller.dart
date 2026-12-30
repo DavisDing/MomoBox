@@ -18,6 +18,8 @@ enum NasSetupStatus {
   connectionRequired,
   preparing,
   inviteRequired,
+  joinPending,
+  joinRejected,
   workspaceMismatch,
   ready,
   failed,
@@ -62,6 +64,18 @@ class NasSetupController extends StateNotifier<NasSetupState> {
   String? _runningFamily;
   bool _pendingChange = false;
 
+  bool _showJoinStatus(NasFamilyStatus family) {
+    final status = switch (family) {
+      NasFamilyStatus.joinPending => NasSetupStatus.joinPending,
+      NasFamilyStatus.joinRejected => NasSetupStatus.joinRejected,
+      _ => null,
+    };
+    if (status == null) return false;
+    _attempted = null;
+    if (state.status != status) state = NasSetupState(status);
+    return true;
+  }
+
   void changed() {
     final account = accountReader();
     final key = '${account.serverIdentity}:${account.snapshot.auth.user?.id}';
@@ -82,6 +96,7 @@ class NasSetupController extends StateNotifier<NasSetupState> {
       return;
     }
     if (account.snapshot.isLoading) return;
+    if (_showJoinStatus(account.snapshot.family.status)) return;
     final context = '$key:${account.snapshot.family.familyId}';
     if (_attempted == context) return;
     _attempted = context;
@@ -146,7 +161,6 @@ class NasSetupController extends StateNotifier<NasSetupState> {
             target,
             retainedSettings: const {
               nasServerUrlKey,
-              nasFamilyCodeKey,
               nasLastCheckedAtKey,
               nasDeviceIdKey,
               syncLocalWorkspaceIdKey,
@@ -186,6 +200,7 @@ class NasSetupController extends StateNotifier<NasSetupState> {
         account.snapshot.isLoading) {
       return;
     }
+    if (_showJoinStatus(account.snapshot.family.status)) return;
     state = const NasSetupState(
       NasSetupStatus.preparing,
       message: '正在连接家庭并同步数据…',
@@ -196,6 +211,7 @@ class NasSetupController extends StateNotifier<NasSetupState> {
         await account.refreshFamilyAndDevices();
       }
       if (!current()) return;
+      if (_showJoinStatus(account.snapshot.family.status)) return;
       if (account.snapshot.family.status == NasFamilyStatus.missing) {
         await account.initializeFamily();
       }
@@ -210,7 +226,7 @@ class NasSetupController extends StateNotifier<NasSetupState> {
           message:
               account.snapshot.family.errorMessage ??
               (inviteRequired
-                  ? '此 NAS 已有家庭，请输入创建者提供的邀请码加入。'
+                  ? '此 NAS 已有家庭，请填写邀请码申请加入。'
                   : '未能连接 NAS 家庭，请重试。'),
         );
         return;
@@ -221,7 +237,8 @@ class NasSetupController extends StateNotifier<NasSetupState> {
         familyId: account.snapshot.family.familyId!,
       );
       bool sameFamily() =>
-          current() && identity.familyId == account.snapshot.family.familyId;
+          current() && account.snapshot.family.hasFamily &&
+          identity.familyId == account.snapshot.family.familyId;
       await account.prepareCurrentDevice();
       if (!sameFamily()) return;
       if (account.snapshot.devices.status != NasDeviceStatus.ready) {

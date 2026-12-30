@@ -69,6 +69,42 @@ void main() {
     extraDatabases.clear();
   });
 
+  test('新导入已删除商品不能带有余量的活动批次，重复父项以本机状态为准', () async {
+    final incoming = backupWithInvalidReference()
+      ..['products'] = [{...validProduct(), 'deleted_at': '2026-10-23T00:00:00Z'}]
+      ..['batches'] = [{...batchForUnknownProduct(), 'product_id': 'product-1'}];
+    await expectLater(repository.importJson(jsonEncode(incoming)),
+      throwsA(isA<BackupImportException>()));
+    expect(await database.select(database.products).get(), isEmpty);
+    expect(await database.select(database.productBatches).get(), isEmpty);
+
+    await repository.importJson(jsonEncode(backupWithInvalidReference()..['batches'] = []));
+    final report = await repository.importJson(jsonEncode(incoming));
+    expect(report.imported, 1);
+    expect(report.skipped, 1);
+    expect((await database.select(database.products).getSingle()).deletedAt, isNull);
+    expect((await InventoryRepository(database).loadInventory()).single.totalStock, 1);
+  });
+
+  test('导出保留事件时刻和批次日历日期', () async {
+    final incoming = backupWithInvalidReference()
+      ..['batches'] = [{
+        ...batchForUnknownProduct(), 'product_id': 'product-1',
+        'production_date': '2028-02-29', 'expiry_date': '2028-03-31',
+      }]
+      ..['stock_movements'] = [{
+        'id': 'm1', 'product_id': 'product-1', 'batch_id': 'batch-1',
+        'type': 'restock', 'quantity': 1, 'created_at': '2028-03-01T00:30:00+08:00',
+      }];
+    await repository.importJson(jsonEncode(incoming));
+    final exported = jsonDecode(await repository.exportJson()) as Map;
+    expect(exported['exported_at'], endsWith('Z'));
+    expect((exported['stock_movements'] as List).single['created_at'], '2028-02-29T16:30:00.000Z');
+    final batch = (exported['batches'] as List).single;
+    expect(batch['production_date'], '2028-02-29');
+    expect(batch['expiry_date'], '2028-03-31');
+  });
+
   test('本机墓碑父商品的新有余量批次拒绝整笔导入，且不复活父商品', () async {
     final local = backupWithInvalidReference()..['batches'] = [];
     await repository.importJson(jsonEncode(local));

@@ -40,7 +40,7 @@ void main() {
     expect(plan.toJson()['user_id'], 'alice');
     expect(plan.toJson().containsKey('role'), isFalse);
     expect(() => _review(userId: 'bob').select(intent, previous: review), throwsStateError);
-    expect(plan.description, contains('仅查看 → 查看并控制（开启、关闭）'));
+    expect(plan.description, contains('常规控制待补齐 → 查看与常规控制（开启、关闭）'));
     expect(plan.description, contains('未授权 → 仅查看'));
     expect(plan.toJson().containsKey('commands'), isFalse);
     expect(() => review.select(intent), throwsStateError);

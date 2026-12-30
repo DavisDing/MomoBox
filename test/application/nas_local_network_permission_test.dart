@@ -122,7 +122,6 @@ void main() {
     );
     final result = await service.saveAndCheck(
       serverUrl: 'https://nas.example.com',
-      familyCode: '',
     );
     expect(result.isConnected, isTrue);
     expect(methods, ['request']);
@@ -152,7 +151,6 @@ void main() {
     for (var i = 0; i < 2; i++) {
       final result = await service.saveAndCheck(
         serverUrl: 'https://nas.example.com',
-        familyCode: '',
       );
       expect(result.status, NasConnectionStatus.failed);
       expect(result.message, contains('附近设备'));

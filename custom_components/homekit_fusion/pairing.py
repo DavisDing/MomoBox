@@ -15,7 +15,7 @@ from .const import DOMAIN
 from .shared import CardsView, PlanView, SharedView
 from homeassistant.components import frontend
 from .config_flow import backup
-from .mapping import Invalid, resolve
+from .mapping import Invalid, check_conflicts, resolve
 
 MODULE = "/api/homekit_fusion/panel.js"
 
@@ -31,22 +31,35 @@ class PairingView(HomeAssistantView):
     name = "api:homekit_fusion:pairing"
     requires_auth = True
 
-    async def post(self, request):
+    @staticmethod
+    def _runtime(request):
         user = request.get(KEY_HASS_USER)
         if not user or not user.is_admin or not user.is_active:
             raise web.HTTPForbidden()
         hass = request.app[KEY_HASS]
         runtime = hass.data.get(DOMAIN)
-        if not runtime or not runtime.started or runtime.driver.failed:
+        if (not runtime or not runtime.started or runtime.driver.failed or runtime.coordinator.closed
+                or runtime.coordinator.blocked or runtime.coordinator.storage_failed):
             raise web.HTTPServiceUnavailable()
-        driver = runtime.driver
-        body = {"paired": driver.state.paired}
+        try:
+            check_conflicts(hass, runtime.coordinator.config)
+        except Invalid:
+            raise web.HTTPServiceUnavailable() from None
+        return runtime
+
+    async def post(self, request):
+        runtime = self._runtime(request)
         data = await request.json()
         if not isinstance(data, dict):
             raise web.HTTPBadRequest()
+        if self._runtime(request) is not runtime:
+            raise web.HTTPServiceUnavailable()
+        hass = request.app[KEY_HASS]
+        driver = runtime.driver
+        body = {"paired": driver.state.paired}
         if not driver.state.paired and data.get("reveal") is True:
             qr = await hass.async_add_executor_job(render_qr, driver.accessory.xhm_uri())
-            if runtime is not hass.data.get(DOMAIN) or not runtime.started or driver.failed:
+            if self._runtime(request) is not runtime:
                 raise web.HTTPServiceUnavailable()
             if driver.state.paired:
                 body["paired"] = True

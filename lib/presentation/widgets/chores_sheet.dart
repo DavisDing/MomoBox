@@ -4,8 +4,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app_feedback.dart';
 import 'momo_components.dart';
 
+import '../../domain/inventory/calendar_date.dart';
 import '../../domain/models/chore_models.dart';
 import '../controllers/providers.dart';
+
+Future<void> runChoreAction(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  try {
+    await action();
+  } on StateError catch (error) {
+    if (context.mounted) {
+      showAppSnackBar(context, SnackBar(content: Text(error.message)));
+    }
+  }
+}
 
 class ChoresSheet extends ConsumerStatefulWidget {
   const ChoresSheet({super.key});
@@ -30,6 +44,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
   @override
   Widget build(BuildContext context) {
     final choresAsync = ref.watch(choresProvider);
+    final today = ref.watch(familyTodayProvider);
 
     return DraggableScrollableSheet(
       initialChildSize: 0.88,
@@ -167,7 +182,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                       itemCount: chores.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) =>
-                          _buildChoreCard(context, chores[index]),
+                          _buildChoreCard(context, chores[index], today),
                     );
                   },
                 ),
@@ -179,10 +194,9 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
     );
   }
 
-  Widget _buildChoreCard(BuildContext context, ChoreItem item) {
+  Widget _buildChoreCard(BuildContext context, ChoreItem item, DateTime now) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final now = DateTime.now();
     final isDue = item.isDue(today: now);
     final days = item.daysUntil(today: now);
     final (status, statusColor) = switch ((item.isEnabled, isDue, days)) {
@@ -277,20 +291,20 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                   '标记完成',
                   style: TextStyle(fontSize: MomoTextSize.body),
                 ),
-                onPressed: () async {
-                  await ref.read(choreServiceProvider).completeChore(item.id);
-                  if (context.mounted) {
+                onPressed: () => runChoreAction(context, () async {
+                  final done = await ref.read(choreServiceProvider).completeChore(item.id);
+                  if (context.mounted && done != null) {
                     showAppSnackBar(
                       context,
                       SnackBar(
                         content: Text(
-                          '已完成「${item.title}」，下一次提醒将于 ${item.intervalDays} 天后。',
+                          '已完成「${item.title}」，下次提醒为 ${CalendarDate.encode(done.nextDueDate)}。',
                         ),
                         duration: const Duration(seconds: 2),
                       ),
                     );
                   }
-                },
+                }),
               ),
             ],
           ),
@@ -313,9 +327,9 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
           case 'edit':
             _showChoreEditDialog(context, item: item);
           case 'toggle':
-            await ref
+            await runChoreAction(context, () => ref
                 .read(choreServiceProvider)
-                .toggleChore(item.id, !item.isEnabled);
+                .toggleChore(item.id, !item.isEnabled));
           case 'delete':
             _confirmDeleteChore(context, item);
         }
@@ -376,7 +390,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
           ),
           TextButton(
             style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
-            onPressed: () async {
+            onPressed: () => runChoreAction(context, () async {
               Navigator.pop(dialogCtx);
               await ref.read(choreServiceProvider).deleteChore(item.id);
               if (context.mounted) {
@@ -384,7 +398,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                   SnackBar(content: Text('已删除「${item.title}」')),
                 );
               }
-            },
+            }),
             child: const Text('删除'),
           ),
         ],
@@ -399,7 +413,8 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
     final notesController = TextEditingController(text: item?.notes ?? '');
     var category = item?.category ?? '家居清洁';
     var interval = item?.repeatInterval ?? ChoreRepeatInterval.weekly;
-    DateTime nextDueDate = item?.nextDueDate ?? DateTime.now().add(const Duration(days: 7));
+    final today = ref.read(familyTodayProvider);
+    var nextDueDate = item?.nextDueDate ?? interval.nextAfter(today);
 
     showDialog<void>(
       context: context,
@@ -445,22 +460,14 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                     DropdownMenuItem(value: ChoreRepeatInterval.daily, child: Text('每天', overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(value: ChoreRepeatInterval.weekly, child: Text('每周 (7天)', overflow: TextOverflow.ellipsis)),
                     DropdownMenuItem(value: ChoreRepeatInterval.biweekly, child: Text('每两周 (14天)', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: ChoreRepeatInterval.monthly, child: Text('每月 (30天)', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: ChoreRepeatInterval.quarterly, child: Text('每季度 (90天)', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: ChoreRepeatInterval.monthly, child: Text('每月', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: ChoreRepeatInterval.quarterly, child: Text('每季度', overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (val) {
                     if (val != null) {
                       setDialogState(() {
                         interval = val;
-                        // 自动调整下一次到期时间预设
-                        final days = switch (val) {
-                          ChoreRepeatInterval.daily => 1,
-                          ChoreRepeatInterval.weekly => 7,
-                          ChoreRepeatInterval.biweekly => 14,
-                          ChoreRepeatInterval.monthly => 30,
-                          ChoreRepeatInterval.quarterly => 90,
-                        };
-                        nextDueDate = DateTime.now().add(Duration(days: days));
+                        nextDueDate = val.nextAfter(ref.read(familyTodayProvider));
                       });
                     }
                   },
@@ -469,11 +476,14 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                 // 下一次提醒日期选择
                 InkWell(
                   onTap: () async {
+                    final first = DateTime(today.year - 1, today.month, today.day);
+                    final last = DateTime(today.year + 10, today.month, today.day);
                     final picked = await showDatePicker(
                       context: context,
                       initialDate: nextDueDate,
-                      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                      lastDate: DateTime.now().add(const Duration(days: 3650)),
+                      currentDate: today,
+                      firstDate: nextDueDate.isBefore(first) ? nextDueDate : first,
+                      lastDate: nextDueDate.isAfter(last) ? nextDueDate : last,
                     );
                     if (picked != null) {
                       setDialogState(() => nextDueDate = picked);
@@ -517,7 +527,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: () async {
+              onPressed: () => runChoreAction(dialogContext, () async {
                 final title = titleController.text.trim();
                 if (title.isEmpty) return;
 
@@ -543,7 +553,7 @@ class _ChoresSheetState extends ConsumerState<ChoresSheet> {
                 if (dialogContext.mounted) {
                   Navigator.pop(dialogContext);
                 }
-              },
+              }),
               child: const Text('保存'),
             ),
           ],

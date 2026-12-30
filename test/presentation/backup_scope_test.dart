@@ -20,6 +20,9 @@ void main() {
     await tester.pump();
     expect(instructions, findsOneWidget);
     expect(find.textContaining(BackupFormat.privacyDescription), findsOneWidget);
+    expect(find.textContaining('未加密'), findsOneWidget);
+    expect(find.textContaining('未匿名化'), findsOneWidget);
+    expect(find.textContaining('NAS 与 HA 绑定'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

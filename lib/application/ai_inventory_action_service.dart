@@ -18,10 +18,11 @@ export '../domain/models/ai_action.dart';
 class AiInventoryActionService {
   AiInventoryActionService(this._settings, this._inventory, {
     ShoppingService? shopping, ChoreService? chores, ReminderService? reminders,
+    Future<DateTime> Function()? clock,
     Future<String> Function()? deviceContext,
     Future<String> Function(AiInventoryAction)? describeDevice,
     Future<String> Function(AiInventoryAction)? executeDevice,
-  }) : _shopping = shopping, _chores = chores, _reminders = reminders,
+  }) : _shopping = shopping, _chores = chores, _reminders = reminders, _clock = clock,
        _deviceContext = deviceContext, _describeDevice = describeDevice,
        _executeDevice = executeDevice;
   static const permissionKey = 'ai_allow_inventory_writes';
@@ -30,6 +31,7 @@ class AiInventoryActionService {
   final ShoppingService? _shopping;
   final ChoreService? _chores;
   final ReminderService? _reminders;
+  final Future<DateTime> Function()? _clock;
   final Future<String> Function()? _deviceContext;
   final Future<String> Function(AiInventoryAction)? _describeDevice;
   final Future<String> Function(AiInventoryAction)? _executeDevice;
@@ -46,20 +48,27 @@ class AiInventoryActionService {
 
   bool get supportsMealShopping => _shopping != null;
 
+  Future<DateTime?> calendarToday(List<InventoryItem> inventory) async =>
+      inventory.firstOrNull?.calendarToday ?? await _clock?.call();
+
   Future<MealAssessment> assessMeal(
     MealPlan meal, {
     List<InventoryItem>? inventory,
-  }) async => meal.assess(
-    inventory ?? await _inventory.loadInventory(),
-    await _shopping?.readEntries() ?? const [],
-  );
+  }) async {
+    final items = inventory ?? await _inventory.loadInventory();
+    return meal.assess(
+      items,
+      await _shopping?.readEntries() ?? const [],
+      today: await calendarToday(items),
+    );
+  }
 
   Future<String> contextSnapshot() async {
     final buffer = StringBuffer();
     if (_shopping != null) {
       final entries = await _shopping.readEntries();
       buffer.writeln('【采购清单】');
-      for (final entry in entries) {
+      for (final entry in entries.where((entry) => !entry.isCompleted)) {
         buffer.writeln(jsonEncode({'id': entry.id, 'name': entry.itemName,
           'quantity': entry.targetQuantity, 'completed': entry.isCompleted,
           'productId': entry.productId}));
@@ -121,8 +130,9 @@ class AiInventoryActionService {
         return assessment.purchaseReview;
       case 'shopping_add':
         if (_shopping == null) throw StateError('采购服务不可用。');
-        final items = await _inventory.watchInventory().first;
+        final items = await _inventory.loadInventory();
         final product = items.where((item) => item.id == a.productId).firstOrNull;
+        final details = MealAssessment.purchaseDetails(product, items);
         if (a.productId.isNotEmpty && product == null) throw StateError('关联商品已不存在。');
         if (product != null && product.name != a.string('name')) throw StateError('商品名称与 ID 不匹配，请重新提问。');
         final entries = await _shopping.readEntries();
@@ -131,6 +141,7 @@ class AiInventoryActionService {
             entry.productId == null && entry.itemName.trim().toLowerCase() == a.string('name')!.trim().toLowerCase())).firstOrNull;
         return '采购「${a.string('name')}」增加 ${a.quantity} 件；'
             '${existing == null ? '新建采购项' : '合并到现有 ${existing.targetQuantity} 件，合计 ${existing.targetQuantity + a.quantity!} 件'}。'
+            '${details.isEmpty ? '' : '\n$details'}'
             '\n分类：${existing?.category ?? (existing == null ? a.string('category') : null) ?? '未分类'}；'
             '原因：${existing == null ? a.string('reason') ?? 'AI 助手建议' : existing.reason}。';
       case 'shopping_complete':
@@ -251,7 +262,12 @@ class AiInventoryActionService {
             : entry.productId == null && entry.itemName.trim().toLowerCase() ==
                 action.string('name')!.trim().toLowerCase())).toList()
           ..sort((left, right) => left.id.compareTo(right.id));
-        return jsonEncode(candidates.map(_shoppingEntrySnapshot).toList());
+        final product = action.productId.isEmpty ? null : (await _inventory.loadInventory())
+            .where((item) => item.id == action.productId).firstOrNull;
+        return jsonEncode([
+          if (product != null) ProductDetailsPatch.snapshot(product),
+          ...candidates.map(_shoppingEntrySnapshot),
+        ]);
       case 'shopping_complete':
       case 'shopping_delete':
         if (_shopping == null) return '';
@@ -346,22 +362,27 @@ class AiInventoryActionService {
     AiInventoryAction action, {
     required String confirmedDescription,
     Set<int>? purchaseSelection,
+    void Function()? onSubmitting,
   }) async {
     // Revalidate permission and identity immediately before invoking existing
     // transactional rules. UI confirmation is mandatory at the caller.
+    // Claim the preview once, before the first await. A rejected request
+    // needs a fresh review and cannot race a second submission.
+    final confirmedSnapshot = _previews.remove(action);
+    if (confirmedSnapshot == null) throw StateError('请重新确认操作。');
     final prepared = await _prepare(action);
     if (prepared.description != confirmedDescription ||
-        _previews[action] != await _fingerprint(action)) {
+        confirmedSnapshot != await _fingerprint(action)) {
       throw StateError('操作对象或数据已变化，请重新确认。');
     }
     await checkPermission();
-    final confirmedSnapshot = _previews.remove(action);
     switch (action.kind) {
       case 'product_update':
         final before = Map<String, String?>.from(
-          jsonDecode(confirmedSnapshot!) as Map,
+          jsonDecode(confirmedSnapshot) as Map,
         );
         final patch = ProductDetailsPatch.fromJson(action.arguments);
+        onSubmitting?.call();
         await _inventory.updateProductDetails(
           action.productId,
           patch,
@@ -370,6 +391,7 @@ class AiInventoryActionService {
         return '已更新「${patch.values['name'] ?? before['name']}」的资料。\n'
             '${patch.changesFrom(before)}\n已保存，等待家庭同步。';
       case 'consume':
+        onSubmitting?.call();
         if (action.batchId == null) {
           await _inventory.consume(action.productId, action.quantity!);
         } else {
@@ -386,6 +408,7 @@ class AiInventoryActionService {
             throw StateError('库存或批次已变化，请重新确认。');
           }
           final items = action.consumeActions;
+          onSubmitting?.call();
           for (final item in items) {
             if (item.batchId == null) {
               await _inventory.consume(item.productId, item.quantity!);
@@ -396,8 +419,10 @@ class AiInventoryActionService {
           return '已记录 ${items.length} 种物品的消耗。';
         });
       case 'replenish':
+        onSubmitting?.call();
         await _inventory.replenishBatch(action.batchId!, action.quantity!);
       case 'discard':
+        onSubmitting?.call();
         await _inventory.discardBatch(
           action.batchId!,
           expectedRemainingQuantity: prepared.remaining,
@@ -422,6 +447,7 @@ class AiInventoryActionService {
             for (var index = 0; index < options.length; index++)
               if (purchaseSelection == null || purchaseSelection.contains(index)) options[index],
           ];
+          onSubmitting?.call();
           for (final line in purchases) {
             final existing = line.pendingEntries.where((entry) => entry.productId != null).firstOrNull ??
                 line.pendingEntries.firstOrNull;
@@ -436,6 +462,7 @@ class AiInventoryActionService {
           return '已将 ${purchases.length} 项加入采购清单。';
         });
       case 'shopping_add':
+        onSubmitting?.call();
         await _shopping!.addOrMerge(
           itemName: action.string('name')!,
           targetQuantity: action.quantity!,
@@ -444,22 +471,28 @@ class AiInventoryActionService {
           category: action.string('category'),
         );
       case 'shopping_complete':
+        onSubmitting?.call();
         await _shopping!.setCompleted(
           action.id,
           action.arguments['completed'] as bool,
         );
       case 'shopping_delete':
+        onSubmitting?.call();
         await _shopping!.delete(action.id);
       case 'reminder_acknowledge':
         final candidate = (await _pendingReminders())
             .where((c) => c.key == action.id)
             .firstOrNull;
-        if (candidate == null) throw StateError('提醒已变化，请重新确认。');
+        if (candidate == null || candidate.fingerprint != confirmedSnapshot) {
+          throw StateError('提醒已变化，请重新确认。');
+        }
+        onSubmitting?.call();
         await _reminders!.acknowledge(
           reminderKey: candidate.key,
           fingerprint: candidate.fingerprint,
         );
       case 'chore_add':
+        onSubmitting?.call();
         await _chores!.addChore(
           title: action.string('title')!,
           initializePresets: false,
@@ -475,6 +508,10 @@ class AiInventoryActionService {
         final existing = (await choreService.readSavedChores()).firstWhere(
           (c) => c.id == action.id,
         );
+        if (jsonEncode(existing.toJson()) != confirmedSnapshot) {
+          throw StateError('家务已变化，请重新确认。');
+        }
+        onSubmitting?.call();
         await choreService.updateChore(
           id: action.id,
           title: action.string('title')!,
@@ -486,22 +523,28 @@ class AiInventoryActionService {
           notes: action.string('notes'),
         );
       case 'chore_complete':
+        onSubmitting?.call();
         if (await _chores!.completeChore(action.id) == null) {
           throw StateError('家务已不存在。');
         }
       case 'chore_delete':
+        onSubmitting?.call();
         await _chores!.deleteChore(action.id);
       case 'chore_toggle':
+        onSubmitting?.call();
         await _chores!.toggleChore(
           action.id,
           action.arguments['enabled'] as bool,
         );
       case 'device_control':
         if (_executeDevice == null) throw StateError('设备控制不可用。');
+        onSubmitting?.call();
         return _executeDevice(action);
       case 'set_theme':
+        onSubmitting?.call();
         await _settings.setValue('theme', action.string('value')!);
       case 'set_font_scale':
+        onSubmitting?.call();
         await _settings.setValue(
           'font_scale',
           action.arguments['value'].toString(),

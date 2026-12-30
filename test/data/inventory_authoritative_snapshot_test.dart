@@ -199,6 +199,25 @@ void main() {
     expect(row.batchNo, 'next-version');
   });
 
+  test('批次创建增量不冲掉乐观入库累计量，完整行的合法累计量修正可生效', () async {
+    Future<void> update(int quantity, int initial, int version) async {
+      await inventory.applyRemoteProductBatch(
+        batchId: batchId,
+        payload: {'quantity': quantity, 'initial_quantity': initial},
+        version: version, updatedAt: now,
+      );
+    }
+    await update(0, 0, 3);
+    var row = await batch();
+    expect([row.remainingQuantity, row.initialQuantity, row.serverVersion], [3, 3, 3]);
+    await expectLater(update(7, 6, 4), throwsFormatException);
+    row = await batch();
+    expect([row.remainingQuantity, row.initialQuantity, row.serverVersion], [3, 3, 3]);
+    await update(3, 6, 4);
+    row = await batch();
+    expect([row.remainingQuantity, row.initialQuantity, row.serverVersion], [3, 6, 4]);
+  });
+
   test('快照即使包含restock字样也不按分配数量累加initial', () async {
     await snapshot({
       'quantity': 8,

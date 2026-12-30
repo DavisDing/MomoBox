@@ -39,12 +39,23 @@ class _TestAccount extends NasAccountController {
         credentials: NasCredentialsService(),
       );
 
-  void selectFamily(String id) {
+  void signedOut() {
+    state = const NasAccountState(
+      status: NasAccountStatus.signedOut,
+      auth: NasAuthSnapshot.signedOut(),
+    );
+  }
+
+  void awaitingReview(NasFamilyStatus status) {
+    state = state.copyWith(family: NasFamilyState(status: status));
+  }
+
+  void selectFamily(String id, {String user = 'owner'}) {
     state = NasAccountState(
       status: NasAccountStatus.authenticated,
-      auth: const NasAuthSnapshot(
+      auth: NasAuthSnapshot(
         status: NasAuthStatus.authenticated,
-        user: NasUser(id: 'owner', email: 'owner@example.test', nickname: 'owner'),
+        user: NasUser(id: user, email: 'owner@example.test', nickname: 'owner'),
       ),
       family: NasFamilyState(
         status: NasFamilyStatus.available,
@@ -371,8 +382,18 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
         expect(await container.read(nasCachedAccessProvider.future), isTrue);
+        account.signedOut();
+        expect(await container.read(nasCachedAccessProvider.future), isFalse);
+        account.selectFamily('family', user: 'different-user');
+        expect(await container.read(nasCachedAccessProvider.future), isFalse);
         account.selectFamily('another-family');
         expect(await container.read(nasCachedAccessProvider.future), isFalse);
+        account.selectFamily('family');
+        expect(await container.read(nasCachedAccessProvider.future), isTrue);
+        for (final status in [NasFamilyStatus.joinPending, NasFamilyStatus.joinRejected]) {
+          account.awaitingReview(status);
+          expect(await container.read(nasCachedAccessProvider.future), isFalse);
+        }
         account.selectFamily('family');
         expect(await container.read(nasCachedAccessProvider.future), isTrue);
         await credentials.clear();

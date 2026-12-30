@@ -71,6 +71,8 @@ class MediaService {
         final stored = await _storage.storeUploadSource(source);
         var committed = false;
         try {
+          assertWritable?.call();
+          api?.assertCurrentSession();
           final asset = await _repository.create(
             entityType: entityType,
             entityId: entityId,
@@ -100,7 +102,9 @@ class MediaService {
 
   Future<String> runOcr(MediaAsset asset) =>
       _runSerialized(() async {
+        assertWritable?.call();
         final api = await backend.resolveApi();
+        assertWritable?.call();
         if (api != null) return backend.ocr(api, asset);
         throw StateError('NAS 暂不可用，请恢复连接后识别。');
       });
@@ -122,6 +126,8 @@ class MediaService {
         assertWritable?.call();
         NasSyncApi? api;
         try { api = await backend.resolveApi(); } catch (_) { /* tombstone retains original household */ }
+        assertWritable?.call();
+        api?.assertCurrentSession();
         final removed = await backend.stageDeletion(asset);
         if (api != null) {
           try { await backend.delete(api, asset); } catch (_) { /* durable tombstone remains queued */ }

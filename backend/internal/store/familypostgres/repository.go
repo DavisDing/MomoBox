@@ -41,15 +41,7 @@ func (r *Repository) InitializeFirst(ctx context.Context, value family.Family, o
 		if exists {
 			return &family.ServiceError{Code: family.CodeForbidden, Message: "family already initialized; invite required"}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO families(id,name,created_by_user_id,created_at,time_zone) VALUES($1::uuid,$2,$3::uuid,$4,$5)`,
-			value.ID, value.Name, owner.UserID, value.CreatedAt, value.TimeZone); err != nil {
-			return mapFamilyWriteError(err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO family_members(family_id,user_id,role,joined_at) VALUES($1::uuid,$2::uuid,$3,$4)`,
-			value.ID, owner.UserID, owner.Role, owner.JoinedAt); err != nil {
-			return mapFamilyWriteError(err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET current_family_id=$2::uuid,updated_at=CURRENT_TIMESTAMP WHERE id=$1::uuid AND deleted_at IS NULL`, owner.UserID, value.ID); err != nil {
+		if err := insertHousehold(ctx, tx, value, owner); err != nil {
 			return err
 		}
 		result = family.FamilyResponse{Family: value, Membership: owner}
@@ -73,17 +65,30 @@ func (r *Repository) CreateWithOwner(ctx context.Context, value family.Family, o
 		if exists {
 			return &family.ServiceError{Code: family.CodeForbidden, Message: "family already initialized; invite required"}
 		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO families (id, name, created_by_user_id, created_at, time_zone)
-			VALUES ($1::uuid, $2, $3::uuid, $4, COALESCE(NULLIF($5,''),'Asia/Shanghai'))`, value.ID, value.Name, owner.UserID, value.CreatedAt, value.TimeZone)
-		if err != nil {
-			return mapFamilyWriteError(err)
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO family_members (family_id, user_id, role, joined_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4)`, owner.FamilyID, owner.UserID, owner.Role, owner.JoinedAt)
-		return mapFamilyWriteError(err)
+		return insertHousehold(ctx, tx, value, owner)
 	})
+}
+
+// Both creation endpoints commit the owner and current family together.
+func insertHousehold(ctx context.Context, tx *sql.Tx, value family.Family, owner family.Membership) error {
+	if owner.Role != family.RoleOwner || owner.FamilyID != value.ID {
+		return &family.ServiceError{Code: family.CodeValidation, Message: "owner membership does not match family"}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO families(id,name,created_by_user_id,created_at,time_zone) VALUES($1::uuid,$2,$3::uuid,$4,$5)`,
+		value.ID, value.Name, owner.UserID, value.CreatedAt, value.TimeZone); err != nil {
+		return mapFamilyWriteError(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO family_members(family_id,user_id,role,joined_at) VALUES($1::uuid,$2::uuid,$3,$4)`,
+		value.ID, owner.UserID, owner.Role, owner.JoinedAt); err != nil {
+		return mapFamilyWriteError(err)
+	}
+	var id string
+	err := tx.QueryRowContext(ctx, `UPDATE users SET current_family_id=$2::uuid, updated_at=CURRENT_TIMESTAMP
+WHERE id=$1::uuid AND deleted_at IS NULL AND current_family_id IS NULL RETURNING id::text`, owner.UserID, value.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &family.ServiceError{Code: family.CodeConflict, Message: "owner account unavailable or already joined"}
+	}
+	return err
 }
 
 func (r *Repository) FindByID(ctx context.Context, familyID string) (family.Family, error) {
@@ -116,35 +121,11 @@ func (r *Repository) FindCurrentForUser(ctx context.Context, userID string) (fam
 		&value.ID, &value.Name, &value.CreatedAt,
 		&membership.UserID, &membership.Role, &membership.JoinedAt, &value.TimeZone,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return value, membership, &family.ServiceError{Code: family.CodeNotFound, Message: "current family was not found"}
+	}
 	membership.FamilyID = value.ID
 	return value, membership, err
-}
-
-// SetCurrentForUser requires the selected family membership to be active. The
-// users.current_family_id column is supplied by the follow-up schema migration.
-func (r *Repository) SetCurrentForUser(ctx context.Context, userID, familyID string) error {
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE users AS u
-		SET current_family_id = fm.family_id,
-		    updated_at = CURRENT_TIMESTAMP
-		FROM family_members AS fm
-		JOIN families AS f ON f.id = fm.family_id AND f.deleted_at IS NULL
-		WHERE u.id = $1::uuid
-		  AND u.deleted_at IS NULL
-		  AND fm.family_id = $2::uuid
-		  AND fm.user_id = u.id
-		  AND fm.deleted_at IS NULL`, userID, familyID)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return &family.ServiceError{Code: family.CodeNotFound, Message: "active family membership was not found"}
-	}
-	return nil
 }
 
 func (r *Repository) Find(ctx context.Context, familyID, userID string) (family.Membership, error) {

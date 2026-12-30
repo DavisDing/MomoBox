@@ -8,6 +8,17 @@ import 'package:momo_box/domain/models/nas_homeassistant_models.dart';
 
 void main() {
   final now = DateTime.utc(2026,11,9,8);
+  test('水壶读数保留在设备详情，不作为环境温度', () {
+    const sensor = NasHaEntity(id: 'water', integrationId: 'ha', entityId: 'sensor.temp',
+      name: '温度', domain: 'sensor', deviceName: '恒温水壶', isVisible: true, isControllable: false);
+    final remote = NasHaEntityState(entityId: sensor.entityId, state: '42',
+      attributes: const {'device_class': 'temperature', 'unit_of_measurement': '°C'}, fetchedAt: now);
+    expect(sensor.isDailyVisible, isTrue);
+    expect(isEnvironmentSensor(sensor, remote, 'temperature'), isFalse);
+    final data = environmentFromHa(const HomeEnvironmentConfig(temperatureEntity: 'ha::sensor.temp'),
+      [sensor], {sensor.target: remote}, now: now);
+    expect(data.indoorTemperature, isNull);
+  });
   NasHaEntity entity(String id,String domain,{bool visible=true, bool hidden=false, bool managementOnly=false}) => NasHaEntity(
     id:id,integrationId:'ha',entityId:id,domain:domain,name:id,isVisible:visible,isControllable:false,
     hidden:hidden,managementOnly:managementOnly);

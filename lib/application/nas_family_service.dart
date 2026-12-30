@@ -32,9 +32,21 @@ class NasFamilyService {
     );
   }
 
-  Future<NasFamilyResponseDto> joinFamily(String code) {
+  Future<NasJoinRequestDto> joinFamily(String code) {
     return _api.joinFamily(NasJoinFamilyRequest(code: code));
   }
+
+  Future<NasJoinRequestDto?> myJoinRequest() => _api.myJoinRequest();
+
+  Future<List<NasJoinRequestDto>> listJoinRequests() => _api.listJoinRequests();
+
+  Future<NasJoinRequestDto> reviewJoinRequest(String requestId, {required bool approve}) =>
+      _api.reviewJoinRequest(requestId, approve: approve);
+
+  Future<void> changeMemberRole(String userId, String role) =>
+      _api.changeMemberRole(userId, role);
+
+  Future<void> removeMember(String userId) => _api.removeMember(userId);
 
   Future<NasDeviceDto> registerDevice({
     required String deviceId,

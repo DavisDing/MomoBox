@@ -127,7 +127,8 @@ class NasApiError implements Exception {
 }
 
 String _rateLimitMessage(Map<String, String> headers) {
-  final wait = int.tryParse(headers['retry-after'] ?? headers['Retry-After'] ?? '');
+  final raw = (headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  final wait = RegExp(r'^[0-9]+$').hasMatch(raw) ? int.tryParse(raw) : null;
   if (wait == null || wait <= 0) return _defaultMessage(429);
   return '请求过于频繁，请在 $wait 秒后重试。';
 }
@@ -141,7 +142,15 @@ String? _knownMessage(String? code, String? message) {
     case 'AUTH_INVALID_CREDENTIALS':
       return '邮箱或密码不正确，请检查后重试。';
     case 'AUTH_REGISTRATION_CLOSED':
-      return '此 NAS 已有账号，请填写家庭创建者提供的邀请码注册加入；已有账号可直接登录。';
+      return '此 NAS 已有账号，请填写家庭邀请码注册并申请加入；已有账号可直接登录。';
+    case 'FAMILY_INVITE_INVALID':
+      return '邀请码无效，请检查后重试。';
+    case 'FAMILY_INVITE_EXPIRED':
+      return '邀请码已过期，请向家庭管理员索取新的邀请码。';
+    case 'FAMILY_INVITE_EXHAUSTED':
+      return '邀请码已用完，请向家庭管理员索取新的邀请码。';
+    case 'FAMILY_ALREADY_MEMBER':
+      return '账号已加入家庭，请刷新家庭状态。';
   }
   return switch (message) {
     'current family and device required' =>
@@ -153,9 +162,9 @@ String? _knownMessage(String? code, String? message) {
     'registered device is unavailable' =>
       '当前设备已撤销或不属于此账号和家庭，请重新登录并重试连接。',
     'family already initialized; invite required' =>
-      '此 NAS 已有家庭，请填写创建者提供的邀请码加入。',
+      '此 NAS 已有家庭，请填写邀请码申请加入。',
     'invite required' => '请填写家庭创建者提供的邀请码。',
-    'invite is invalid' => '邀请码无效，请检查后重试。',
+    'invite is invalid' || 'invite code is invalid' => '邀请码无效，请检查后重试。',
     'invite has expired' => '邀请码已过期，请向家庭创建者索取新的邀请码。',
     'invite has no remaining uses' => '邀请码已用完，请向家庭创建者索取新的邀请码。',
     'password must be at least 12 characters and at most 72 UTF-8 bytes' =>

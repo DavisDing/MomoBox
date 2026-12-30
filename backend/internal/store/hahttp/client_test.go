@@ -411,6 +411,13 @@ func TestDiscoveryRejectsAmbiguousRegistryAndExcludesMaintenance(t *testing.T) {
 	if err != nil || len(joined.Entities) != 2 || !joined.Entities[0].Source.ManagementOnly || joined.Entities[1].Source.ManagementOnly {
 		t.Fatalf("maintenance filtering: %#v, %v", joined, err)
 	}
+	entries[1].DeviceID = "water"
+	for _, name := range []string{"恒温水壶", "Water boiler", "Keep warm"} {
+		joined, err = joinRegistry(entries, []registeredDevice{{ID: "water", Name: name}}, nil, states)
+		if err != nil || len(joined.Entities) != 2 || len(joined.Entities[1].Capabilities) != 0 {
+			t.Fatalf("generic switch on %s exposed controls: %#v, %v", name, joined, err)
+		}
+	}
 	state := toHAState(stateResponse{EntityID: "camera.test", Attributes: map[string]any{
 		"access_token": "private", "entity_picture": "private", "unknown": "private",
 	}}, time.Now())

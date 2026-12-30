@@ -46,6 +46,7 @@ class CalendarSyncEvent {
     required this.alarmTitle,
     this.advanceAlarmTitle,
     this.recurrence,
+    this.familyTimeZone,
   });
 
   final String uid;
@@ -55,6 +56,7 @@ class CalendarSyncEvent {
   final String alarmTitle;
   final String? advanceAlarmTitle;
   final String? recurrence;
+  final String? familyTimeZone;
 
   DateTime get endDate => ExpiryRules.addCalendarDays(date, 1);
 }
@@ -69,20 +71,24 @@ class CalendarSyncService {
     required List<InventoryItem> items,
     required CalendarSyncOptions options,
     List<ChoreItem> chores = const [],
+    String? familyTimeZone,
     DateTime? now,
   }) {
+    final zone = familyTimeZone ?? items.firstOrNull?.familyTimeZone;
     final today = CalendarDate.today(
-      timeZone: items.firstOrNull?.familyTimeZone,
+      timeZone: zone,
       instant: now,
     );
     final limitDate = ExpiryRules.addCalendarDays(today, options.range.days);
     final events = <CalendarSyncEvent>[];
 
     for (final item in items) {
+      if (!item.reminderPolicy.enabled) continue;
       if (options.includeLowStock && item.isLowStock) {
         final title = '[补货提醒] ${item.name} 库存偏低';
         events.add(
           CalendarSyncEvent(
+            familyTimeZone: zone,
             uid: 'momobox-lowstock-${item.id}@momobox.local',
             date: ExpiryRules.addCalendarDays(today, 1),
             title: title,
@@ -110,6 +116,7 @@ class CalendarSyncService {
         }
         events.add(
           CalendarSyncEvent(
+            familyTimeZone: zone,
             uid: 'momobox-expiring-${batch.id}@momobox.local',
             date: expired ? today : expiryDay,
             title:
@@ -135,6 +142,7 @@ class CalendarSyncService {
       for (final chore in chores.where((chore) => chore.isEnabled)) {
         events.add(
           CalendarSyncEvent(
+            familyTimeZone: zone,
             uid: 'momobox-chore-${chore.id}@momobox.local',
             date: chore.nextDueDate,
             title: '[周期家务] ${chore.title}',
@@ -150,8 +158,8 @@ class CalendarSyncService {
               ChoreRepeatInterval.daily => 'FREQ=DAILY;INTERVAL=1',
               ChoreRepeatInterval.weekly => 'FREQ=WEEKLY;INTERVAL=1',
               ChoreRepeatInterval.biweekly => 'FREQ=WEEKLY;INTERVAL=2',
-              ChoreRepeatInterval.monthly => 'FREQ=MONTHLY;INTERVAL=1',
-              ChoreRepeatInterval.quarterly => 'FREQ=MONTHLY;INTERVAL=3',
+              ChoreRepeatInterval.monthly => _monthlyRule(chore.nextDueDate, 1),
+              ChoreRepeatInterval.quarterly => _monthlyRule(chore.nextDueDate, 3),
             },
           ),
         );
@@ -161,10 +169,20 @@ class CalendarSyncService {
     return events;
   }
 
+  static String _monthlyRule(DateTime start, int months) {
+    final rule = 'FREQ=MONTHLY;INTERVAL=$months';
+    if (start.day <= 28) return rule;
+    // A bare monthly rule skips short months. Select the last valid
+    // candidate without moving later occurrences past the original day.
+    final days = [for (var d = 28; d <= start.day; d++) d];
+    return '$rule;BYMONTHDAY=${days.join(",")};BYSETPOS=-1';
+  }
+
   static String buildIcsContent({
     required List<InventoryItem> items,
     required CalendarSyncOptions options,
     List<ChoreItem> chores = const [],
+    String? familyTimeZone,
     DateTime? now,
   }) {
     final reference = now ?? DateTime.now();
@@ -173,6 +191,7 @@ class CalendarSyncService {
         items: items,
         options: options,
         chores: chores,
+        familyTimeZone: familyTimeZone,
         now: reference,
       ),
       reference,
@@ -188,8 +207,10 @@ class CalendarSyncService {
           ..writeln('PRODID:-//MomoBox//Household Inventory Calendar//CN')
           ..writeln('CALSCALE:GREGORIAN')
           ..writeln('METHOD:PUBLISH')
-          ..writeln('X-WR-CALNAME:嬷嬷的小箱子备忘')
-          ..writeln('X-WR-TIMEZONE:Asia/Shanghai');
+          ..writeln('X-WR-CALNAME:嬷嬷的小箱子备忘');
+    if (events.firstOrNull?.familyTimeZone case final zone?) {
+      _writeTextProperty(buffer, 'X-WR-TIMEZONE', zone);
+    }
 
     for (final event in events) {
       buffer.writeln('BEGIN:VEVENT');

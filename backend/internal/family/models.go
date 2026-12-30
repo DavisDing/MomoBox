@@ -36,6 +36,22 @@ type FamilyMember struct {
 	JoinedAt time.Time `json:"joined_at"`
 }
 
+const (
+	JoinPending  = "pending"
+	JoinApproved = "approved"
+	JoinRejected = "rejected"
+)
+
+type JoinRequest struct {
+	ID         string      `json:"id"`
+	FamilyID   string      `json:"family_id"`
+	Applicant  UserSummary `json:"applicant"`
+	Status     string      `json:"status"`
+	CreatedAt  time.Time   `json:"created_at"`
+	ReviewedAt *time.Time  `json:"reviewed_at,omitempty"`
+	ReviewedBy string      `json:"reviewed_by,omitempty"`
+}
+
 type Invite struct {
 	ID        string
 	FamilyID  string

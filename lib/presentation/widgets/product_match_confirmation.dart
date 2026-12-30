@@ -15,6 +15,7 @@ Future<MatchDecision> showProductMatchConfirmation(
   List<ProductMatchCandidate> matches, {
   String? draftName,
 }) async {
+  final descriptions = productMatchDescriptions(matches);
   var selectedIndex = 0;
   final decision = await showDialog<MatchDecision>(
     context: context,
@@ -53,7 +54,7 @@ Future<MatchDecision> showProductMatchConfirmation(
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(matches[index].name),
                                 subtitle: Text(
-                                  _matchDescription(matches[index]),
+                                  descriptions[matches[index].id]!,
                                 ),
                               ),
                           ],
@@ -103,9 +104,21 @@ Future<MatchDecision> showProductMatchConfirmation(
   return decision ?? const MatchDecision(MatchChoice.cancel);
 }
 
-String _matchDescription(ProductMatchCandidate candidate) => [
-  candidate.category,
-  candidate.brand,
-  candidate.specification,
-  candidate.barcode,
-].whereType<String>().where((value) => value.trim().isNotEmpty).join(' · ');
+/// Add an ID only when the visible details still leave the choice ambiguous.
+Map<String, String> productMatchDescriptions(Iterable<ProductMatchCandidate> matches) {
+  final descriptions = <String, String>{};
+  final groups = <(String, String), Set<String>>{};
+  for (final match in matches) {
+    final details = [
+      match.category, match.brand, match.specification, match.barcode, match.location,
+    ].nonNulls.map((value) => value.trim()).where((value) => value.isNotEmpty).join(' · ');
+    descriptions[match.id] = details;
+    groups.putIfAbsent((match.name, details), () => <String>{}).add(match.id);
+  }
+  for (final ids in groups.values.where((ids) => ids.length > 1)) {
+    for (final id in ids) {
+      descriptions[id] = '${descriptions[id]} · 物品 ID $id';
+    }
+  }
+  return descriptions;
+}

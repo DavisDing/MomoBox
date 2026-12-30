@@ -103,10 +103,29 @@ final inventoryProvider = StreamProvider<List<InventoryItem>>(
 
 final calendarClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
+// The bound family also owns the calendar when its inventory is empty.
+final familyTimeZoneProvider = StreamProvider<String?>((ref) async* {
+  final settings = ref.watch(settingsRepositoryProvider);
+  final binding = await ref.watch(syncWorkspaceBindingProvider.future);
+  if (binding == null) {
+    yield null;
+    return;
+  }
+  final family = SyncWorkspaceIdentity.decode(binding).familyId;
+  yield* settings.watchValue('sync_family_time_zone:$family')
+      .map((zone) => zone ?? 'Asia/Shanghai');
+});
+
+final familyTodayProvider = Provider<DateTime>((ref) => CalendarDate.today(
+  timeZone: ref.watch(familyTimeZoneProvider).valueOrNull,
+  instant: ref.watch(calendarClockProvider)(),
+));
+
 final calendarRefreshSchedulerProvider = Provider<CalendarRefreshScheduler>((ref) {
   final scheduler = CalendarRefreshScheduler(
     clock: ref.watch(calendarClockProvider),
     onRefresh: () {
+      ref.invalidate(familyTodayProvider);
       ref.invalidate(inventoryProvider);
       ref.invalidate(inventoryStatisticsProvider);
     },
@@ -303,17 +322,21 @@ final manualQaServiceProvider = Provider<ManualQaService>((ref) {
 });
 
 final inventoryStatisticsServiceProvider = Provider<InventoryStatisticsService>(
-  (ref) => InventoryStatisticsService(ref.watch(databaseProvider)),
+  (ref) => InventoryStatisticsService(
+    ref.watch(databaseProvider),
+    timeZone: ref.watch(familyTimeZoneProvider).valueOrNull,
+  ),
 );
 
 final inventoryStatisticsProvider = StreamProvider.autoDispose.family<InventoryStatistics, int>(
   (ref, days) {
     final database = ref.watch(databaseProvider);
     final service = ref.watch(inventoryStatisticsServiceProvider);
+    final clock = ref.watch(calendarClockProvider);
     return database.customSelect(
       'SELECT 1',
       readsFrom: {database.stockMovements, database.products},
-    ).watch().asyncMap((_) => service.load(days: days));
+    ).watch().asyncMap((_) => service.load(days: days, now: clock()));
   },
 );
 
@@ -446,7 +469,15 @@ final localNotificationServiceProvider = Provider<LocalNotificationService>((ref
 
 
 final choreServiceProvider = Provider<ChoreService>((ref) {
-  return ChoreService(ref.watch(settingsRepositoryProvider),assertWritable:ref.watch(nasWriteAccessGuardProvider));
+  final clock = ref.watch(calendarClockProvider);
+  return ChoreService(
+    ref.watch(settingsRepositoryProvider),
+    clock: () async => CalendarDate.today(
+      timeZone: await ref.read(familyTimeZoneProvider.future),
+      instant: clock(),
+    ),
+    assertWritable: ref.watch(nasWriteAccessGuardProvider),
+  );
 });
 
 final choresProvider = StreamProvider<List<ChoreItem>>((ref) {
@@ -539,6 +570,10 @@ final aiInventoryActionServiceProvider = Provider<AiInventoryActionService>((ref
       shopping: ref.watch(shoppingServiceProvider),
       chores: ref.watch(choreServiceProvider),
       reminders: ref.watch(reminderServiceProvider),
+      clock: () async => CalendarDate.today(
+        timeZone: await ref.read(familyTimeZoneProvider.future),
+        instant: ref.read(calendarClockProvider)(),
+      ),
       deviceContext: () => ref.read(smartHomeControllerProvider.notifier).assistantContext(),
       describeDevice: (action) => ref.read(smartHomeControllerProvider.notifier).describeAssistantCommand(action),
       executeDevice: (action) => ref.read(smartHomeControllerProvider.notifier).executeAssistantCommand(action),
@@ -561,10 +596,9 @@ class NasConnectionController extends StateNotifier<NasConnectionState> {
     }
   }
 
-  Future<void> refresh({String? serverUrl, String? familyCode}) async {
+  Future<void> refresh({String? serverUrl}) async {
     final hasExplicitServerUrl = serverUrl != null;
     final url = (serverUrl ?? state.serverUrl).trim();
-    final code = (familyCode ?? state.familyCode).trim();
     // Keep a passive refresh with no saved URL unconfigured, but let an
     // explicit empty value from the settings form reach the service so the
     // user gets validation feedback instead of a misleading generic status.
@@ -572,14 +606,13 @@ class NasConnectionController extends StateNotifier<NasConnectionState> {
       state = NasConnectionState(
         status: NasConnectionStatus.unconfigured,
         serverUrl: url,
-        familyCode: code,
       );
       return;
     }
     if (hasExplicitServerUrl || !state.isConnected) {
-      state = state.copyWith(status:NasConnectionStatus.checking,serverUrl:url,familyCode:code,clearMessage:true);
+      state = state.copyWith(status: NasConnectionStatus.checking, serverUrl: url, clearMessage: true);
     }
-    final next = await _service.saveAndCheck(serverUrl: url, familyCode: code);
+    final next = await _service.saveAndCheck(serverUrl: url);
     if (mounted) state = next;
   }
 }
@@ -657,17 +690,25 @@ final nasSetupProvider =
 enum NasAppAccess { setup, connected, cached }
 
 final nasCachedAccessProvider = FutureProvider<bool>((ref) async {
-  final (_, _, activeFamilyId) = ref.watch(
+  final (status, activeUserId, familyStatus, activeFamilyId) = ref.watch(
     nasAccountProvider.select(
       (account) => (
         account.status,
         account.auth.user?.id,
+        account.family.status,
         account.isAuthenticated && account.family.hasFamily
             ? account.family.familyId
             : null,
       ),
     ),
   );
+  if (status == NasAccountStatus.signingOut || status == NasAccountStatus.signedOut ||
+      status == NasAccountStatus.signingIn || familyStatus == NasFamilyStatus.missing ||
+      familyStatus == NasFamilyStatus.inviteRequired ||
+      familyStatus == NasFamilyStatus.joinPending || familyStatus == NasFamilyStatus.joinRejected ||
+      (status == NasAccountStatus.authenticated && activeFamilyId == null)) {
+    return false;
+  }
   final url = ref.watch(
     nasConnectionProvider.select((connection) => connection.serverUrl),
   );
@@ -685,14 +726,21 @@ final nasCachedAccessProvider = FutureProvider<bool>((ref) async {
   final complete = await settings.getValue('nas_setup_complete');
   return owner.userId == credentials!.userId &&
       owner.endpoint == endpoint &&
+      (activeUserId == null || owner.userId == activeUserId) &&
       (activeFamilyId == null || owner.familyId == activeFamilyId) &&
       complete == owner.encode();
 });
 final nasAppAccessProvider = Provider<NasAppAccess>((ref) {
   final setup = ref.watch(nasSetupProvider);
   final account = ref.watch(nasAccountProvider);
+  if (account.family.status == NasFamilyStatus.joinPending ||
+      account.family.status == NasFamilyStatus.joinRejected ||
+      setup.status == NasSetupStatus.joinPending || setup.status == NasSetupStatus.joinRejected) {
+    return NasAppAccess.setup;
+  }
   final connected = ref.watch(nasConnectionProvider).isConnected;
-  final cached = ref.watch(nasCachedAccessProvider).valueOrNull == true;
+  final cacheCheck = ref.watch(nasCachedAccessProvider);
+  final cached = !cacheCheck.isLoading && cacheCheck.asData?.value == true;
   final access = ref.watch(syncWorkspaceAccessProvider).asData?.value;
   final identity = ref.watch(syncWorkspaceIdentityProvider);
   if (account.isAuthenticated &&
@@ -718,8 +766,20 @@ Future<void> reconnectNas(WidgetRef ref) async {
     return;
   }
   final account = ref.read(nasAccountProvider);
+  if (account.isLoading || account.family.managementBusy ||
+      account.status == NasAccountStatus.signedOut) return;
+  if (account.isAuthenticated && account.family.status == NasFamilyStatus.joinPending) {
+    // Foreground polling reads the existing application. Never resubmit it
+    // or try to initialize a new household while awaiting review.
+    await ref.read(nasAccountProvider.notifier).refreshJoinStatus();
+    return;
+  }
+  if (account.isAuthenticated && account.family.status == NasFamilyStatus.joinRejected) return;
   if (!account.isAuthenticated || !account.family.hasFamily) {
     await ref.read(nasAccountProvider.notifier).restore();
+  } else if (ref.read(nasSetupProvider).status == NasSetupStatus.ready) {
+    await ref.read(nasAccountProvider.notifier).recheckMembership();
+    return;
   }
   if (!ref.context.mounted) return;
   final status = ref.read(nasSetupProvider).status;

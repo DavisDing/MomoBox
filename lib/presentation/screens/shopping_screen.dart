@@ -8,6 +8,8 @@ import '../../domain/inventory/product_categories.dart';
 import '../controllers/providers.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/intake_sheet.dart';
+import '../widgets/household_ai_fields.dart';
+import '../widgets/product_match_confirmation.dart';
 
 class ShoppingScreen extends ConsumerStatefulWidget {
   const ShoppingScreen({super.key});
@@ -61,6 +63,17 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
           final visible = entries.where((entry) =>
               activeCategory == '全部' || (entry.category ?? '未分类') == activeCategory).toList();
           final selected = visible.where((entry) => _selectedIds.contains(entry.id)).toList();
+          final linkedIds = visible.map((entry) => entry.productId).nonNulls.toSet();
+          final descriptions = linkedIds.isEmpty ? const <String, String>{}
+              : productMatchDescriptions([
+                  for (final item in ref.watch(inventoryProvider).valueOrNull ?? const <InventoryItem>[])
+                    if (linkedIds.contains(item.id))
+                      ProductMatchCandidate(
+                        id: item.id, name: item.name, category: item.category,
+                        brand: item.brand, specification: item.specification,
+                        barcode: item.barcode, location: item.location,
+                      ),
+                ]);
           return Column(
             children: [
               if (entries.isNotEmpty)
@@ -86,8 +99,8 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
                         : ListView(
                             padding: MomoMobileLayout.pageInsets(context).add(EdgeInsets.only(top: 16, bottom: 20 + MediaQuery.viewPaddingOf(context).bottom)),
                             children: [
-                              _section('待购买', visible.where((e) => !e.isCompleted)),
-                              _section('已完成', visible.where((e) => e.isCompleted)),
+                              _section('待购买', visible.where((e) => !e.isCompleted), descriptions),
+                              _section('已完成', visible.where((e) => e.isCompleted), descriptions),
                             ],
                           ),
               ),
@@ -133,7 +146,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
     );
   }
 
-  Widget _section(String title, Iterable<ShoppingEntry> entries) {
+  Widget _section(String title, Iterable<ShoppingEntry> entries, Map<String, String> descriptions) {
     if (entries.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
@@ -158,7 +171,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
                 }),
               ),
               title: Text(entry.itemName),
-              subtitle: Text('${entry.targetQuantity} 件 · ${entry.category ?? '未分类'} · ${entry.reason}'),
+              subtitle: Text('${entry.targetQuantity} 件 · ${descriptions[entry.productId] ?? entry.category ?? '未分类'} · ${entry.reason}'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -192,51 +205,99 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
     );
   }
 
+  IntakeDraft _draftFor(ShoppingEntry entry, InventoryItem? linked) => IntakeDraft(
+    name: linked?.name ?? entry.itemName,
+    category: linked?.category ?? entry.category ?? ProductCategories.forManualEntry(name: entry.itemName),
+    quantity: entry.targetQuantity,
+    brand: linked?.brand,
+    specification: linked?.specification,
+    barcode: linked?.barcode,
+    location: linked?.location,
+    unit: linked?.unit ?? '件',
+    lowStockThreshold: linked?.lowStockThreshold ?? 1,
+  );
+
+  void Function() _workspaceGuard() {
+    final workspace = ref.read(syncWorkspaceIdentityProvider)?.encode();
+    return () {
+      if (!mounted || ref.read(syncWorkspaceIdentityProvider)?.encode() != workspace) {
+        throw StateError('家庭或账号已切换，请重新选择采购项。');
+      }
+    };
+  }
+
   Future<void> _openIntake(ShoppingEntry entry) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => IntakeSheet(
-        initialName: entry.itemName,
-        initialCategory: entry.category,
-        initialQuantity: entry.targetQuantity,
-        onIntake: (draft, mergeProductId) => ref.read(shoppingServiceProvider)
-            .intakePurchasedEntry(entry, draft, mergeProductId: mergeProductId),
-        onIntakeSuccess: (_) {
-          if (mounted) setState(() => _selectedIds.remove(entry.id));
-        },
-      ),
-    );
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final checkWorkspace = _workspaceGuard();
+      InventoryItem? linked;
+      if (entry.productId != null) {
+        final inventory = await ref.read(inventoryRepositoryProvider).loadInventory();
+        if (!mounted) return;
+        checkWorkspace();
+        linked = inventory.where((item) => item.id == entry.productId).firstOrNull;
+        if (linked == null) {
+          final replace = await confirmHousehold(context,
+            title: '关联商品已不存在',
+            body: '「${entry.itemName}」原关联的商品已删除。继续后可重新匹配库存商品或新建商品。',
+            action: '继续编辑',
+          );
+          if (!mounted || !replace) return;
+        }
+      }
+      if (!mounted) return;
+      checkWorkspace();
+      final replaceMissingLink = entry.productId != null && linked == null;
+      final draft = _draftFor(entry, linked);
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => IntakeSheet(
+          initialDraft: draft,
+          linkedProductId: linked?.id,
+          onIntake: (draft, mergeProductId) {
+            checkWorkspace();
+            return ref.read(shoppingServiceProvider).intakePurchasedEntry(
+              entry, draft,
+              mergeProductId: mergeProductId,
+              replaceMissingLink: replaceMissingLink,
+            );
+          },
+          onIntakeSuccess: (_) {
+            if (mounted) setState(() => _selectedIds.remove(entry.id));
+          },
+        ),
+      );
+    } catch (error) {
+      if (mounted) showAppSnackBar(context, SnackBar(content: Text('编辑入库失败：$error')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _intakeSelected(List<ShoppingEntry> selected) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      final checkWorkspace = _workspaceGuard();
       final inventory = await ref.read(inventoryRepositoryProvider).loadInventory();
+      checkWorkspace();
       final plans = <_IntakePlan>[];
       for (final entry in selected) {
         final linked = entry.productId == null ? null : inventory.where((item) => item.id == entry.productId).firstOrNull;
         if (entry.productId != null && linked == null) {
           throw StateError('${entry.itemName} 关联的库存商品已不存在，请单独编辑入库。');
         }
-        final draft = IntakeDraft(
-          name: linked?.name ?? entry.itemName,
-          category: linked?.category ?? entry.category ?? '其他物品',
-          quantity: entry.targetQuantity,
-          brand: linked?.brand,
-          specification: linked?.specification,
-          barcode: linked?.barcode,
-          location: linked?.location,
-          unit: linked?.unit ?? '件',
-          lowStockThreshold: linked?.lowStockThreshold ?? 1,
-        );
+        final draft = _draftFor(entry, linked);
         String? mergeId = linked?.id;
         if (mergeId == null) {
           final matches = await ref.read(inventoryServiceProvider).findMatchingProducts(draft);
           if (!mounted) return;
+          checkWorkspace();
           if (matches.isNotEmpty) {
+            final descriptions = productMatchDescriptions(matches);
             mergeId = await showDialog<String>(
               context: context,
               builder: (dialogContext) => SimpleDialog(
@@ -244,7 +305,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
                 children: [
                   ...matches.map((candidate) => SimpleDialogOption(
                     onPressed: () => Navigator.pop(dialogContext, candidate.id),
-                    child: Text('新增批次至 ${candidate.name} · ${candidate.category}'),
+                    child: Text('新增批次至 ${candidate.name} · ${descriptions[candidate.id]}'),
                   )),
                   SimpleDialogOption(
                     onPressed: () => Navigator.pop(dialogContext, '__new__'),
@@ -258,6 +319,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
               ),
             );
             if (!mounted || mergeId == null) return;
+            checkWorkspace();
             if (mergeId == '__new__') mergeId = null;
           }
         }
@@ -280,6 +342,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
       if (confirmed != true || !mounted) return;
       var count = 0;
       for (final plan in plans) {
+        checkWorkspace();
         // Commit each item separately; its stock and list removal are atomic.
         await ref.read(shoppingServiceProvider).intakePurchasedEntry(
           plan.entry, plan.draft, mergeProductId: plan.mergeId,

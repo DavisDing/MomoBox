@@ -22,37 +22,48 @@ COALESCE(app_version, ''), created_at, last_seen_at, revoked_at,
 last_sync_cursor, last_sync_at`
 
 func (r *SyncDeviceRepository) Register(ctx context.Context, device syncdevice.Device) (syncdevice.Device, error) {
-	row := r.db.QueryRowContext(ctx, `
-		INSERT INTO sync_devices
-			(id, family_id, user_id, device_name, platform, app_version,
-			 created_at, last_seen_at, last_sync_cursor, last_sync_at)
-		SELECT $1::uuid, fm.family_id, fm.user_id, $4, $5, NULLIF($6, ''),
-		       $7::timestamptz, $8::timestamptz, $9::bigint, $10::timestamptz
-		FROM family_members AS fm
-		JOIN families AS f ON f.id = fm.family_id AND f.deleted_at IS NULL
-		WHERE fm.family_id = $2::uuid
-		  AND fm.user_id = $3::uuid
-		  AND fm.deleted_at IS NULL
-		ON CONFLICT (id) DO UPDATE SET
-			device_name = EXCLUDED.device_name,
-			platform = EXCLUDED.platform,
-			app_version = EXCLUDED.app_version,
-			last_seen_at = EXCLUDED.last_seen_at
-		WHERE sync_devices.family_id = EXCLUDED.family_id
-		  AND sync_devices.user_id = EXCLUDED.user_id
-		  AND sync_devices.deleted_at IS NULL
-		  AND sync_devices.revoked_at IS NULL
-		RETURNING `+syncDeviceColumns,
-		device.ID, device.FamilyID, device.UserID, device.DeviceName, device.Platform,
-		device.AppVersion, device.CreatedAt, device.LastSeenAt, device.LastSyncCursor, device.LastSyncAt)
-	saved, err := scanSyncDevice(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return syncdevice.Device{}, syncdevice.ErrConflict
+	var saved syncdevice.Device
+	err := common.WithTx(ctx, r.db, nil, func(tx *sql.Tx) error {
+		if err := common.LockDeviceRegistration(ctx, tx, device.FamilyID, device.UserID); err != nil {
+			return err
+		}
+		row := tx.QueryRowContext(ctx, `
+			INSERT INTO sync_devices
+				(id, family_id, user_id, device_name, platform, app_version,
+				 created_at, last_seen_at, last_sync_cursor, last_sync_at)
+			SELECT $1::uuid, fm.family_id, fm.user_id, $4, $5, NULLIF($6, ''),
+			       $7::timestamptz, $8::timestamptz, $9::bigint, $10::timestamptz
+			FROM family_members AS fm
+			JOIN families AS f ON f.id = fm.family_id AND f.deleted_at IS NULL
+			WHERE fm.family_id = $2::uuid
+			  AND fm.user_id = $3::uuid
+			  AND fm.deleted_at IS NULL
+			ON CONFLICT (id) DO UPDATE SET
+				device_name = EXCLUDED.device_name,
+				platform = EXCLUDED.platform,
+				app_version = EXCLUDED.app_version,
+				last_seen_at = EXCLUDED.last_seen_at
+			WHERE sync_devices.family_id = EXCLUDED.family_id
+			  AND sync_devices.user_id = EXCLUDED.user_id
+			  AND sync_devices.deleted_at IS NULL
+			  AND sync_devices.revoked_at IS NULL
+			RETURNING `+syncDeviceColumns,
+			device.ID, device.FamilyID, device.UserID, device.DeviceName, device.Platform,
+			device.AppVersion, device.CreatedAt, device.LastSeenAt, device.LastSyncCursor, device.LastSyncAt)
+		var err error
+		saved, err = scanSyncDevice(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return syncdevice.ErrConflict
+		}
+		if common.HasSQLState(err, common.SQLStateUniqueViolation) || common.HasSQLState(err, common.SQLStateForeignKeyViolation) {
+			return syncdevice.ErrConflict
+		}
+		return err
+	})
+	if err != nil {
+		return syncdevice.Device{}, err
 	}
-	if common.HasSQLState(err, common.SQLStateUniqueViolation) || common.HasSQLState(err, common.SQLStateForeignKeyViolation) {
-		return syncdevice.Device{}, syncdevice.ErrConflict
-	}
-	return saved, err
+	return saved, nil
 }
 
 func (r *SyncDeviceRepository) Get(ctx context.Context, familyID, deviceID string) (syncdevice.Device, error) {

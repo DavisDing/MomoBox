@@ -19,6 +19,7 @@ class _Fixture {
   bool saved = false;
   Map<String, dynamic>? fusion;
   bool fusionUnavailable = false;
+  void Function()? afterLayout;
   void floor(int version, {bool revoked = false, bool hidden = false}) {
     saved = true;
     if (permissions.isEmpty) {
@@ -53,6 +54,9 @@ class _Fixture {
     requests.add(request);
     final path = request.url.path;
     if (path.endsWith('/connection-test')) {
+      if (probeError == 'RATE_LIMITED') {
+        return http.Response('', 429, headers: {'retry-after': '23'});
+      }
       if (probeError == 'HA_UNAVAILABLE') {
         return _json({'error': {'code': probeError, 'message': 'private upstream detail'}}, 503);
       }
@@ -75,7 +79,10 @@ class _Fixture {
       if (fusionUnavailable) return _json({'error':{'code':'HA_UNAVAILABLE','message':'offline'}},503);
       if (fusion != null) return _json(fusion!);
     }
-    if (path.endsWith('/layout')) return http.Response('', 204);
+    if (path.endsWith('/layout')) {
+      afterLayout?.call();
+      return http.Response('', 204);
+    }
     if (path.endsWith('/discover') && request.url.queryParameters['preview'] == 'true') {
       return _json({
         'integration_id': 'ha', 'devices': 1, 'entities': 1, 'revision': 'snapshot',
@@ -95,11 +102,12 @@ class _Fixture {
       return _json({'entities': permissions.any((p) => p['role'] == 'owner' && p['can_view'] == true) ? [entity] : []});
     }
     if (path.endsWith('/permissions')) {
-      if (request.method == 'PUT') {
-        final permission = jsonDecode(request.body) as Map<String, dynamic>;
+      if (request.method == 'POST') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
         permissions.removeWhere((p) => p['role'] == permission['role']);
         permissions.add(permission);
-        return _json(permission);
+        return http.Response('', 204);
       }
       return _json({'permissions': permissions});
     }
@@ -120,6 +128,57 @@ class _Fixture {
 }
 
 void main() {
+  test('共享布局缺少来源时仅保留管理目录，恢复后重新核对', () async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.close);
+    f.fusion!['layout'].clear();
+    f.entity['layout'] = {'group': 'old', 'name': '旧分组'};
+    final c = f.controller;
+    await c.refresh();
+    expect(c.state.entityCatalog.single.id, 'row');
+    expect(c.state.entityCatalog.single.groupId, isNull);
+    expect(c.state.entityCatalog.single.isDailyVisible, isFalse);
+    expect(c.state.devices, isEmpty);
+    expect(f.requests.where((r) => r.url.path.endsWith('/state')), isEmpty);
+    f.fusionUnavailable = true;
+    await c.refresh();
+    expect(c.state.devices, isEmpty);
+    f.fusionUnavailable = false;
+    f.floor(2);
+    await c.refresh();
+    expect(c.state.devices.single.name, '组合灯');
+    f.entity['id'] = 'replacement';
+    f.fusionUnavailable = true;
+    await c.refresh();
+    expect(c.state.devices, isEmpty);
+  });
+
+  test('同卡多路灯按各点位的授权实体回读，离线或撤权不发光', () async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.close);
+    final group = 'b' * 32;
+    f.fusion!['plan']['pins'] = [
+      {'group': group, 'point': [1, 2], 'lamp_id': 'row'},
+      {'group': group, 'point': [8, 9], 'lamp_id': 'extra'},
+    ];
+    final c = f.controller;
+    await c.refresh();
+    final home = c.state;
+    final light = home.devices.single;
+    final on = light.functions.single.copyWith(isOn: true);
+    final other = on.copyWith(id: 'ha::light.other', isOn: false);
+    final second = NasHaEntity.fromJson({...f.entity, 'id': 'extra', 'entity_id': 'light.other'})
+        .withFusion({'group': group, 'name': '组合灯'}, home.fusion!.revision);
+    final both = home.copyWith(entities: [...home.entities, second], devices: [
+      light.copyWith(isOn: false, features: [on, other]),
+    ]);
+    expect(both.litFloorPins.single.lampId, 'row');
+    expect(both.copyWith(entities: [second]).litFloorPins, isEmpty);
+    expect(both.copyWith(devices: [
+      light.copyWith(isOn: true, features: [on.copyWith(isReachable: false), other]),
+    ]).litFloorPins, isEmpty);
+  });
+
   test('Fusion 变更同步到同一张卡，失效版本不能发布，权限撤销清图', () async {
     final f = _Fixture()..floor(1);
     addTearDown(f.close);
@@ -149,6 +208,39 @@ void main() {
     await c.refresh();
     expect(c.state.fusion!.plan,isNull);
     expect(c.state.devices.single.name,'组合灯');
+  });
+
+  test('Fusion 单件发布不跨卡，保存回读必须匹配选择的原卡和发布状态', () async {
+    final f = _Fixture()..floor(1);
+    addTearDown(f.close);
+    final layout = f.fusion!['layout'] as Map;
+    layout['row']['published'] = false;
+    layout['extra'] = <String, Object>{
+      'group': 'c' * 32, 'name': '桌灯', 'area': '', 'published': false, 'hidden': false,
+    };
+    final c = f.controller;
+    await c.refresh();
+    final shared = c.state.fusion!;
+    final items = shared.apply([
+      c.state.entityCatalog.single,
+      NasHaEntity.fromJson({...f.entity, 'id': 'extra', 'entity_id': 'light.desk'}),
+    ]);
+    expect(shared.canPublish(items, batch: false), isFalse);
+    expect(shared.canPublish(items, batch: true), isTrue);
+    final selection = c.state.entityCatalog;
+    await expectLater(c.changeLayout('publish', selection, '厨房'), throwsStateError);
+    expect(f.requests.where((r) => r.method == 'PUT'), isEmpty);
+    f.afterLayout = () {
+      f.floor(2);
+      f.fusion!['layout']['row']['published'] = false;
+    };
+    await expectLater(c.changeLayout('publish', selection, '厨房', approved: true, exclusive: true),
+        throwsStateError);
+    f.afterLayout = () => f.floor(3);
+    await c.changeLayout('publish_batch', c.state.entityCatalog, '', approved: true, exclusive: true);
+    expect(c.state.entityCatalog.single.published, isTrue);
+    expect(c.state.fusion!.publicationMatches(selection, published: true, name: '其他名称'), isFalse);
+    expect(f.requests.where((r) => r.method == 'PUT'), hasLength(2));
   });
 
   testWidgets('户型页面支持横竖屏、选中、视角和撤权，查看不发命令', (tester) async {
@@ -201,6 +293,17 @@ void main() {
     expect(batch['exclusive'], isTrue);
     expect(batch['name'], isEmpty);
     expect(batch['members'].single['revision'], f.fusion!['revision']);
+  });
+
+  test('连接测试保留 NAS 指定的等待时间', () async {
+    final fixture = _Fixture()..probeError = 'RATE_LIMITED';
+    addTearDown(fixture.close);
+    final result = await fixture.controller.probeConnection(
+      baseUrl: Uri.parse('http://new.local:8123/'),
+      accessToken: 'temporary-ha-token',
+    );
+    expect(result.connected, isFalse);
+    expect(result.message, contains('23 秒'));
   });
 
   test('首次配置可先测试，不创建集成、不发现设备、不更新在线状态', () async {
@@ -298,7 +401,7 @@ void main() {
       expect(await controller.discoverEntities(plan: plan), isFalse);
       expect(fixture.discoveries, 1);
       expect(controller.state.commandError, isNotNull);
-      expect(controller.state.message ?? '', isNot(contains('实体发现完成')));
+      expect(controller.state.message ?? '', isNot(contains('目录已同步')));
       if (failure == 'catalog') expect(controller.state.catalogError, isNotNull);
     });
   }
@@ -359,7 +462,7 @@ void main() {
       expect(fixture.permissions, isEmpty);
       expect(fixture.requests.where((r) => r.url.path.endsWith('/state')), isEmpty);
       expect(controller.state.commandError, isNull);
-      await controller.updatePermission(const NasHaEntityPermission(integrationId: 'ha', entityId: 'light.kitchen', role: 'owner', canView: true, canControl: false, allowedCommands: []));
+      expect(await controller.updateDevicePermissions(const [NasHaEntityPermission(integrationId: 'ha', entityId: 'light.kitchen', entityRowId: 'row', role: 'owner', canView: true, canControl: false, allowedCommands: [])]), isTrue);
       expect(controller.state.entities, hasLength(1));
       expect(controller.state.entityStates['ha::light.kitchen']!.state, 'off');
       expect(controller.powerUnavailableReason('ha::light.kitchen', turnOn: true), isNotNull);

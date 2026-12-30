@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../inventory/calendar_date.dart';
 import 'inventory_models.dart';
+import 'product_details_patch.dart';
 
 class MealPlan {
   const MealPlan._(this.dish, this.ingredients, {this.meals = const []});
@@ -407,47 +408,43 @@ class MealAssessment {
     for (final line in lines)
       [
         line.product?.id,
+        if (line.product case final product?) ...[
+          ProductDetailsPatch.snapshot(product),
+          product.unit,
+          for (final batch in product.batches)
+            [batch.id, batch.remainingQuantity, batch.isDiscarded,
+              batch.expiryDate?.toIso8601String()],
+        ],
         line.name,
         line.available,
         line.needsReview,
         line.toBuy,
         for (final entry in line.pendingEntries)
-          [entry.id, entry.productId, entry.targetQuantity],
+          [entry.id, entry.productId, entry.targetQuantity,
+            entry.itemName, entry.category, entry.reason],
       ],
   ]);
 
-  List<String> get purchaseLabels {
-    final productsByName = <String, List<InventoryItem>>{};
-    for (final product in _inventory) {
-      productsByName
-          .putIfAbsent(MealPlan._key(product.name), () => [])
-          .add(product);
-    }
-    final labels = <String>[];
-    for (final line in purchases) {
-      final title = '${line.name} × ${line.toBuy} 件';
-      final product = line.product;
-      final sameName = productsByName[MealPlan._key(line.name)];
-      if (product == null || sameName == null || sameName.length < 2) {
-        labels.add(title);
-        continue;
-      }
-      final details = _purchaseProductDetails(product);
-      final duplicateDetails = sameName.any(
-        (other) =>
-            other.id != product.id && _purchaseProductDetails(other) == details,
-      );
-      labels.add(
-        '$title\n$details'
-        '${duplicateDetails ? ' · 物品 ID ${product.id}' : ''}',
-      );
-    }
-    return labels;
+  static String purchaseDetails(InventoryItem? product, List<InventoryItem> inventory) {
+    if (product == null) return '';
+    final name = MealPlan._key(product.name);
+    final others = inventory.where((item) =>
+        item.id != product.id && MealPlan._key(item.name) == name);
+    if (others.isEmpty) return '';
+    final details = _purchaseProductDetails(product);
+    final ambiguous = others.any((item) => _purchaseProductDetails(item) == details);
+    return ambiguous ? '$details · 物品 ID ${product.id}' : details;
   }
+
+  List<String> get purchaseLabels => purchases.map((line) {
+    final details = purchaseDetails(line.product, _inventory);
+    final title = '${line.name} × ${line.toBuy} 件';
+    return details.isEmpty ? title : '$title\n$details';
+  }).toList();
 
   String get purchaseReview => ['为「$dish」加入采购清单', ...purchaseLabels].join('\n');
 
-  String _purchaseProductDetails(InventoryItem product) {
+  static String _purchaseProductDetails(InventoryItem product) {
     final batch = product.nearestDatedBatch;
     return [
       ...[
@@ -468,11 +465,16 @@ class MealAssessment {
     ].join(' · ');
   }
 
+  String _restockLabel(MealStockLine line) {
+    final details = purchaseDetails(line.product, _inventory);
+    return _escape(details.isEmpty ? line.name : '${line.name}（$details）');
+  }
+
   String get restockMarkdown => [
     '### ${_escape(dish)}',
     '用过去 30 天的消耗推算 7 天用量，并参考低库存阈值。已扣除可用库存和待购数量。',
     for (final line in purchases)
-      '- ${_escape(line.name)}：建议买 ${line.toBuy} 件，可用 ${line.available} 件，'
+      '- ${_restockLabel(line)}：建议买 ${line.toBuy} 件，可用 ${line.available} 件，'
           '待购 ${line.pending} 件，${_escape(line.ingredient.amount)}',
     if (purchases.isEmpty) '现有采购清单已覆盖这些补货需求。',
   ].join('\n\n');

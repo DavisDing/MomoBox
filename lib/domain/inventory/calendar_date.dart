@@ -34,6 +34,12 @@ class CalendarDate {
     return DateTime(familyNow.year, familyNow.month, familyNow.day);
   }
 
+  /// Instant at the start of a calendar date in the selected time zone.
+  static DateTime startOfDay(DateTime date, {String? timeZone}) {
+    if (timeZone == null) return DateTime(date.year, date.month, date.day);
+    return tz.TZDateTime(_location(timeZone), date.year, date.month, date.day);
+  }
+
   /// Calendar midnight may be 23 or 25 elapsed hours away across DST.
   static Duration untilNextDay({String? timeZone, DateTime? instant}) {
     final now = instant ?? DateTime.now();

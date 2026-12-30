@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:momo_box/data/repositories/sync_workspace_repository.dart';
+import 'package:momo_box/domain/models/inventory_models.dart';
 import 'package:momo_box/domain/models/recognition_models.dart';
 import 'package:momo_box/presentation/controllers/providers.dart';
 import 'package:momo_box/presentation/widgets/intake_sheet.dart';
@@ -11,6 +13,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(ProviderScope(
       overrides: [
+        syncWorkspaceIdentityProvider.overrideWithValue(null),
         mediaAssetsProvider.overrideWith((ref, target) => Stream.value(<MediaAsset>[])),
       ],
       child: MaterialApp(home: Scaffold(body: const IntakeSheet(
@@ -44,10 +47,13 @@ void main() {
       final observedIds = <String>[];
       final assetsByDraft = <String, List<MediaAsset>>{};
 
-      Future<void> open(IntakeSheet sheet) async {
+      Future<void> open(IntakeSheet sheet, {String family = 'home-a'}) async {
         await tester.pumpWidget(ProviderScope(
           key: UniqueKey(),
           overrides: [
+            syncWorkspaceIdentityProvider.overrideWithValue(SyncWorkspaceIdentity(
+              endpoint: 'https://nas.example', userId: 'user', familyId: family,
+            )),
             mediaAssetsProvider.overrideWith((ref, target) {
               observedIds.add(target.entityId);
               return Stream.value(assetsByDraft[target.entityId] ?? <MediaAsset>[]);
@@ -71,6 +77,12 @@ void main() {
       )];
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+      await open(const IntakeSheet(initialDraft: IntakeDraft(
+        name: '独立采购项', category: '食品生鲜', quantity: 2,
+      )));
+      expect(observedIds.last, isNot(originalId));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await open(const IntakeSheet());
       expect(observedIds.last, originalId);
       final container = ProviderScope.containerOf(tester.element(find.byType(IntakeSheet)));
@@ -80,6 +92,11 @@ void main() {
       expect(restored.single.id, 'photo');
       expect(restored.single.ocrText, '已保存在草稿的 OCR 文本');
       if (name.isNotEmpty) expect(find.text(name), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await open(const IntakeSheet(), family: 'home-b');
+      expect(observedIds.last, isNot(originalId));
+      if (name.isNotEmpty) expect(find.text(name), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });

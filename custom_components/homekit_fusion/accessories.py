@@ -143,7 +143,7 @@ def read_value(hass, config, slot, key, state, previous):
         raw = number(state.attributes.get("brightness"))
         if not 0 <= raw <= 255:
             raise ValueError
-        return round(raw / 255 * 100)
+        return max(1, round(raw / 255 * 100)) if raw else 0
     if key == "On":
         if state.state not in ("off", "on"):
             raise ValueError

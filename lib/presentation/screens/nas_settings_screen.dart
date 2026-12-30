@@ -12,6 +12,7 @@ import '../widgets/momo_components.dart';
 import '../widgets/momo_floating_dock.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/nas_auth_dialog.dart';
+import '../widgets/nas_family_members.dart';
 
 class NasSettingsScreen extends ConsumerStatefulWidget {
   const NasSettingsScreen({super.key}) : setupFeedback = null;
@@ -75,7 +76,6 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
           .read(nasConnectionProvider.notifier)
           .refresh(
             serverUrl: _serverUrlController.text,
-            familyCode: _familyCodeController.text,
           );
       if (!mounted) return;
       final connection = ref.read(nasConnectionProvider);
@@ -121,19 +121,38 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
     );
     if (success != true || !mounted) return;
     final account = ref.read(nasAccountProvider);
-    showAppSnackBar(context, SnackBar(content: Text(
-      account.family.hasFamily ? 'NAS 账号已登录，正在自动准备同步。' : 'NAS 账号已登录，正在连接家庭。',
-    )));
+    if (account.family.hasFamily || account.family.status == NasFamilyStatus.joinPending) {
+      _familyCodeController.clear();
+    }
+    final message = switch (account.family.status) {
+      NasFamilyStatus.joinPending => '申请已提交，等待家庭创建人或管理员审核。',
+      NasFamilyStatus.joinRejected => '申请未通过，可填写有效邀请码重新申请。',
+      NasFamilyStatus.available => 'NAS 账号已登录，正在自动准备同步。',
+      _ => 'NAS 账号已登录，正在连接家庭。',
+    };
+    showAppSnackBar(context, SnackBar(content: Text(message)));
   }
 
   Future<void> _joinFamily() async {
+    final connection = ref.read(nasConnectionProvider);
+    if (!connection.isConnected ||
+        NasConnectionService.normalizeServerUrl(_serverUrlController.text) != connection.serverUrl) {
+      showAppSnackBar(context, const SnackBar(content: Text('请先测试并保存当前 NAS 地址。')));
+      return;
+    }
     final code = _familyCodeController.text.trim();
     if (code.isEmpty) {
       showAppSnackBar(context, const SnackBar(content: Text('请先填写邀请码。')));
       return;
     }
     await ref.read(nasAccountProvider.notifier).joinFamily(code);
-    if (mounted) _showFamilyResult();
+    if (!mounted) return;
+    if (ref.read(nasAccountProvider).family.status == NasFamilyStatus.joinPending) {
+      _familyCodeController.clear();
+      showAppSnackBar(context, const SnackBar(content: Text('申请已提交，等待家庭创建人或管理员审核。')));
+      return;
+    }
+    _showFamilyResult();
   }
 
   void _showFamilyResult() {
@@ -142,7 +161,8 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
       context,
       SnackBar(
         content: Text(
-          account.family.errorMessage ??
+          account.family.managementErrorMessage ??
+              account.family.errorMessage ??
               account.errorMessage ??
               (account.family.hasFamily ? '家庭已更新。' : '家庭操作未完成。'),
         ),
@@ -152,8 +172,9 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
 
   Future<void> _createInvite() async {
     final invite = await ref.read(nasAccountProvider.notifier).createInvite();
-    if (!mounted || invite == null) {
-      if (mounted) _showFamilyResult();
+    if (!mounted) return;
+    if (invite == null) {
+      _showFamilyResult();
       return;
     }
     await showDialog<void>(
@@ -161,7 +182,7 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('家庭邀请码'),
         content: SelectableText(
-          '邀请码：${invite.code}\n\n有效期至：${_formatDateTime(invite.expiresAt)}\n剩余次数：${invite.remainingUses}',
+          '邀请码：${invite.code}\n\n有效期至：${_formatDateTime(invite.expiresAt)}\n剩余申请次数：${invite.remainingUses}\n申请提交后，请在家庭与邀请码中审核。',
         ),
         actions: [
           TextButton(
@@ -251,7 +272,6 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
 
     if (!_controllersInitialized && connection.serverUrl.isNotEmpty) {
       _serverUrlController.text = connection.serverUrl;
-      _familyCodeController.text = connection.familyCode;
       _controllersInitialized = true;
     }
 
@@ -362,14 +382,14 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
             TextField(
               controller: _familyCodeController,
               decoration: const InputDecoration(
-                labelText: '邀请码（用于加入家庭，可选）',
+                labelText: '家庭邀请码（首次创建无需填写）',
                 hintText: '如 MOMO-FAMILY-888',
                 prefixIcon: Icon(Icons.group_work_outlined),
               ),
             ),
             const SizedBox(height: 6),
             Text(
-              '连接 NAS 并登录后自动接入家庭和同步。首次使用者创建家庭，后续成员须填写邀请码。账号凭据由安全存储管理。',
+              '首次使用者登录后自动创建家庭。其他人凭邀请码申请，家庭创建人或管理员批准后自动接入。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -430,11 +450,14 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: isBusy || !canUseAccount ? null : () => ref.read(nasAccountProvider.notifier).refreshFamilyAndDevices(),
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('刷新家庭与设备'),
-                  ),
+                  if (account.family.status != NasFamilyStatus.joinPending &&
+                      account.family.status != NasFamilyStatus.joinRejected)
+                    OutlinedButton.icon(
+                      onPressed: isBusy || !canUseAccount || account.family.managementBusy
+                          ? null : ref.read(nasAccountProvider.notifier).refreshFamilyAndDevices,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('刷新家庭与设备'),
+                    ),
                   TextButton.icon(
                     onPressed: isBusy ? null : () => ref.read(nasAccountProvider.notifier).logout(),
                     icon: const Icon(Icons.logout, size: 18),
@@ -485,7 +508,10 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
     NasAccountState account,
   ) {
     final family = account.family;
-    final isLoading = family.status == NasFamilyStatus.loading;
+    final isLoading = account.isLoading || family.managementBusy;
+    final pending = family.status == NasFamilyStatus.joinPending;
+    final rejected = family.status == NasFamilyStatus.joinRejected;
+    final controller = ref.read(nasAccountProvider.notifier);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -502,49 +528,64 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
             if (family.hasFamily) ...[
               Text(family.current!.family.name, style: const TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 4),
-              Text('角色：${family.current!.membership.role} · 成员：${family.members.length} 人', style: const TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey)),
-              if (family.members.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                ...family.members.map(
-                  (member) => ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.person_outline, size: 20),
-                    title: Text(member.nickname),
-                    subtitle: Text('${member.email} · ${member.role}'),
-                  ),
-                ),
-              ],
+              Text(
+                '角色：${familyRoleName(family.current!.membership.role)} · 成员：${family.members.length} 人',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              NasFamilyMembers(
+                key: ValueKey((account.auth.user?.id, family.familyId, family.canManage)),
+              ),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  FilledButton.icon(
-                    onPressed: isLoading ? null : _createInvite,
-                    icon: const Icon(Icons.qr_code_2, size: 18),
-                    label: const Text('生成邀请码'),
-                  ),
+                  if (family.canManage)
+                    FilledButton.icon(
+                      onPressed: isLoading ? null : _createInvite,
+                      icon: const Icon(Icons.qr_code_2, size: 18),
+                      label: const Text('生成邀请码'),
+                    ),
                   OutlinedButton.icon(
-                    onPressed: isLoading ? null : () => ref.read(nasAccountProvider.notifier).refreshFamilyAndDevices(),
+                    onPressed: isLoading ? null : controller.refreshFamilyManagement,
                     icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('刷新成员'),
+                    label: Text(family.canManage ? '刷新成员与申请' : '刷新成员'),
                   ),
                 ],
               ),
-            ] else ...[
-              const Text('首次使用者将自动创建家庭；此 NAS 已有家庭时，请填写创建者提供的邀请码加入。', style: TextStyle(fontSize: MomoTextSize.caption)),
-              const SizedBox(height: 10),
+            ] else if (pending || rejected) ...[
+              Text(pending
+                  ? '申请已提交，等待家庭创建人或管理员审核。'
+                  : '申请未通过，请填写有效邀请码重新申请。'),
               Wrap(
                 spacing: 8,
-                runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
-                    onPressed: isLoading ? null : _joinFamily,
-                    icon: const Icon(Icons.group_add_outlined, size: 18),
-                    label: const Text('使用邀请码加入'),
+                    onPressed: isLoading ? null : controller.refreshJoinStatus,
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('刷新申请状态'),
                   ),
+                  if (rejected)
+                    FilledButton(
+                      onPressed: isLoading ? null : _joinFamily,
+                      child: const Text('重新申请'),
+                    ),
                 ],
               ),
+            ] else if (!isLoading && family.status != NasFamilyStatus.error) ...[
+              const Text('已有家庭请向创建人或管理员索取邀请码。'),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _joinFamily,
+                icon: const Icon(Icons.group_add_outlined, size: 18),
+                label: const Text('申请加入家庭'),
+              ),
+            ],
+            if (family.managementErrorMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(family.managementErrorMessage!, style: TextStyle(
+                color: Theme.of(context).colorScheme.error,
+              )),
             ],
             if (family.errorMessage != null) ...[
               const SizedBox(height: 8),
@@ -629,7 +670,7 @@ class _NasSettingsScreenState extends ConsumerState<NasSettingsScreen> {
             const Text('当前接入范围', style: TextStyle(fontWeight: FontWeight.bold, fontSize: MomoTextSize.body)),
             const SizedBox(height: 6),
             Text(
-              '登录后自动准备设备和家庭数据。日常同步无需配置；断网时可以查看已缓存资料，恢复连接后自动同步。HA 可选，AI 服务由 NAS 部署者配置。',
+              '加入家庭后自动准备设备和家庭数据。日常同步无需配置；断网时可以查看已缓存资料，恢复连接后自动同步。HA 可选，AI 服务由 NAS 部署者配置。',
               style: TextStyle(fontSize: MomoTextSize.caption, height: 1.5, color: Theme.of(context).textTheme.bodySmall?.color),
             ),
             if (state.message != null) ...[

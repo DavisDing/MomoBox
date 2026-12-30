@@ -817,8 +817,10 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
         canControl: control && available.isNotEmpty,
         allowedCommands: control ? available : const [],
       ));
-      preview.add('${entity.name} · ${control && available.isNotEmpty
-          ? available.map(_commandLabel).join('、') : '查看状态'}');
+      preview.add('${entity.name} · ${[
+        '查看状态',
+        if (control) ...available.map(_commandLabel),
+      ].join('、')}');
     }
     if (patches.isEmpty) return;
     if (patches.length > 150) {
@@ -932,7 +934,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final remoteState = _stateFor(state, entity);
     final key = '${entity.integrationId}::${entity.entityId}';
     final stale = state.staleEntityIds.contains(key);
-    final denied = entity.isControllable && state.accessDeniedEntityIds.contains(key) &&
+    final denied = stale && state.accessDeniedEntityIds.contains(key) &&
         permission?.userId == ref.read(nasAccountProvider).auth.user?.id;
     final currentState = remoteState?.state ?? entity.currentState;
     final status = currentState == null
@@ -1136,7 +1138,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
               '• Home Assistant 长期访问令牌只提交给已登录的 NAS，并由 NAS 保存；本页面不会显示已保存的令牌。\n'
               '• 实体控制必须同时经过 NAS 权限和 typed command 白名单，客户端不会发送 raw service_data。\n'
               '• Home Assistant 离线、状态过期或权限不足时，页面会明确显示状态，不会伪造在线或执行成功。\n'
-              '• 场景、脚本、洗衣机事件和库存自动扣减目前没有接入本页面。',
+              '• 这里设置 MomoBox 的查看和控制权限。Apple 家庭的发布范围在设备组合中单独管理。',
               style: TextStyle(fontSize: MomoTextSize.caption, height: 1.5, color: Colors.grey),
             ),
           ],

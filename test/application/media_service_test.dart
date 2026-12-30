@@ -64,6 +64,25 @@ void main() {
    assertWritable:()=>throw StateError('read only'));
   await expectLater(h.attach(service:readOnly),throwsStateError);
   expect(await h.storage.existingPaths(),isEmpty);expect(await h.repository.loadAllActive(),isEmpty);
+  final asset = await h.seed('existing');
+  await expectLater(readOnly.runOcr(asset), throwsStateError);
+  expect((await h.repository.loadAllActive()).single.ocrText, isNull);
+ });
+ test('loss of write access while copying an image removes the uncommitted file', () async {
+  final h = await _Harness.create();
+  final gate = h.gate();
+  h.storage.storeGate = gate;
+  var online = true;
+  final service = MediaService(h.repository, h.storage, backend: h.backend,
+    assertWritable: () { if (!online) throw StateError('read only'); });
+  final save = expectLater(h.attach(service: service), throwsStateError);
+  await gate.entered.future;
+  online = false;
+  gate.release();
+  await save;
+  expect(await h.storage.existingPaths(), isEmpty);
+  expect(await h.repository.loadAllActive(), isEmpty);
+  expect(h.backend.uploads, 0);
  });
  test('NAS deletion intent precedes local cache removal',() async {
   final h=await _Harness.create();final asset=await h.seed('delete');await h.service.delete(asset);

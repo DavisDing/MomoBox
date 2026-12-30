@@ -17,7 +17,7 @@
 
 在同一YAML的environment中填写AI_ENDPOINT（NAS可达的网关base URL，如http://litellm:4000/v1）、AI_API_KEY（网关虚拟Key）即可。AI_MODEL可留空，自动获取模型并在App选择；需要固定默认模型时再填写。AI_MODELS可留空自动读取/models，也可填写逗号分隔的允许模型别名；AI_PROTOCOL默认auto。AI_ENDPOINT 和 AI_API_KEY 默认为空，可按需启用。更改后重建后端容器；App助手中选择NAS提供的模型，不再填写手机AI密钥。
 
-使用同一 Release 的 App 与 NAS 镜像。HA 按需在 App 配置。首账号自动创建家庭，后续成员填写 NAS 地址、邀请码和账号资料加入，设备和同步自动准备。
+使用同一 Release 的 App 与 NAS 镜像。HA 按需在 App 配置。首账号自动创建家庭，后续成员填写 NAS 地址、邀请码和账号资料提交申请，创建人或管理员批准后自动准备设备和同步。
 
 ## 密钥自动管理
 

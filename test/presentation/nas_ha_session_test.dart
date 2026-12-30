@@ -28,9 +28,9 @@ http.Response _auth(String suffix) => _json({
   'expires_in': 900,
 });
 
-http.Response _family(String id) => _json({
+http.Response _family(String id, {String userId = 'user-a'}) => _json({
   'family': {'id': id, 'name': '家庭', 'created_at': '2026-10-22T00:00:00Z'},
-  'membership': {'family_id': id, 'role': 'owner'},
+  'membership': {'family_id': id, 'user_id': userId, 'role': 'owner'},
 });
 
 http.Response _deviceList() => _json({
@@ -142,7 +142,9 @@ void main() {
             expect(request.headers['Authorization'], 'Bearer access-b');
             return _json({'integrations': []});
           }
-          if (request.url.path.endsWith('/families/current')) return _family('family-a');
+          if (request.url.path.endsWith('/families/current')) {
+            return _family('family-a', userId: isOld ? 'user-a' : 'user-b');
+          }
           if (request.url.path.endsWith('/families/members')) return _json({'members': []});
           if (request.url.path.endsWith('/devices')) return _deviceList();
           return _json({}, 404);
@@ -185,6 +187,7 @@ void main() {
     final release = Completer<http.Response>();
     var refreshCalls = 0;
     var haRequests = 0;
+    var currentFamily = 'family-a';
     final controller = NasAccountController(
       settings: settings, connection: connection, credentials: NasCredentialsService(),
       apiClientFactory: (url) => NasApiClient(url, client: MockClient((request) async {
@@ -194,8 +197,7 @@ void main() {
           refreshCalls++;
           return _auth('rotated');
         }
-        if (request.url.path.endsWith('/families/current')) return _family('family-a');
-        if (request.url.path.endsWith('/families/join')) return _family('family-b');
+        if (request.url.path.endsWith('/families/current')) return _family(currentFamily);
         if (request.url.path.endsWith('/families/members')) return _json({'members': []});
         if (request.url.path.endsWith('/devices')) return _deviceList();
         if (request.url.path.endsWith('/home-assistant/integrations')) {
@@ -218,11 +220,14 @@ void main() {
     addTearDown(oldRepository.close);
     final rejected = expectLater(oldRepository.listIntegrations(), throwsA(isA<NasApiError>()));
     await entered.future;
-    await controller.joinFamily('invite-code');
+    // Change the authoritative scope. A member cannot switch families by
+    // presenting an invitation, and a stale HA response must still be dropped.
+    currentFamily = 'family-b';
+    await controller.refreshSession();
     expect(controller.state.family.familyId, 'family-b');
     release.complete(_json({}, 401));
     await rejected;
-    expect(refreshCalls, 1); // Explicit refresh after joining the new family.
+    expect(refreshCalls, 1); // Only the explicit refresh, never the late HA response.
     expect(haRequests, 1);
     await expectLater(oldRepository.listIntegrations(), throwsA(isA<NasApiError>()));
     expect(haRequests, 1);

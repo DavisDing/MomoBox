@@ -691,8 +691,7 @@ class InventoryRepository {
       await (_database.update(_database.products)
             ..where((product) => product.id.equals(batch.productId)))
           .write(ProductsCompanion(updatedAt: Value(now)));
-      // 已经耗尽的批次没有实际库存变动；不要写入 quantity = 0，
-      // 因为备份格式和库存流水约束都明确禁止零数量 movement。
+      // 耗尽批次只提交报废状态，零数量审计记录由 NAS 历史同步带回。
       if (batch.remainingQuantity > 0) {
         await _insertMovement(
           operationId: operationId,
@@ -943,8 +942,9 @@ class InventoryRepository {
       final isDiscarded = statusDiscarded ?? explicitDiscarded ?? existing?.isDiscarded ?? false;
       final quantity = _intValue(payload, const ['quantity', 'current_quantity', 'remaining_quantity']);
       final initialQuantity = _intValue(payload, const ['initial_quantity', 'initialQuantity']);
-      if (applyQuantity && initialQuantity != null &&
-          (initialQuantity < 0 || quantity == null || quantity > initialQuantity)) {
+      if (initialQuantity != null &&
+          (initialQuantity < 0 || (applyQuantity && quantity == null) ||
+              (quantity != null && (quantity < 0 || quantity > initialQuantity)))) {
         throw const FormatException(
           'product_batches quantity must not exceed initial_quantity',
         );
@@ -991,10 +991,15 @@ class InventoryRepository {
         final command = _stringValue(payload, 'command');
         // Local intake and replenishment already updated the batch. Install
         // the NAS total instead of counting the acknowledged delta again.
-        final nextInitial = initialQuantity ??
+        var nextInitial = initialQuantity ??
             (authoritativeSnapshot && quantity! > existing.initialQuantity
                 ? quantity
                 : null);
+        // The batch creation echo can still report zero while the local
+        // restock is pending. A metadata update may only raise the total.
+        if (!applyQuantity && nextInitial != null && nextInitial < existing.initialQuantity) {
+          nextInitial = null;
+        }
         await (_database.update(_database.productBatches)
               ..where((batch) => batch.id.equals(batchId)))
             .write(

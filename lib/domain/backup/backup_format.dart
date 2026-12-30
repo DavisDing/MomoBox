@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import '../inventory/calendar_date.dart';
+import '../inventory/stock_movement_rules.dart';
+
 class BackupFormat {
   static const formatName = 'momobox-backup';
   static const supportedVersion = 3;
@@ -17,11 +20,11 @@ class BackupFormat {
   /// UI wording and optional export metadata describe a core-data backup,
   /// not a portable file archive. Old parsers ignore this extra header field.
   static const scopeDescription =
-      '核心 JSON 备份包含商品、批次、库存变动、采购清单、提醒记录、条码缓存及用户业务配置'
-      '（含家务和 AI 聊天）；不包含图片、说明书文件、媒体 OCR 文本、凭据、NAS 绑定、同步状态、'
-      'NAS 独立历史归档或首次导入计划与回执。NAS 归档需从原 NAS 另行恢复。';
+      '核心 JSON 备份包含商品、批次、库存变动、采购清单、提醒确认记录、条码缓存及可迁移业务设置'
+      '（含家务和 AI 聊天）；不包含图片、说明书文件、媒体 OCR 文本、系统安全存储凭据、NAS 与 HA 绑定、同步状态、'
+      'NAS 独立历史归档或首次导入计划与回执。核心 JSON 不能替代 NAS 灾备。';
   static const privacyDescription =
-      '备份 JSON 和 AI 聊天历史可能包含个人信息；请保存在可信位置。'
+      '备份 JSON 未加密，业务文本未匿名化。文件可能包含个人信息和 AI 聊天历史，请保存在可信位置。'
       '备份与恢复均在本地进行，无需上传文件。';
   static const restoreDescription =
       '导入只补充缺失的核心记录，不覆盖已有数据，也不删除或替换当前设备身份与同步状态。'
@@ -230,10 +233,11 @@ class BackupFormat {
       return _sensitiveQueryParameters.contains(normalized) ||
           _credentialField.hasMatch(normalized);
     });
-    if (uri.userInfo.isEmpty && query.length == uri.queryParametersAll.length) {
+    if (!uri.hasFragment && uri.userInfo.isEmpty && query.length == uri.queryParametersAll.length) {
       return endpoint;
     }
     final sanitized = uri
+        .removeFragment()
         .replace(userInfo: '', queryParameters: query)
         .toString()
         // Barcode profiles substitute this literal template before requesting.
@@ -307,6 +311,18 @@ class BackupFormat {
     'barcode_lookup_cache': ['fetched_at', 'expires_at'],
   };
 
+  // DateTime.parse normalizes e.g. February 30. Check the source calendar
+  // fields before applying an offset, which can change the UTC date.
+  static bool _validDate(String value) {
+    if (value.length < 10 || DateTime.tryParse(value) == null) return false;
+    try {
+      CalendarDate.decode(value.substring(0, 10));
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   static Map<String, dynamic> parse(String content) {
     Object? decoded;
     try {
@@ -326,7 +342,7 @@ class BackupFormat {
     }
     final exportedAt = decoded['exported_at'];
     if (exportedAt != null &&
-        (exportedAt is! String || DateTime.tryParse(exportedAt) == null)) {
+        (exportedAt is! String || !_validDate(exportedAt))) {
       throw const FormatException('备份头中的 "exported_at" 必须是 ISO 8601 日期时间。');
     }
     final document = Map<String, dynamic>.from(decoded);
@@ -402,7 +418,7 @@ class BackupFormat {
     }
     for (final field in _dateFields[section]!) {
       final value = record[field];
-      if (value != null && (value is! String || DateTime.tryParse(value) == null)) {
+      if (value != null && (value is! String || !_validDate(value))) {
         _recordError(section, index, '“$field”必须是 ISO 8601 日期时间或 null。');
       }
     }
@@ -434,11 +450,8 @@ class BackupFormat {
         }
       case 'stock_movements':
         final quantity = record['quantity'] as int;
-        final type = record['type'];
-        if ((quantity == 0 && type != 'discard') ||
-            (const {'consume', 'discard'}.contains(type) && quantity > 0) ||
-            (type == 'intake' && quantity < 0)) {
-          _recordError(section, index, '流水数量符号与类型不一致。');
+        if (!isValidStockMovement(record['type'] as String, quantity)) {
+          _recordError(section, index, '流水类型未知或数量符号与类型不一致。');
         }
       case 'shopping_entries':
         if ((record['target_quantity'] as int) < 1) {

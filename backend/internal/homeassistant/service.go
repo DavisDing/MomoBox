@@ -199,7 +199,7 @@ func (s *Service) integrationWithToken(ctx context.Context, familyID, integratio
 	if err != nil {
 		return Integration{}, "", err
 	}
-	if integration.FamilyID != familyID {
+	if integration.FamilyID != familyID || integration.ID != integrationID {
 		return Integration{}, "", businessError(CodeNotFound, "Home Assistant integration was not found", nil)
 	}
 	if err := ValidateBaseURL(integration.BaseURL); err != nil {
@@ -508,7 +508,17 @@ func (s *Service) ListEntities(ctx context.Context, actor Actor, integrationID s
 		}
 		result = append(result, entityDTO(entity))
 	}
+	if !actor.Role.CanManageIntegration() {
+		protectLayoutNames(actor.FamilyID, entities, result)
+	}
 	return result, nil
+}
+
+func sameActiveConnection(current, original Integration) bool {
+	return current.ID == original.ID && current.FamilyID == original.FamilyID &&
+		current.Enabled && current.Status != IntegrationDisabled && current.BaseURL == original.BaseURL &&
+		current.KeyVersion == original.KeyVersion &&
+		bytes.Equal(current.AccessTokenCiphertext, original.AccessTokenCiphertext)
 }
 
 func (s *Service) GetState(ctx context.Context, actor Actor, integrationID, entityID string) (StateDTO, error) {
@@ -524,15 +534,11 @@ func (s *Service) GetState(ctx context.Context, actor Actor, integrationID, enti
 	if err := validateEntityID(entityID); err != nil {
 		return StateDTO{}, err
 	}
-	integration, err := s.Integrations.Get(ctx, actor.FamilyID, integrationID)
-	if err != nil {
-		return StateDTO{}, err
-	}
 	entity, err := s.Entities.Get(ctx, actor.FamilyID, integrationID, entityID)
 	if err != nil {
 		return StateDTO{}, err
 	}
-	if integration.FamilyID != actor.FamilyID || entity.FamilyID != actor.FamilyID || entity.IntegrationID != integrationID {
+	if entity.FamilyID != actor.FamilyID || entity.IntegrationID != integrationID || entity.EntityID != entityID {
 		return StateDTO{}, businessError(CodeNotFound, "Home Assistant entity was not found", nil)
 	}
 	permission, err := s.Permissions.Get(ctx, actor.FamilyID, entity.IntegrationID, entity.EntityID, actor.Role, actor.UserID)
@@ -549,6 +555,23 @@ func (s *Service) GetState(ctx context.Context, actor Actor, integrationID, enti
 	state, err := s.Client.GetState(ctx, integration.BaseURL, token, entity)
 	if err != nil {
 		return StateDTO{}, businessError(CodeIntegrationUnavailable, "Home Assistant state could not be read", err)
+	}
+	// A read can span a rediscovery, connection replacement or personal denial.
+	// Do not return the old reading even if the HA address is still in use.
+	current, rowErr := s.Entities.Get(ctx, actor.FamilyID, integrationID, entityID)
+	connection, connErr := s.Integrations.Get(ctx, actor.FamilyID, integrationID)
+	grant, grantErr := s.Permissions.Get(ctx, actor.FamilyID, integrationID, entityID, actor.Role, actor.UserID)
+	for _, err := range []error{rowErr, connErr, grantErr} {
+		if err != nil && !isNotFound(err) {
+			return StateDTO{}, err
+		}
+	}
+	if rowErr != nil || connErr != nil || grantErr != nil || state.EntityID != entityID ||
+		current.ID != entity.ID || current.EntityID != entityID || current.Domain != entity.Domain ||
+		current.FamilyID != actor.FamilyID || current.IntegrationID != integrationID ||
+		current.Source != entity.Source || !current.IsVisible || !sameActiveConnection(connection, integration) ||
+		!grant.appliesTo(actor, current) || !grant.CanView {
+		return StateDTO{}, businessError(CodeForbidden, "Home Assistant target or authorization changed, refresh and retry", nil)
 	}
 	return *stateDTO(&state), nil
 }
@@ -637,10 +660,7 @@ func (s *Service) ExecuteCommand(ctx context.Context, actor Actor, integrationID
 		!commandAllowedForEntity(current, req.Command, req.Parameters) ||
 		!grant.CanView || !grant.CanControl || !commandInPermission(req.Command, grant.AllowedCommands) ||
 		!grant.appliesTo(actor, entity) ||
-		connection.ID != integration.ID || connection.FamilyID != actor.FamilyID ||
-		!connection.Enabled || connection.Status == IntegrationDisabled || connection.BaseURL != integration.BaseURL ||
-		connection.KeyVersion != integration.KeyVersion ||
-		!bytes.Equal(connection.AccessTokenCiphertext, integration.AccessTokenCiphertext) ||
+		!sameActiveConnection(connection, integration) ||
 		!validCommandState(live, entity, s.now()) {
 		if auditErr := s.appendAudit(ctx, actor, entity, req, AuditDenied, string(CodeForbidden)); auditErr != nil {
 			return CommandDTO{}, auditErr

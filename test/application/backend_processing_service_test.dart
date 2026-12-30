@@ -96,6 +96,23 @@ void main() {
     expect(await db.select(db.appSettings).get(), isEmpty);
   });
 
+  test('history cursor cannot skip missing records or end before its watermark', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    var next = 5;
+    final api = NasSyncApi('https://nas.example', accessToken: 'test',
+      client: MockClient((_) async => http.Response(jsonEncode({
+        'records': [], 'next_cursor': next, 'until': 5, 'has_more': false,
+      }), 200)));
+    addTearDown(api.close);
+    final service = BackendProcessingService(db, MediaRepository(db), MediaStorageService(),
+        resolveApi: () async => api, scopeId: () => 'family');
+    await expectLater(service.syncHistory(api), throwsFormatException);
+    next = 0;
+    await expectLater(service.syncHistory(api), throwsFormatException);
+    expect(await db.select(db.appSettings).get(), isEmpty);
+  });
+
   test('one missing local image does not prevent the next image from uploading', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory()); addTearDown(db.close);
     final dir = await Directory.systemTemp.createTemp('audit-media-'); addTearDown(() => dir.delete(recursive:true));
@@ -246,6 +263,43 @@ void main() {
       addTearDown(api.close);
       backend = createBackend();
       media = MediaService(repository, storage, backend: backend);
+    });
+
+    test('malformed media metadata prevents every deletion and cursor update on the page', () async {
+      final asset = await seed(1);
+      for (final invalid in [
+        {'deleted_at': false},
+        {'entity_id': ''},
+        {'media_type': 'unknown'},
+        {'sha256': null},
+        {'created_at': 'invalid'},
+        {'size_bytes': 0},
+      ]) {
+        respond = (_) async => _mediaPage([
+          _mediaRow(1, deleted: true),
+          {..._mediaRow(2, deleted: true), ...invalid},
+        ], 2);
+        await expectLater(backend.refreshProducts(api), throwsFormatException);
+        expect(await stateOf(asset.id), 'synced');
+        expect(await File(asset.localPath).exists(), isTrue);
+        expect(await db.select(db.appSettings).get(), isEmpty);
+      }
+    });
+
+    test('download with a different source hash is not cached', () async {
+      final row = _mediaRow(1);
+      var hash = 'b' * 64;
+      respond = (request) async => request.url.path.endsWith('/changes')
+          ? _mediaPage([row], 1)
+          : http.Response(jsonEncode({...row, 'sha256': hash, 'content': 'AQID'}), 200);
+      for (final service in [backend, createBackend()]) {
+        await expectLater(service.refreshProducts(api), throwsFormatException);
+        expect(await repository.loadAllActive(), isEmpty);
+        expect(await db.select(db.appSettings).get(), isEmpty);
+      }
+      hash = row['sha256'] as String;
+      await createBackend().refreshProducts(api);
+      expect((await repository.loadAllActive()).single.id, row['id']);
     });
 
     test('a failed local delete rolls back both records before any NAS request', () async {
@@ -450,6 +504,8 @@ Map<String, dynamic> _mediaRow(int cursor, {bool deleted = false}) => {
   'entity_type': 'product',
   'entity_id': '20000000-0000-4000-8000-000000000001',
   'media_type': 'product_image',
+  'sha256': 'a' * 64,
+  'size_bytes': 3,
   'created_at': '2026-12-07T00:00:00Z',
   'deleted_at': deleted ? '2026-12-09T00:00:00Z' : null,
   'ocr_status': 'complete',

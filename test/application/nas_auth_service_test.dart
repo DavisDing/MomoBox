@@ -33,6 +33,50 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  for (final restore in [false, true]) {
+    test('恢复或刷新返回不同账号时清除会话 restore=$restore', () async {
+      final api = NasApiClient('https://nas.example', client: MockClient((request) async {
+        if (request.url.path.endsWith('/login')) return _authResponse();
+        final response = restore ? _me() : _authResponse(access: 'other-access');
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        (body['user'] as Map<String, dynamic>)['id'] = 'other';
+        return http.Response(jsonEncode(body), 200, headers: response.headers);
+      }));
+      addTearDown(api.close);
+      final credentials = NasCredentialsService();
+      final auth = NasAuthService(apiClient: api, credentials: credentials);
+      await auth.login(_login);
+      final result = await (restore ? auth.restore() : auth.refresh(deviceId: 'phone'));
+      expect(result.status, NasAuthStatus.signedOut);
+      expect(api.hasAccessToken, isFalse);
+      expect(await credentials.read(), isNull);
+    });
+  }
+
+  test('查询家庭申请遇到 401 时能识别已自动轮换的令牌', () async {
+    var rotations = 0;
+    final api = NasApiClient('https://nas.example', client: MockClient((request) async {
+      if (request.url.path.endsWith('/login')) return _authResponse();
+      if (request.url.path.endsWith('/auth/refresh')) {
+        rotations++;
+        return _authResponse(access: 'family-access', refresh: 'family-refresh');
+      }
+      expect(request.url.path, endsWith('/families/join-requests/me'));
+      return request.headers['Authorization'] == 'Bearer family-access'
+          ? http.Response('{"request":null}', 200)
+          : http.Response('{}', 401);
+    }));
+    addTearDown(api.close);
+    final auth = NasAuthService(apiClient: api, credentials: NasCredentialsService());
+    await auth.login(_login);
+    final initial = auth.tokenRevision;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await api.requestJson(method: 'GET', path: '/families/join-requests/me');
+      expect(auth.tokenRevision, initial + 1);
+    }
+    expect(rotations, 1);
+  });
+
   test(
     'device binding queues behind an ordinary refresh without losing rotated credentials',
     () async {
@@ -537,7 +581,7 @@ void main() {
     expect(await credentials.read(), isNull);
   });
 
-  test('refresh cannot run while logout is waiting for remote revocation', () async {
+  test('restore and refresh cannot run while logout is waiting for remote revocation', () async {
     final entered = Completer<void>();
     final release = Completer<http.Response>();
     final credentials = NasCredentialsService();
@@ -555,10 +599,12 @@ void main() {
     final auth = NasAuthService(apiClient: api, credentials: credentials);
     final logout = auth.logout();
     await entered.future;
+    expect((await auth.restore()).status, NasAuthStatus.signedOut);
     expect((await auth.refresh()).status, NasAuthStatus.signedOut);
     expect(refreshCalls, 0);
     release.complete(http.Response('', 204));
     await logout;
+    expect(await credentials.read(), isNull);
   });
 
   test('logout during secure-storage commit cannot resurrect credentials', () async {

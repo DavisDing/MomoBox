@@ -9,6 +9,21 @@ import 'package:momo_box/data/nas/nas_sync_api.dart';
 import '../support/memory_settings_repository.dart';
 
 void main() {
+  test('连接测试不保存邀请码，读取连接设置时清除已有明文', () async {
+    final settings = MemorySettingsRepository();
+    settings.values['nas_family_code'] = 'private-code';
+    final connection = NasConnectionService(
+      SettingsService(settings),
+      client: MockClient((_) async => http.Response('{"status":"ok","database":"ok"}', 200)),
+    );
+    addTearDown(settings.close);
+    addTearDown(connection.close);
+    await connection.loadState();
+    await connection.saveAndCheck(serverUrl: 'https://nas.example');
+    expect(settings.values['nas_family_code'], isEmpty);
+    expect(settings.values.values, isNot(contains('private-code')));
+  });
+
   for (final (address, base) in [
     (' http://192.168.1.20:18473 ', 'http://192.168.1.20:18473/api/v1/'),
     ('http://192.168.1.20:18473/', 'http://192.168.1.20:18473/api/v1/'),
@@ -98,7 +113,6 @@ void main() {
       ]) {
         final result = await service.saveAndCheck(
           serverUrl: address,
-          familyCode: '',
         );
         expect(result.status, NasConnectionStatus.failed);
         expect(result.message, contains('请输入有效的 NAS 地址'));

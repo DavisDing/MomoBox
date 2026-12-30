@@ -75,6 +75,28 @@ func TestDiscoveryPlanIgnoresReadingsAndOrderButDetectsReplacement(t *testing.T)
 	}
 }
 
+func TestStandaloneLayoutAliasRespectsMemberVisibility(t *testing.T) {
+	integration := contractIntegration("family", "ha")
+	row := contractEntity("family", "ha", "light.public")
+	row.Name = "Desk"
+	row.Layout = DeviceLayout{Group: "combined", Name: "Desk and private bedroom"}
+	allow := contractPermission("family", "ha", row.EntityID, RoleMember)
+	svc, _, repo, _, _, _, _ := contractService(integration, row, allow)
+	member := Actor{FamilyID: "family", UserID: "reader", Role: RoleMember}
+	read := func(want string) {
+		t.Helper()
+		rows, err := svc.ListEntities(context.Background(), member, "ha", false)
+		if err != nil || len(rows) != 1 || rows[0].Layout.Name != want {
+			t.Fatalf("unexpected member alias: %+v %v", rows, err)
+		}
+	}
+	read(row.Layout.Name)
+	private := contractEntity("family", "ha", "light.private")
+	private.Layout = row.Layout
+	repo.items[entityKey("ha", private.EntityID)] = private
+	read(row.Name)
+}
+
 func TestStaleCardCannotCommandReplacementAndCatalogProofIsRestricted(t *testing.T) {
 	integration := contractIntegration("family-a", "ha")
 	entity := contractEntity(integration.FamilyID, integration.ID, "light.kitchen")

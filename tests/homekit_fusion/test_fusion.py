@@ -70,14 +70,15 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
             update(self.hass, entry, rows, selected, {"action": "split"})
         approval = {"approved": True, "exclusive": True}
         entry.data, entry.options = update(self.hass, entry, rows, selected,
-                                           {"action": "unpublish", **approval})
+                                           {"action": "unpublish", "approval": approval})
         rows, changed = catalog(self.hass, entry)
         self.assertNotEqual(revision, changed)
         self.assertFalse(rows[keys[0]]["published"])
         self.assertEqual(rows[keys[0]]["group"], rows[keys[1]]["group"])
         selected = {k: rows[k] for k in keys}
+        approval["commands"] = {key: [] for key in keys}
         entry.data, entry.options = update(self.hass, entry, rows, selected,
-                                           {"action": "publish", "name": "Climate", **approval})
+                                           {"action": "publish", "name": "Climate", "approval": approval})
         rows, _ = catalog(self.hass, entry)
         self.assertTrue(all(rows[k]["published"] and rows[k]["name"] == "Climate" for k in keys))
 
@@ -101,9 +102,18 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
                                                {"action": "group", "name": name})
         before, _ = catalog(self.hass, entry)
         selected = {k: before[k] for _, members in groups for k in members}
-        approve = {"action": "publish_batch", "approved": True, "exclusive": True}
+        commands = {"switch.plug": ["turn_on", "turn_off"], "sensor.watts": [], "sensor.total": [],
+                    "climate.study": ["set_hvac_mode", "set_temperature", "set_fan_mode", "set_swing_mode"]}
+        approval = {"approved": True, "exclusive": True, "commands": commands}
+        approve = {"action": "publish_batch", "approval": approval}
+        limited = {**commands, "climate.study": commands["climate.study"][:-1]}
+        with self.assertRaisesRegex(Invalid, "approval"):
+            update(self.hass, entry, before, selected, {
+                **approve, "approval": {**approval, "commands": limited}
+            })
+        self.assertEqual(entry.options, existing)
         with self.assertRaises(Invalid):
-            update(self.hass, entry, before, selected, {**approve, "exclusive": False})
+            update(self.hass, entry, before, selected, {**approve, "approval": {**approval, "exclusive": False}})
         with self.assertRaises(Invalid):
             update(self.hass, entry, before, selected, {**approve, "idle_w": 1})
         self.hass.states.async_set("climate.study", "unavailable")
@@ -128,6 +138,40 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
                                            {**approve, "action": "unpublish"})
         restored, _ = catalog(self.hass, entry)
         self.assertTrue(all(restored[key]["group"] == before[key]["group"] for key in members))
+
+    async def test_publish_rechecks_card_visibility_and_live_light_features(self):
+        await ar.async_load(self.hass, load_empty=True)
+        registry = er.async_get(self.hass)
+        registry.async_get_or_create("light", "fixture", "desk", suggested_object_id="desk")
+        self.hass.states.async_set("light.desk", "on", {"supported_color_modes": ["brightness"]})
+        existing = assemble(self.hass, FORM, [
+            d for d in self.config["devices"] if d["template"] == "environment"
+        ], [])
+        entry = SimpleNamespace(entry_id="single", options=existing, data={})
+        rows, _ = catalog(self.hass, entry)
+        selected = {"light.desk": rows["light.desk"]}
+        approval = {"action": "publish", "name": "Desk", "approval": {"approved": True, "exclusive": True}}
+        with self.assertRaisesRegex(Invalid, "approval"):
+            update(self.hass, entry, rows, selected, approval)
+        commands = {"light.desk": ["turn_on", "turn_off", "set_brightness"]}
+        approval["approval"]["commands"] = commands
+        with self.assertRaisesRegex(Invalid, "card_split"):
+            update(self.hass, entry, rows, {**selected, "switch.east": rows["switch.east"]},
+                   {**approval, "approval": {**approval["approval"],
+                                            "commands": {**commands, "switch.east": ["turn_on", "turn_off"]}}})
+        entry.data, _ = update(self.hass, entry, rows, selected, {"action": "hide"})
+        rows, _ = catalog(self.hass, entry)
+        with self.assertRaisesRegex(Invalid, "source_changed"):
+            update(self.hass, entry, rows, {"light.desk": rows["light.desk"]}, approval)
+        entry.data = {}
+        rows, _ = catalog(self.hass, entry)
+        self.hass.states.async_set("light.desk", "on", {"supported_color_modes": ["hs"]})
+        with self.assertRaisesRegex(Invalid, "approval"):
+            update(self.hass, entry, rows, selected, approval)
+        commands["light.desk"].append("set_light_color")
+        _, saved = update(self.hass, entry, rows, selected, approval)
+        self.assertEqual(saved["devices"][-1]["card_group"], rows["light.desk"]["group"])
+        self.assertNotIn("commands", saved)
 
     async def test_floor_reads_current_lovelace_and_ignores_ambiguous_targets(self):
         await ar.async_load(self.hass, load_empty=True)
@@ -156,6 +200,13 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         card["fusion_source"] = True
         card["fusion_targets"] = {"two": "switch.east"}
         self.assertEqual(len((await read_plan(self.hass, rows))["pins"]), 2)
+        for name in ("desk", "bedside"):
+            er.async_get(self.hass).async_get_or_create("light", "fixture", name, suggested_object_id=name)
+        rows, _ = catalog(self.hass, entry)
+        card["lamp"] = "light.desk"
+        card["fusion_targets"] = {"one": "light.desk", "two": "light.bedside"}
+        self.assertEqual([p["lamp_ref"] for p in (await read_plan(self.hass, rows))["pins"]],
+                         ["light.desk", "light.bedside"])
         dashboard.async_load.assert_called_with(False)
 
     async def test_read_only_card_limits_entity_metadata(self):
@@ -175,6 +226,7 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(response.text)
         self.assertEqual(set(payload["entities"]), {"sensor.indoor"})
         self.assertEqual(set(payload["entities"]["sensor.indoor"]), {"name", "area", "group"})
+        self.assertNotEqual(payload["entities"]["sensor.indoor"]["name"], "Indoor Climate")
         self.assertIn("no-store", response.headers["Cache-Control"])
 
     async def prepare(self, initialized=False):
@@ -341,6 +393,26 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         stale = await flow.async_step_confirm({"approved": True, "exclusive": True})
         self.assertEqual(stale["step_id"], "init")
         self.assertTrue(stale["errors"])
+        await flow.async_step_init()
+        manual = await flow.async_step_init({**fields, "outlet": "switch.plug"})
+        self.assertEqual(manual["step_id"], "confirm")
+        self.assertEqual(flow.pending["devices"][-1]["card_group"], rows["switch.plug"]["group"])
+        split, _ = update(self.hass, entry, rows, {"sensor.watts": rows["sensor.watts"]},
+                          {"action": "split"})
+        self.hass.config_entries.async_update_entry(entry, data=split)
+        stale = await flow.async_step_confirm({"approved": True, "exclusive": True})
+        self.assertEqual(stale["errors"]["base"], "source_changed")
+        manual = await flow.async_step_init({**fields, "outlet": "switch.plug", "power": "sensor.watts"})
+        self.assertEqual(manual["errors"]["base"], "card_split")
+        self.hass.config_entries.async_update_entry(entry, data=layout)
+        restricted = assemble(self.hass, fields, existing["devices"], ["light.bedside"])
+        self.hass.config_entries.async_update_entry(entry, options=restricted)
+        await flow.async_step_init()
+        manual = await flow.async_step_init({**fields, "light": "light.bedside"})
+        self.assertEqual(manual["errors"]["base"], "excluded")
+        restored = await flow.async_step_init({**fields, "import_json": json.dumps(backup(self.hass, existing))})
+        self.assertEqual(restored["step_id"], "confirm")
+        self.assertEqual(flow.pending["denied"], restricted["denied"])
 
     async def test_combined_mode_setpoint_and_real_heat_cool_range(self):
         entity = "climate.study"
@@ -461,6 +533,8 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         async def turn_on(call):
             self.calls.append(dict(call.data))
             new = {**attrs, **call.data}
+            if "brightness_pct" in call.data:
+                new["brightness"] = round(call.data["brightness_pct"] * 255 / 100)
             if "hs_color" in call.data:
                 new.pop("color_temp_kelvin", None)
                 new["color_mode"] = "hs"
@@ -507,6 +581,24 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.calls, [{"power": False}])
         self.assertFalse(self.read(entity, "On")["value"])
+        self.calls.clear()
+        combined = {"On": True, "Brightness": 40, "Hue": 140, "Saturation": 75}
+        self.assertIsNone(self.write_batch(entity, combined))
+        self.assertIsNone(self.write_batch(entity, combined))
+        await self.settle()
+        self.assertEqual(self.calls, [{"entity_id": entity, "brightness_pct": 40, "hs_color": (140, 75)}])
+        self.assertEqual(self.read(entity, "Brightness")["value"], 40)
+        self.assertEqual(self.read(entity, "Hue")["value"], 140)
+        self.calls.clear()
+        self.assertIsNone(self.write_batch(entity, {"ColorTemperature": 200, "Brightness": 60}))
+        self.assertIsNone(self.write(entity, False))
+        await self.settle()
+        self.assertEqual(self.calls, [{"entity_id": entity, "brightness_pct": 60, "color_temp_kelvin": 5000},
+                                      {"power": False}])
+        self.assertFalse(self.read(entity)["value"])
+        self.hass.states.async_set(entity, "on", {"supported_color_modes": ["onoff"]})
+        self.assertIsNotNone(self.write_batch(entity, {"On": True, "Brightness": 70}))
+        self.assertFalse(self.coord.tasks)
 
     async def test_outlet_switch_without_guessed_power_calibration(self):
         for entities in (["sensor.watts"], ["sensor.total"], ["sensor.watts", "sensor.total"]):
@@ -558,9 +650,31 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(Invalid, "conflict"):
                 compile_config(self.hass, FORM)
 
+    async def test_generic_temperature_on_kettle_is_not_ambient(self):
+        entry = ConfigEntry(
+            version=1, minor_version=1, domain="fixture", title="Fixture", data={}, options={},
+            source="user", unique_id=None, discovery_keys={}, subentries_data=None,
+        )
+        with patch.object(type(self.hass.config_entries), "async_setup", new_callable=AsyncMock):
+            await self.hass.config_entries.async_add(entry)
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={("fixture", "water")}, name="恒温水壶"
+        )
+        er.async_get(self.hass).async_update_entity("sensor.indoor", device_id=device.id)
+        with self.assertRaisesRegex(Invalid, "source_changed"):
+            compile_config(self.hass, FORM)
+        with self.assertRaisesRegex(Invalid, "unsupported"):
+            propose(self.hass, ["sensor.indoor"], "Indoor", True)
+        with self.assertRaisesRegex(Invalid, "incomplete"):
+            propose(self.hass, ["sensor.indoor"], "Indoor", False)
+
     async def test_unsafe_hidden_restored_and_device_replacement(self):
+        await ar.async_load(self.hass, load_empty=True)
         registry = er.async_get(self.hass)
         registry.async_update_entity("switch.east", name="恢复出厂设置")
+        rows, _ = catalog(self.hass, SimpleNamespace(entry_id="maintenance", options=self.config, data={}))
+        self.assertNotIn("switch.east", rows)
+        self.assertIn("switch.west", rows)
         with self.assertRaises(Invalid):
             compile_config(self.hass, FORM)
         registry.async_update_entity("switch.east", name="Safe", hidden_by=er.RegistryEntryHider.USER)
@@ -842,6 +956,19 @@ class FusionTest(unittest.IsolatedAsyncioTestCase):
             await view.post(request)
         with self.assertRaises(web.HTTPForbidden):
             await StatusView().get(request)
+        user.is_admin = True
+        self.coord.blocked = True
+        with self.assertRaises(web.HTTPServiceUnavailable):
+            await view.post(request)
+        self.coord.blocked = False
+
+        async def revoke_while_rendering(*args):
+            user.is_admin = False
+            return "discard"
+
+        with patch.object(type(self.hass), "async_add_executor_job", side_effect=revoke_while_rendering):
+            with self.assertRaises(web.HTTPForbidden):
+                await view.post(request)
         user.is_admin = True
         status = await StatusView().get(request)
         self.assertIn("no-store", status.headers["Cache-Control"])

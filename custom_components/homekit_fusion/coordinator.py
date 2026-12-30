@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
 from .accessories import COLOR_KEYS, TEMPERATURE_KEYS, action, color_values, read_value, validate_target
-from .mapping import CLIMATE_TARGETS, UNSAFE, check_conflicts, light_profile, resolve
+from .mapping import CLIMATE_TARGETS, UNSAFE, check_conflicts, dimmable, light_profile, resolve
 
 _LOGGER = logging.getLogger(__name__)
 TIMEOUT = 8
@@ -46,7 +46,7 @@ class Coordinator:
         self.cancel_states = None
         self.pending = {}
         self.changed = asyncio.Event()
-        self.color_batch = {}
+        self.light_batch = {}
         self.temperature_batch = {}
         self.last_climate_mode = {}
 
@@ -132,18 +132,6 @@ class Coordinator:
 
     def read(self, binding, *, for_write=False):
         state = self._live_state(binding)
-        if for_write and binding.key in COLOR_KEYS | {"ColorTemperature"}:
-            if light_profile(state) != binding.ref.get("light"):
-                raise ValueError
-            try:
-                if state.state == "on":
-                    if binding.key in COLOR_KEYS:
-                        return color_values(state.attributes["hs_color"])
-                    return read_value(self.hass, binding.device, binding.ref["slot"],
-                                      binding.key, state, binding.confirmed)
-            except INVALID:
-                pass
-            return None
         if for_write and binding.key == "TargetHeaterCoolerState":
             if state.state not in binding.device["ac"].get("modes", ["cool"]):
                 # Validate live capabilities through Active even when the mode
@@ -158,15 +146,6 @@ class Coordinator:
                                   binding.key, state, binding.confirmed)
             except INVALID:
                 return None
-        # Only use zero to confirm an explicit off write. Normal reads still
-        # show a reported brightness independently of the power state.
-        if for_write and binding.key == "Brightness":
-            if state.state == "off" and binding.ref["dimmable"]:
-                return 0
-            if state.state != "on":
-                raise ValueError
-            return max(1, read_value(self.hass, binding.device, binding.ref["slot"],
-                                     binding.key, state, binding.confirmed))
         if binding.key == "TargetHeaterCoolerState" and state.state == "off":
             value = read_value(self.hass, binding.device, binding.ref["slot"], binding.key,
                                state, binding.confirmed)
@@ -205,15 +184,62 @@ class Coordinator:
                 return "set_hvac_mode", {"hvac_mode": known}
         return action(binding.device, binding.key, value, ref=binding.ref)
 
-    def color_target(self, binding, requested):
-        actual = self.read(binding, for_write=True)
-        if actual is None and not COLOR_KEYS.issubset(requested):
-            # An off light may retain its last real color. Never invent the
-            # missing coordinate or treat a retained value as write readback.
-            entity = resolve(self.hass, binding.ref)
-            actual = color_values(self.hass.states.get(entity).attributes["hs_color"])
-        return color_values((requested.get("Hue", actual and actual[0]),
-                             requested.get("Saturation", actual and actual[1])))
+    def light_command(self, requested):
+        """Validate all fields before combining power and styling into one HA call."""
+        check_conflicts(self.hass, self.config)
+        first, _ = next(iter(requested.values()))
+        state = self._live_state(first)
+        if state.state not in ("on", "off"):
+            raise ValueError
+        off = False
+        args = {}
+        color = {}
+        for key, (binding, value) in requested.items():
+            if not binding.writable or binding.ref != first.ref or key != binding.key:
+                raise ValueError
+            if key == "Brightness" and not dimmable(state):
+                raise ValueError
+            if key in COLOR_KEYS | {"ColorTemperature"} and light_profile(state) != binding.ref["light"]:
+                raise ValueError
+            service, params = action(binding.device, key, value, ref=binding.ref)
+            if service == "turn_off":
+                off = True
+            if key in COLOR_KEYS:
+                color[key] = value
+            args.update(params)
+        if off:
+            return "turn_off", {}
+        if color and "color_temp_kelvin" not in args:
+            # Re-read the other coordinate under the source lock. Earlier
+            # queued commands can change it after the initial validation.
+            if not COLOR_KEYS.issubset(color):
+                hue, saturation = color_values(state.attributes["hs_color"])
+                color.setdefault("Hue", hue)
+                color.setdefault("Saturation", saturation)
+            args["hs_color"] = color_values((color["Hue"], color["Saturation"]))
+        return "turn_on", args
+
+    def light_confirmed(self, binding, service, args):
+        state = self._live_state(binding)
+        if state.state != service.removeprefix("turn_"):
+            return False
+        try:
+            if "brightness_pct" in args:
+                percent = read_value(self.hass, binding.device, "light", "Brightness", state, None)
+                if percent != args["brightness_pct"]:
+                    return False
+            if "color_temp_kelvin" in args:
+                mired = read_value(self.hass, binding.device, "light", "ColorTemperature", state, None)
+                return mired == round(1_000_000 / args["color_temp_kelvin"])
+            if "hs_color" in args:
+                hue, saturation = color_values(state.attributes["hs_color"])
+                target_hue, target_saturation = args["hs_color"]
+                return (abs((hue - target_hue + 180) % 360 - 180) <= 1
+                        and abs(saturation - target_saturation) <= 1)
+            return True
+        except INVALID:
+            # A light may report power first and its new attributes later.
+            return False
 
     def temperature_command(self, binding, requested_mode, values, *, expected_mode=None):
         if not binding.writable or self.closed:
@@ -251,21 +277,17 @@ class Coordinator:
 
     def request(self, binding, value):
         # pyhap writes the optimistic value before invoking this callback.
-        requested_color = None
-        temperature = self.temperature_batch.get(binding.ref["id"]) if binding.key in TEMPERATURE_KEYS else None
+        source = binding.ref["id"]
+        light = None
+        if binding.ref["slot"] == "light":
+            light = self.light_batch.get(source, {binding.key: (binding, value)})
+        temperature = self.temperature_batch.get(source) if binding.key in TEMPERATURE_KEYS else None
         try:
-            if binding.key in COLOR_KEYS:
-                if batch := self.color_batch.get(binding.ref["id"]):
-                    key, requested = batch
-                    if key != binding.key:
-                        return
-                    value = requested
-                else:
-                    requested_color = {binding.key: value}
-                    value = self.color_target(binding, requested_color)
             if len(self.tasks) >= 32:
                 raise ValueError
-            if temperature is None:
+            if light is not None:
+                service, args = self.light_command(light)
+            elif temperature is None:
                 service, args = self.validate(binding, value)
             else:
                 mode, data = self.temperature_command(binding, *temperature)
@@ -276,21 +298,23 @@ class Coordinator:
             self.refresh(binding, notify=False)
         if not service:
             return
-        key = (binding.ref["id"], "color" if binding.key in COLOR_KEYS
-               else "temperature" if temperature is not None else binding.key)
+        key = (source, "light" if light is not None else "temperature" if temperature is not None else binding.key)
         existing = self.pending.get(key)
-        # A partial color and an explicit pair can have the same preview
-        # while an earlier write is still waiting for confirmation.
-        intent = requested_color if requested_color is not None else args
+        # A partial color and an explicit pair may currently look identical.
+        intent = {k: v for k, (_, v) in light.items()} if light is not None else args
         if existing and existing[0] == intent and existing[1] == service:
             return
-        pending_mode_change = binding.ref["slot"] == "climate" and self.has_pending_source(binding)
-        if not existing and not pending_mode_change and (
-                self.temperature_confirmed(binding, mode, data) if temperature is not None
-                else self.read(binding, for_write=True) == value):
-            return
+        if not self.has_pending_source(binding):
+            if light is not None:
+                if self.light_confirmed(binding, service, args):
+                    return
+            elif temperature is not None:
+                if self.temperature_confirmed(binding, mode, data):
+                    return
+            elif self.read(binding, for_write=True) == value:
+                return
         task = self.hass.async_create_task(
-            self._execute(binding, value, requested_color, temperature,
+            self._execute(binding, value, light, temperature,
                           mode if temperature is not None else None), eager_start=False
         )
         self.tasks.add(task)
@@ -303,14 +327,16 @@ class Coordinator:
 
         task.add_done_callback(done)
 
-    async def _execute(self, binding, value, requested_color=None, temperature=None,
+    async def _execute(self, binding, value, light=None, temperature=None,
                        expected_mode=None):
+        succeeded = False
         try:
             async with asyncio.timeout(TIMEOUT):
                 async with self.locks[binding.ref["id"]]:
-                    if requested_color is not None:
-                        value = self.color_target(binding, requested_color)
-                    if temperature is None:
+                    if light is not None:
+                        service, args = self.light_command(light)
+                        confirmed = lambda: self.light_confirmed(binding, service, args)
+                    elif temperature is None:
                         service, args = self.validate(binding, value)
                         confirmed = lambda: self._value_confirmed(binding, value, args)
                     else:
@@ -323,6 +349,7 @@ class Coordinator:
                         confirmed = lambda: self.temperature_confirmed(binding, mode, data)
                     entity = resolve(self.hass, binding.ref)
                     if confirmed():
+                        succeeded = True
                         return
                     await self.hass.services.async_call(
                         entity.partition(".")[0], service, {"entity_id": entity, **args},
@@ -331,6 +358,7 @@ class Coordinator:
                     while True:
                         self.changed.clear()
                         if confirmed():
+                            succeeded = True
                             break
                         await self.changed.wait()
         except TimeoutError:
@@ -339,16 +367,15 @@ class Coordinator:
             _LOGGER.warning("Fusion command rejected or unavailable")
         finally:
             if not self.closed:
-                affected = [binding] if temperature is None else [
-                    item for item in self.bindings.values()
-                    if item.ref["id"] == binding.ref["id"]
-                    and item.key in TEMPERATURE_KEYS.keys() | {"Active", "TargetHeaterCoolerState"}
-                ]
+                affected = [binding]
+                if light is not None or temperature is not None:
+                    affected = [item for item in self.bindings.values()
+                                if item.ref["id"] == binding.ref["id"]]
                 for item in affected:
                     previous = item.confirmed
                     self.refresh(item)
-                    if (item.confirmed is not None and item.confirmed == previous
-                            and (temperature is not None or item.confirmed != value)):
+                    if (not succeeded and item.confirmed is not None and item.confirmed == previous
+                            and (light is None or item.key in light)):
                         item.char.notify()
 
     def _value_confirmed(self, binding, value, args):
@@ -356,10 +383,6 @@ class Coordinator:
         return actual == value or (
             binding.key == "RotationSpeed" and actual is not None
             and action(binding.device, binding.key, actual)[1] == args
-        ) or (
-            binding.key in COLOR_KEYS and actual is not None
-            and abs((actual[0] - value[0] + 180) % 360 - 180) <= 1
-            and abs(actual[1] - value[1]) <= 1
         )
 
     async def close(self):

@@ -11,10 +11,15 @@ from homeassistant.helpers.entityfilter import FILTER_SCHEMA
 from .const import GROUPS, SLOTS, TEMPLATES, TITLE
 
 PRIVATE = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+MAINTENANCE = re.compile(
+    r"reset|factory|reboot|restart|firmware|restore_default|重置|复位|恢复默认|恢复出厂|重启|固件升级",
+    re.I,
+)
 UNSAFE = re.compile(
     r"reset|restore|factory|reboot|restart|firmware|format|update|lock|camera|"
     r"alarm|heater|heat_|kettle|gas_|(?<![a-z])door|garage|pump|valve|cooking|"
-    r"重置|恢复|复位|重启|升级|门锁|摄像|监控|侦测|追踪|加热|保温|烧水|暖风|养生壶|电水壶|燃气|报警|车库|阀门",
+    r"water[ _-]?(?:temp|boiler)|boil[ _-]?water|keep[ _-]?warm|surveillance|"
+    r"重置|恢复|复位|重启|升级|门锁|摄像|监控|侦测|追踪|加热|保温|烧水|暖风|养生壶|水壶|水温|燃气|报警|车库|阀门",
     re.I,
 )
 UNITS = {"temperature": ("°C", "°F"), "humidity": ("%",),
@@ -60,6 +65,11 @@ def sensor_value(slot, state):
 COLOR_MODES = frozenset({"hs", "rgb", "rgbw", "rgbww", "xy"})
 CLIMATE_TARGETS = {"auto": 0, "heat_cool": 0, "heat": 1, "cool": 2}
 CLIMATE_SWING_ENABLED = frozenset({"on", "both", "vertical", "horizontal"})
+
+
+def dimmable(state):
+    modes = state.attributes.get("supported_color_modes") or ()
+    return bool(set(modes) & (COLOR_MODES | {"brightness", "color_temp", "white"}))
 
 
 def light_profile(state):
@@ -122,14 +132,22 @@ def eligible(entry, slot):
     return not UNSAFE.search(" ".join(str(x) for x in labels if x))
 
 
+def maintenance(hass, entry):
+    state = hass.states.get(entry.entity_id)
+    labels = (entry.entity_id, entry.name, entry.original_name, entry.translation_key, state and state.name)
+    return MAINTENANCE.search(" ".join(str(x) for x in labels if x)) is not None
+
+
 def device_allowed(hass, entry):
+    state = hass.states.get(entry.entity_id)
+    if state and UNSAFE.search(state.name):
+        return False
     if not entry.device_id:
         return True
     device = dr.async_get(hass).async_get(entry.device_id)
     if not device or device.disabled_by:
         return False
-    if entry.domain not in ("light", "switch"):
-        return True
+    # A generically named sensor on a kettle is not an ambient thermometer.
     labels = [getattr(device, key, None) for key in ("name", "name_by_user", "model")]
     return not UNSAFE.search(" ".join(str(x) for x in labels if x))
 
@@ -213,8 +231,7 @@ def compile_config(hass, form):
                 raise Invalid("source_changed")
             entry = registry.async_get(entity_id)
             state = hass.states.get(entity_id)
-            if (not eligible(entry, slot) or not device_allowed(hass, entry)
-                    or state and UNSAFE.search(state.name)):
+            if not eligible(entry, slot) or not device_allowed(hass, entry):
                 raise Invalid("source_changed")
             optional_meter = (slot == "energy" or slot == "power"
                               and form.get("idle_w") is None and form.get("active_w") is None)
@@ -256,10 +273,7 @@ def compile_config(hass, form):
                 "slot": slot, "id": entry.id, "device": entry.device_id,
                 "platform": entry.platform, "config": entry.config_entry_id,
                 "name": (state.name if state else entry.name or entry.original_name or entity_id)[:48],
-                "dimmable": slot == "light" and bool(
-                    set(state.attributes.get("supported_color_modes") or ())
-                    - {"onoff", "unknown"}
-                ),
+                "dimmable": slot == "light" and dimmable(state),
                 **({"light": light_profile(state)} if slot == "light" else {}),
             })
     slots = {ref["slot"] for ref in result["sources"]}
@@ -305,7 +319,7 @@ def compile_config(hass, form):
     return assemble(hass, result, devices, form.get("exclude", []))
 
 
-def assemble(hass, connection, devices, exclude):
+def assemble(hass, connection, devices, exclude, *, denied_ids=()):
     if not 1 <= len(devices) <= 100 or not isinstance(exclude, list):
         raise Invalid("incomplete")
     groups = [device["card_group"] for device in devices if "card_group" in device]
@@ -315,7 +329,9 @@ def assemble(hass, connection, devices, exclude):
            for item in exclude):
         raise Invalid("source_changed")
     registry = er.async_get(hass)
-    denied = sorted({entry.id for item in exclude if (entry := registry.async_get(item))})
+    denied = sorted(set(denied_ids) | {
+        entry.id for item in exclude if (entry := registry.async_get(item))
+    })
     result = {**network(connection), "devices": devices, "exclude": sorted(set(exclude)),
               "denied": denied, "sources": [ref for item in devices for ref in item["sources"]]}
     check_conflicts(hass, result)

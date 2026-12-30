@@ -55,12 +55,15 @@ class NasAuthService {
 
   NasAuthSnapshot _snapshot = const NasAuthSnapshot.signedOut();
   int _sessionGeneration = 0;
+  int _tokenRevision = 0;
   bool _abandoned = false;
   bool _signingOut = false;
   Future<NasAuthSnapshot>? _refreshInFlight;
   Future<NasAuthResponse>? _pendingRotation;
 
   NasAuthSnapshot get snapshot => _snapshot;
+  /// A successful login or refresh, including transparent HTTP 401 recovery.
+  int get tokenRevision => _tokenRevision;
   bool get isAuthenticated => _snapshot.isAuthenticated;
   NasUser? get user => _snapshot.user;
 
@@ -86,9 +89,8 @@ class NasAuthService {
   }
 
   Future<NasAuthSnapshot> restore() async {
-    if (_abandoned) return _snapshot;
+    if (_abandoned || _signingOut) return _snapshot;
     final generation = ++_sessionGeneration;
-    _signingOut = false;
     _refreshInFlight = null;
     _pendingRotation = null;
     _apiClient.setAccessToken(null);
@@ -112,6 +114,7 @@ class NasAuthService {
         me = await _apiClient.me();
       }
       if (!_isCurrent(generation)) return _snapshot;
+      if (me.user.id != stored.userId) return invalidateSession();
       final latest = await _credentials.readForServer(_apiClient.serverIdentity);
       if (!_isCurrent(generation)) return _snapshot;
       return _setSnapshot(NasAuthSnapshot(
@@ -200,7 +203,15 @@ class NasAuthService {
       );
       _pendingRotation = rotation;
       try {
-        return await _accept(await rotation, generation);
+        final response = await rotation;
+        if (!_isCurrent(generation)) return _snapshot;
+        // Approval changes the family scope, never the account. Check before
+        // persisting a rotated pair or exposing it to a waiting transport.
+        if (response.user.id != stored.userId ||
+            (_snapshot.user != null && response.user.id != _snapshot.user!.id)) {
+          return invalidateSession();
+        }
+        return await _accept(response, generation);
       } finally {
         if (identical(_pendingRotation, rotation)) _pendingRotation = null;
       }
@@ -316,6 +327,7 @@ class NasAuthService {
     );
     if (!accepted || !_isCurrent(generation)) return _snapshot;
     _apiClient.setAccessToken(response.accessToken);
+    _tokenRevision++;
     return _setSnapshot(NasAuthSnapshot(
       status: NasAuthStatus.authenticated,
       user: response.user,

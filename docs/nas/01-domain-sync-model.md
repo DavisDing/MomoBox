@@ -30,7 +30,8 @@ Home Assistant 边界：HA 是家庭级外部服务。NAS 后端保存家庭 HA 
 - `refresh_tokens`：refresh token 哈希、设备、过期和撤销信息。
 - `families`：家庭组。
 - `family_members`：用户在家庭中的角色：`owner`、`admin`、`member`。
-- `family_invites`：邀请码哈希、有效期、使用次数和成员上限。
+- `family_invites`：邀请码哈希、有效期和可提交申请次数。
+- `family_join_requests`：申请账号、家庭、邀请、状态、提交时间与复核记录。待审不产生有效成员。
 - `sync_devices`：登录 MomoBox 的手机、平板等客户端设备。它不是 Home Assistant 设备。
 
 ### 3.2 库存与采购
@@ -179,7 +180,7 @@ Home Assistant 控制命令不进入库存同步流。字段位于变更顶层�
 首次启用 NAS 时，认证与家庭建立顺序固定为：
 
 1. `Register` 创建账号，此时不注册同步设备；
-2. 创建家庭或使用邀请码加入家庭；
+2. 创建家庭或凭邀请码申请并获批；
 3. 携带 `device` 再次 `Login`；
 4. 服务端签发包含 `family_id`、`role`、`device_id` 的访问令牌；
 5. 之后才允许调用 Sync 与 Home Assistant 家庭接口。

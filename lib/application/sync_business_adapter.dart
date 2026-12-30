@@ -614,6 +614,9 @@ class SyncBusinessAdapter {
     if (!const {'restock', 'consume_fefo', 'consume_allocated', 'discard'}.contains(command)) {
       throw FormatException('unsupported inventory command result: $command');
     }
+    if (resultPayload.containsKey('command') && resultPayload['command'] != command) {
+      throw const FormatException('inventory_command result disagrees with command');
+    }
     final validatedCommand = command!;
     if (change.cursor < 0) {
       throw const FormatException('inventory_command cursor must be non-negative');
@@ -625,15 +628,16 @@ class SyncBusinessAdapter {
     if (allocations.isEmpty) {
       throw const FormatException('inventory_command result requires allocations');
     }
-    if (validatedCommand == 'restock' &&
-        (allocations.length != 1 || allocations.single.batchId != change.entityId ||
-            !resultPayload.containsKey('initial_quantity'))) {
-      throw const FormatException('restock result requires the primary batch and initial_quantity');
-    }
+    final restockProductId = validatedCommand == 'restock'
+        ? _validateRestock(change, resultPayload, allocations)
+        : null;
+    Future<Map<String, String>> validateAllocations() => _validateInventoryAllocations(
+      allocations, validatedCommand, restockProductId: restockProductId,
+    );
 
     // Validate every allocation before any write, and persist a deferred
     // conflict outside the write transaction so rollback cannot erase it.
-    await _validateInventoryAllocations(allocations, validatedCommand);
+    await validateAllocations();
     Future<void> protectPendingChanges() async {
       for (final allocation in allocations) {
         await _protectPendingLocalChange(
@@ -653,7 +657,7 @@ class SyncBusinessAdapter {
         if (await _outbox.hasAppliedChange(scopeId: _scopeId, changeId: change.changeId)) {
           return;
         }
-        final productIds = await _validateInventoryAllocations(allocations, validatedCommand);
+        final productIds = await validateAllocations();
         await protectPendingChanges();
         for (final allocation in allocations) {
           await _inventory.applyRemoteProductBatch(
@@ -691,10 +695,47 @@ class SyncBusinessAdapter {
     }
   }
 
+  // Cross-check the NAS row and allocation even if the batch version would
+  // be skipped locally. Optimistic stock is not the server's before-state.
+  String? _validateRestock(
+    NasSyncPullChange change,
+    Map<String, dynamic> payload,
+    List<NasSyncInventoryAllocation> allocations,
+  ) {
+    if (change.entity != 'product_batches' || allocations.length != 1 ||
+        allocations.single.batchId != change.entityId ||
+        (payload.containsKey('id') && payload['id'] != change.entityId)) {
+      throw const FormatException('restock result must describe the primary batch');
+    }
+    final allocation = allocations.single;
+    final initial = _integer(payload, const ['initial_quantity']);
+    final remaining = allocation.afterQuantity;
+    final before = allocation.beforeQuantity;
+    if (initial == null || remaining == null || initial < remaining ||
+        remaining < allocation.quantity ||
+        (before != null && before != remaining - allocation.quantity) ||
+        (payload.containsKey('quantity') && _integer(payload, const ['quantity']) != remaining)) {
+      throw const FormatException('inconsistent restock quantities');
+    }
+    final version = allocation.afterVersion;
+    final previousVersion = allocation.beforeVersion;
+    if (version == null || version < 1 || version != change.version ||
+        (previousVersion != null && (previousVersion < 1 || previousVersion != version - 1)) ||
+        (payload.containsKey('version') && _integer(payload, const ['version']) != version)) {
+      throw const FormatException('inconsistent restock versions');
+    }
+    final productId = _string(payload, 'product_id');
+    if (payload.containsKey('product_id') && productId == null) {
+      throw const FormatException('restock product_id must be a non-empty string');
+    }
+    return productId;
+  }
+
   Future<Map<String, String>> _validateInventoryAllocations(
     List<NasSyncInventoryAllocation> allocations,
-    String command,
-  ) async {
+    String command, {
+    String? restockProductId,
+  }) async {
     final productIds = <String, String>{};
     for (final allocation in allocations) {
       if (allocation.batchId.trim().isEmpty || productIds.containsKey(allocation.batchId)) {
@@ -716,6 +757,9 @@ class SyncBusinessAdapter {
         throw FormatException(
           'inventory_command result references an unknown local batch: ${allocation.batchId}',
         );
+      }
+      if (restockProductId != null && existing.productId != restockProductId) {
+        throw const FormatException('restock product_id does not match the local batch');
       }
       productIds[allocation.batchId] = existing.productId;
     }
@@ -857,14 +901,19 @@ class SyncBusinessAdapter {
   }
 
   int? _integer(Map<String, dynamic> payload, List<String> keys) {
+    int? result;
     for (final key in keys) {
       if (!payload.containsKey(key)) continue;
       final value = payload[key];
-      if (value is int) return value;
-      if (value is num && value.isFinite && value == value.toInt()) return value.toInt();
-      throw FormatException('$key must be an integer');
+      if (value is! num || !value.isFinite || value != value.toInt()) {
+        throw FormatException('$key must be an integer');
+      }
+      if (result != null && result != value) {
+        throw FormatException('$key conflicts with another value for ${keys.first}');
+      }
+      result = value.toInt();
     }
-    return null;
+    return result;
   }
 
   List<NasSyncInventoryAllocation> _allocations(Object? raw) {
@@ -886,6 +935,8 @@ class SyncBusinessAdapter {
       return NasSyncInventoryAllocation(
         batchId: batchId,
         quantity: quantity,
+        beforeQuantity: _integer(payload, const ['before_quantity']),
+        beforeVersion: _integer(payload, const ['before_version']),
         afterQuantity: _integer(
           payload, const ['after_quantity', 'final_quantity', 'remaining_quantity'],
         ),

@@ -112,8 +112,11 @@ def project(path, views, card, rows, diagnostic_refs):
         visible = sorted(k for k in refs if not rows[k]["hidden"])
         if len(groups) != 1 or not visible:
             continue
+        lamp = card.get("lamp", plan.get("lamp"))
+        if len(refs) == 1 and visible[0].startswith("light."):
+            lamp = visible[0]
         pins.append({"group": groups.pop(), "refs": visible, "point": point,
-                     "lamp": card.get("lamp", plan.get("lamp")) in visible})
+                     "lamp_ref": lamp if lamp in visible and lamp.startswith("light.") else ""})
     if len(pins) > 256:
         return None
     return {"model": model, "pins": pins, "revision": digest([model, pins])}

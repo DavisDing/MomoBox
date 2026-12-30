@@ -150,6 +150,9 @@ func TestMethodMismatchReturns405(t *testing.T) {
 }
 
 type familyFake struct {
+	target   string
+	decision string
+	role     family.Role
 	userID   string
 	familyID string
 }
@@ -163,8 +166,35 @@ func (f *familyFake) CurrentFamily(context.Context, string) (family.FamilyRespon
 func (f *familyFake) CreateInvite(context.Context, string, string, family.CreateInviteRequest) (family.InviteResponse, error) {
 	return family.InviteResponse{}, nil
 }
-func (f *familyFake) Join(context.Context, string, family.JoinFamilyRequest) (family.FamilyResponse, error) {
-	return family.FamilyResponse{}, nil
+func (f *familyFake) Join(_ context.Context, user string, input family.JoinFamilyRequest) (family.JoinRequestResponse, error) {
+	f.userID = user
+	if input.Code == "expired-code" {
+		return family.JoinRequestResponse{}, &family.ServiceError{Code: family.CodeInviteExpired}
+	}
+	return family.JoinRequestResponse{Request: &family.JoinRequest{
+		ID: "application", FamilyID: "home", Status: family.JoinPending,
+		Applicant: family.UserSummary{ID: user, Email: "a@example.test", Nickname: "Momo"},
+	}}, nil
+}
+func (f *familyFake) LatestJoinRequest(_ context.Context, user string) (family.JoinRequestResponse, error) {
+	f.userID = user
+	return family.JoinRequestResponse{}, nil
+}
+func (f *familyFake) ListJoinRequests(_ context.Context, user, home string) (family.JoinRequestsResponse, error) {
+	f.userID, f.familyID = user, home
+	return family.JoinRequestsResponse{Requests: []family.JoinRequest{}}, nil
+}
+func (f *familyFake) ReviewJoinRequest(_ context.Context, user, home string, input family.ReviewJoinRequest) (family.JoinRequestResponse, error) {
+	f.userID, f.familyID, f.target, f.decision = user, home, input.RequestID, input.Decision
+	return family.JoinRequestResponse{Request: &family.JoinRequest{ID: input.RequestID, Status: family.JoinApproved, ReviewedBy: user}}, nil
+}
+func (f *familyFake) SetMemberRole(_ context.Context, user, home string, input family.SetMemberRoleRequest) error {
+	f.userID, f.familyID, f.target, f.role = user, home, input.UserID, input.Role
+	return nil
+}
+func (f *familyFake) RemoveMember(_ context.Context, user, home string, input family.RemoveMemberRequest) error {
+	f.userID, f.familyID, f.target = user, home, input.UserID
+	return nil
 }
 func (f *familyFake) ListMembers(_ context.Context, userID, familyID string) (family.MembersResponse, error) {
 	f.userID, f.familyID = userID, familyID

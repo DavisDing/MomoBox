@@ -22,11 +22,44 @@ class FusionHome {
   final Map<String, dynamic> layout;
   final OrbitPlan? plan;
 
+  bool canPublish(List<NasHaEntity> members, {required bool batch}) {
+    if (blocked || members.isEmpty || members.length > 150) return false;
+    final occupied = {
+      for (final row in layout.values)
+        if (row is Map && row['published'] == true) row['group'],
+    };
+    final counts = <String, int>{};
+    for (final item in members) {
+      final row = layout[item.id];
+      final group = item.groupId;
+      if (item.integrationId != integrationId || item.revision != revision ||
+          row is! Map || group == null || row['group'] != group ||
+          row['hidden'] == true || occupied.contains(group)) {
+        return false;
+      }
+      counts[group] = (counts[group] ?? 0) + 1;
+      if (counts[group]! > 11) return false;
+    }
+    return batch || counts.length == 1;
+  }
+
+  bool publicationMatches(List<NasHaEntity> members, {required bool published, String? name}) {
+    return members.every((item) {
+      final row = layout[item.id];
+      return item.integrationId == integrationId && row is Map &&
+          (row['published'] == true) == published &&
+          (!published || !blocked && row['hidden'] != true &&
+              row['group'] == item.groupId && row['name'] == (name ?? item.cardName));
+    });
+  }
+
   List<NasHaEntity> apply(List<NasHaEntity> items, {bool includeRelatedMetadata = false}) {
     final arranged = [
       for (final item in items)
         if (item.integrationId == integrationId && layout[item.id] is Map<String, dynamic>)
           item.withFusion(layout[item.id] as Map<String, dynamic>, revision)
+        else if (item.integrationId == integrationId && item.usesFusionLayout)
+          item.withFusion(null, revision)
         else
           item,
     ];
@@ -43,7 +76,8 @@ class FusionHome {
     }
     return arranged.map((row) {
       final groups = byDevice[row.deviceId];
-      if (row.integrationId != integrationId || row.groupId != null || groups?.length != 1) return row;
+      if (row.integrationId != integrationId || !row.managementOnly ||
+          row.groupId != null || groups?.length != 1) return row;
       // Unmapped configuration/diagnostic rows follow a single known device
       // group in settings only. An explicit split stays ambiguous.
       final peer = groups!.values.single;
@@ -56,7 +90,7 @@ class FusionHome {
 }
 
 typedef Point3 = ({double x, double y, double z});
-typedef OrbitPin = ({String key, Point3 point, bool lamp});
+typedef OrbitPin = ({String key, Point3 point, String? lampId});
 typedef Solid =
     ({List<Point3> vertices, double height, int color, double opacity});
 
@@ -239,7 +273,7 @@ class OrbitPlan {
         pins.add((
           key: '$integration/group/$group',
           point: point(pos, pos.length == 3 ? n(pos[2]) : 22),
-          lamp: pin['lamp'] == true,
+          lampId: pin['lamp_id'] as String?,
         ));
       }
       if (pins.length > 256) return null;

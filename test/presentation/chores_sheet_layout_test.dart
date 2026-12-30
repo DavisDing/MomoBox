@@ -10,6 +10,33 @@ import 'package:momo_box/presentation/controllers/providers.dart';
 import 'package:momo_box/presentation/widgets/chores_sheet.dart';
 
 void main() {
+  testWidgets('家务打卡遇到只读保护时提示原因并保留任务', (tester) async {
+    final item = ChoreItem(
+      id: 'offline',
+      title: '清洗滤网',
+      category: '设备维护',
+      repeatInterval: ChoreRepeatInterval.monthly,
+      nextDueDate: DateTime(2027, 1, 31),
+    );
+    final service = _RecordingChoreService(item)..readOnly = true;
+    addTearDown(service.close);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        choreServiceProvider.overrideWithValue(service),
+        familyTodayProvider.overrideWithValue(DateTime(2027, 1, 31)),
+      ],
+      child: const MaterialApp(home: Scaffold(body: ChoresSheet())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标记完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('NAS 当前只读'), findsOneWidget);
+    expect(service.completedId, isNull);
+    expect(service.item, same(item));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   const layouts = [
     (Size(390, 844), 1.0, Brightness.light, true),
     (Size(320, 640), 1.3, Brightness.dark, null),
@@ -66,7 +93,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final title = find.text(chore.title);
-        final frequency = find.text('频率：每季度 (90天)');
+        final frequency = find.text('频率：每季度');
         final notes = find.text(chore.notes!);
         final status = find.textContaining('已逾期');
         final complete = find.byWidgetPredicate(
@@ -146,6 +173,7 @@ class _RecordingChoreService extends Fake implements ChoreService {
 
   ChoreItem item;
   String? completedId;
+  bool readOnly = false;
   final _items = StreamController<List<ChoreItem>>.broadcast();
 
   @override
@@ -165,6 +193,7 @@ class _RecordingChoreService extends Fake implements ChoreService {
     String id, {
     DateTime? completionDate,
   }) async {
+    if (readOnly) throw StateError('NAS 当前只读');
     completedId = id;
     item = item.complete(completionDate: completionDate);
     _items.add([item]);

@@ -67,7 +67,9 @@ void main() {
     };
     final zeroDiscard=validDocument()..['stock_movements']=[movement('discard',0)];
     expect(BackupFormat.records(BackupFormat.parse(jsonEncode(zeroDiscard)),'stock_movements'),hasLength(1));
-    for(final row in [movement('consume',0),movement('consume',2),movement('discard',1),movement('intake',-1)]) {
+    for(final row in [movement('consume',0),movement('consume',2),movement('discard',1),movement('intake',-1),
+      movement('restock', -2), movement('adjust', 0), movement('adjustment', 0),
+      movement('unsupported', 1)]) {
       final bad=validDocument()..['stock_movements']=[row];
       expect(()=>BackupFormat.records(BackupFormat.parse(jsonEncode(bad)),'stock_movements'),throwsFormatException);
     }
@@ -94,7 +96,7 @@ void main() {
     final valid = validDocument()..['exported_at'] = '2026-09-20T08:00:00.000Z';
     expect(BackupFormat.parse(jsonEncode(valid)), isNotEmpty);
 
-    for (final value in [123, 'not-a-date']) {
+    for (final value in [123, 'not-a-date', '2026-02-29T00:00:00Z']) {
       final invalid = validDocument()..['exported_at'] = value;
       expect(
         () => BackupFormat.parse(jsonEncode(invalid)),
@@ -113,7 +115,8 @@ void main() {
     final missingField = validProduct()..remove('name');
     final wrongType = validProduct()..['low_stock_threshold'] = '1';
     final negativeStock = validProduct()..['low_stock_threshold'] = 0;
-    for (final product in [missingField, wrongType, negativeStock]) {
+    final invalidDate = validProduct()..['created_at'] = '2028-02-30T00:15:00+08:00';
+    for (final product in [missingField, wrongType, negativeStock, invalidDate]) {
       final document = validDocument()..['products'] = [product];
       expect(
         () => BackupFormat.records(BackupFormat.parse(jsonEncode(document)), 'products'),

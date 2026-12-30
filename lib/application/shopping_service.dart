@@ -18,12 +18,29 @@ class ShoppingService {
     ShoppingEntry entry,
     IntakeDraft draft, {
     String? mergeProductId,
+    bool replaceMissingLink = false,
   }) {
     final inventory = _inventory;
     if (inventory == null) throw StateError('采购入库服务尚未就绪。');
     return _repository.intakeAndDelete(
       expectedEntry: entry,
-      intake: () => InventoryService(inventory).intake(draft, mergeProductId: mergeProductId),
+      intake: () async {
+        // Check the link in the same transaction that rechecked the purchase.
+        final linkedId = entry.productId;
+        final linked = linkedId == null ? null : await inventory.getProductRecord(linkedId);
+        final missing = linkedId != null && (linked == null || linked.deletedAt != null);
+        if (missing && !replaceMissingLink) {
+          throw StateError('关联的库存商品已不存在，请单独编辑入库。');
+        }
+        if (!missing && (replaceMissingLink ||
+            (linkedId != null && mergeProductId != null && mergeProductId != linkedId))) {
+          throw StateError('关联的库存商品与选择不一致，请重新确认入库。');
+        }
+        return InventoryService(inventory).intake(
+          draft,
+          mergeProductId: replaceMissingLink ? mergeProductId : linkedId ?? mergeProductId,
+        );
+      },
     );
   }
 

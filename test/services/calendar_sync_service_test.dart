@@ -4,6 +4,20 @@ import 'package:momo_box/domain/models/inventory_models.dart';
 import 'package:momo_box/services/calendar_sync_service.dart';
 
 void main() {
+  test('关闭提醒的商品保留库存事实且不生成系统日历提醒', () {
+    final item = InventoryItem(id: 'p', name: '物品', category: '日用',
+      brand: null, specification: null, barcode: null, location: null,
+      unit: '件', lowStockThreshold: 1,
+      reminderPolicy: const ReminderPolicy(enabled: false),
+      batches: [
+        InventoryBatch(id: 'b', productId: 'p', batchNo: null,
+          initialQuantity: 1, remainingQuantity: 1, isDiscarded: false,
+          expiryDate: DateTime(2026, 9, 15), productionDate: null),
+      ]);
+    expect(item.isLowStock, isTrue);
+    expect(CalendarSyncService.buildEvents(items: [item],
+      options: const CalendarSyncOptions(), now: DateTime(2026, 9, 14)), isEmpty);
+  });
   test('同一批次到期前后导出保持同一个UID', () {
     final item = InventoryItem(id: 'p', name: '物品', category: '日用',
       brand: null, specification: null, barcode: null, location: null,
@@ -129,6 +143,37 @@ void main() {
         notes: '60度高温清洗杀菌',
       ),
     ];
+
+    test('月末重复取不超过原日的最后一个有效日期，跳过停用任务', () {
+      final chore = testChores.single.copyWith(
+        repeatInterval: ChoreRepeatInterval.monthly,
+        nextDueDate: DateTime(2027, 1, 31),
+      );
+      final events = CalendarSyncService.buildEvents(
+        items: const [],
+        options: const CalendarSyncOptions(),
+        chores: [
+          chore,
+          chore.copyWith(id: 'off', isEnabled: false),
+          chore.copyWith(id: 'quarter', repeatInterval: ChoreRepeatInterval.quarterly,
+              nextDueDate: DateTime(2027, 11, 30)),
+        ],
+      );
+      expect(events, hasLength(2));
+      expect(events.first.recurrence, 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=28,29,30,31;BYSETPOS=-1');
+      expect(events.last.recurrence, 'FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=28,29,30;BYSETPOS=-1');
+    });
+
+    test('日历文件与低库存日程使用同一家庭日期', () {
+      final ics = CalendarSyncService.buildIcsContent(
+        items: [testItems.first],
+        options: const CalendarSyncOptions(),
+        familyTimeZone: 'America/New_York',
+        now: DateTime.utc(2027, 2, 1, 3),
+      );
+      expect(ics, contains('X-WR-TIMEZONE:America/New_York\r\n'));
+      expect(ics, contains('DTSTART;VALUE=DATE:20270201\r\n'));
+    });
 
     test('在近30天范围内导出日历', () {
       final ics30 = CalendarSyncService.buildIcsContent(

@@ -83,19 +83,20 @@ func (s *Service) Register(ctx context.Context, request RegisterRequest) (AuthRe
 	}
 	stored := StoredUser{User: User{ID: userID, Email: normalizedEmail, Nickname: strings.TrimSpace(request.Nickname)}, PasswordHash: passwordHash}
 	if invited {
-		repository, ok := s.users.(interface {
-			CreateInvited(context.Context, StoredUser, string, time.Time) (string, error)
-		})
+		repository, ok := s.memberships.(InvitedRegistration)
 		if !ok {
 			return empty, newError(CodeRegistrationClosed, "invited registration unavailable")
 		}
 		pepper := sha256.Sum256(append([]byte("momobox/family-invite/v1\x00"), s.config.RefreshPepper...))
 		hash := family.InviteCodeHasher{Pepper: pepper[:]}.Hash(strings.TrimSpace(request.InviteCode))
-		familyID, err := repository.CreateInvited(ctx, stored, hash, s.clock.Now())
+		response, session, err := s.prepareAuth(stored.User, "", FamilyMembership{})
 		if err != nil {
 			return empty, err
 		}
-		return s.issueAuth(ctx, stored.User, "", familyID)
+		if err := repository.CreateInvited(ctx, stored, hash, session); err != nil {
+			return empty, err
+		}
+		return response, nil
 	}
 	var createErr error
 	if mode == RegistrationFirstSetup {
@@ -297,7 +298,6 @@ func (s *Service) CurrentUser(ctx context.Context, accessToken string) (MeRespon
 }
 
 func (s *Service) issueAuth(ctx context.Context, user User, deviceID, familyID string) (AuthResponse, error) {
-	now := s.clock.Now()
 	scope, _, err := s.currentScope(ctx, user.ID)
 	if err != nil {
 		return AuthResponse{}, err
@@ -305,22 +305,42 @@ func (s *Service) issueAuth(ctx context.Context, user User, deviceID, familyID s
 	if familyID != "" && scope.FamilyID != familyID {
 		return AuthResponse{}, newError(CodeInvalidToken, "selected family is no longer available")
 	}
-	rawRefresh, err := s.random.RandomToken()
+	response, session, err := s.prepareAuth(user, deviceID, scope)
 	if err != nil {
 		return AuthResponse{}, err
+	}
+	if err := s.refresh.Create(ctx, session); err != nil {
+		return AuthResponse{}, err
+	}
+	return response, nil
+}
+
+func (s *Service) prepareAuth(user User, deviceID string, scope FamilyMembership) (AuthResponse, RefreshTokenRecord, error) {
+	now := s.clock.Now()
+	rawRefresh, err := s.random.RandomToken()
+	if err != nil {
+		return AuthResponse{}, RefreshTokenRecord{}, err
 	}
 	refreshID, err := s.ids.NewID()
 	if err != nil {
-		return AuthResponse{}, err
+		return AuthResponse{}, RefreshTokenRecord{}, err
 	}
-	access, err := s.issuer.Issue(AccessTokenClaims{SessionID: refreshID, UserID: user.ID, FamilyID: scope.FamilyID, Role: scope.Role, DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL)})
+	access, err := s.issuer.Issue(AccessTokenClaims{
+		SessionID: refreshID, UserID: user.ID, FamilyID: scope.FamilyID, Role: scope.Role,
+		DeviceID: deviceID, IssuedAt: now, ExpiresAt: now.Add(s.config.AccessTokenTTL),
+	})
 	if err != nil {
-		return AuthResponse{}, err
+		return AuthResponse{}, RefreshTokenRecord{}, err
 	}
-	if err := s.refresh.Create(ctx, RefreshTokenRecord{ID: refreshID, SessionID: refreshID, TokenHash: s.refreshHash.Hash(rawRefresh), UserID: user.ID, FamilyID: scope.FamilyID, DeviceID: deviceID, CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL)}); err != nil {
-		return AuthResponse{}, err
+	session := RefreshTokenRecord{
+		ID: refreshID, SessionID: refreshID, TokenHash: s.refreshHash.Hash(rawRefresh),
+		UserID: user.ID, FamilyID: scope.FamilyID, DeviceID: deviceID,
+		CreatedAt: now, ExpiresAt: now.Add(s.config.RefreshTokenTTL),
 	}
-	return AuthResponse{User: user, AccessToken: access, RefreshToken: rawRefresh, ExpiresIn: int64(s.config.AccessTokenTTL / time.Second)}, nil
+	return AuthResponse{
+		User: user, AccessToken: access, RefreshToken: rawRefresh,
+		ExpiresIn: int64(s.config.AccessTokenTTL / time.Second),
+	}, session, nil
 }
 
 func (s *Service) currentScope(ctx context.Context, userID string) (FamilyMembership, bool, error) {

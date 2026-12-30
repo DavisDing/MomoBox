@@ -67,13 +67,44 @@ class NasFamilyDeviceApi {
     );
   }
 
-  Future<NasFamilyResponseDto> joinFamily(
+  Future<NasJoinRequestDto> joinFamily(
     NasJoinFamilyRequest request,
   ) async {
-    return _decode(
-      await _send('POST', '/families/join', request.toJson()),
-      NasFamilyResponseDto.fromJson,
+    final response = await _send('POST', '/families/join', request.toJson());
+    return _decode(response['request'], NasJoinRequestDto.fromJson);
+  }
+
+  Future<NasJoinRequestDto?> myJoinRequest() async {
+    final response = await _send('GET', '/families/join-requests/me', null);
+    if (!response.containsKey('request')) throw NasApiError.invalidResponse();
+    if (response['request'] == null) return null;
+    return _decode(response['request'], NasJoinRequestDto.fromJson);
+  }
+
+  Future<List<NasJoinRequestDto>> listJoinRequests() async {
+    final response = await _send('GET', '/families/join-requests', null);
+    final requests = response['requests'];
+    if (requests is! List) throw NasApiError.invalidResponse();
+    return requests.map((item) => _decode(item, NasJoinRequestDto.fromJson)).toList(growable: false);
+  }
+
+  Future<NasJoinRequestDto> reviewJoinRequest(String requestId, {required bool approve}) async {
+    final response = await _send('POST', '/families/join-requests/review', {
+      'request_id': requestId,
+      'decision': approve ? 'approve' : 'reject',
+    });
+    return _decode(response['request'], NasJoinRequestDto.fromJson);
+  }
+
+  Future<void> changeMemberRole(String userId, String role) async {
+    await _send(
+      'POST', '/families/members/role', {'user_id': userId, 'role': role},
+      expectBody: false,
     );
+  }
+
+  Future<void> removeMember(String userId) async {
+    await _send('POST', '/families/members/remove', {'user_id': userId}, expectBody: false);
   }
 
   Future<NasDeviceDto> registerDevice(
@@ -115,7 +146,7 @@ class NasFamilyDeviceApi {
     );
   }
 
-  T _decode<T>(Map<String, dynamic> json, T Function(Object? value) parser) {
+  T _decode<T>(Object? json, T Function(Object? value) parser) {
     try {
       return parser(json);
     } on FormatException catch (error) {

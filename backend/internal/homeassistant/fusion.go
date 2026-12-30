@@ -1,7 +1,6 @@
 package homeassistant
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,14 +28,21 @@ type FloorGrant struct {
 }
 
 type FusionEdit struct {
-	Action    string            `json:"action"`
-	Revision  string            `json:"revision"`
-	Name      string            `json:"name"`
-	Entities  map[string]string `json:"entities"`
-	Approved  bool              `json:"approved"`
-	Exclusive bool              `json:"exclusive"`
-	Idle      *float64          `json:"idle_w,omitempty"`
-	Active    *float64          `json:"active_w,omitempty"`
+	Action   string            `json:"action"`
+	Revision string            `json:"revision"`
+	Name     string            `json:"name"`
+	Entities map[string]string `json:"entities"`
+	Approval *FusionApproval   `json:"approval,omitempty"`
+	Idle     *float64          `json:"idle_w,omitempty"`
+	Active   *float64          `json:"active_w,omitempty"`
+}
+
+// Keep the approval and its limits together. A bridge that ignores the
+// command ceiling must not receive a usable standalone approval.
+type FusionApproval struct {
+	Approved  bool                 `json:"approved"`
+	Exclusive bool                 `json:"exclusive"`
+	Commands  map[string][]Command `json:"commands,omitempty"`
 }
 
 type FusionSnapshot struct {
@@ -57,10 +63,11 @@ type FusionSource struct {
 }
 
 type FloorPin struct {
-	Refs  []string  `json:"refs,omitempty"`
-	Group string    `json:"group"`
-	Point []float64 `json:"point"`
-	Lamp  bool      `json:"lamp,omitempty"`
+	Refs    []string  `json:"refs,omitempty"`
+	Group   string    `json:"group"`
+	Point   []float64 `json:"point"`
+	LampRef string    `json:"lamp_ref,omitempty"`
+	LampID  string    `json:"lamp_id,omitempty"`
 }
 
 type FloorPlan struct {
@@ -187,13 +194,15 @@ func (s *Service) Fusion(ctx context.Context, a Actor, id string) (FusionView, e
 		}
 	}
 	current, err := s.Integrations.Get(ctx, a.FamilyID, id)
-	if err != nil || current.ID != id || current.FamilyID != a.FamilyID || !current.Enabled ||
-		current.BaseURL != integration.BaseURL || current.KeyVersion != integration.KeyVersion ||
-		!bytes.Equal(current.AccessTokenCiphertext, integration.AccessTokenCiphertext) {
+	if err != nil || !sameActiveConnection(current, integration) {
 		return FusionView{}, businessError(CodeNotConfigured, "HA connection changed", nil)
 	}
 	result.Revision = snap.Revision
 	result.Layout = make(map[string]FusionSource)
+	unseen := make(map[string]int)
+	for _, item := range snap.Entities {
+		unseen[item.Group]++
+	}
 	for _, row := range rows {
 		item, found := snap.Entities[row.EntityID]
 		if !found || row.Source.ManagementOnly || item.Proof == "" || item.Proof != sourceProof(row.EntityID, row.Source) || !groupID.MatchString(item.Group) {
@@ -202,14 +211,50 @@ func (s *Service) Fusion(ctx context.Context, a Actor, id string) (FusionView, e
 		item.Proof = ""
 		if !manager {
 			item.Published = false
+			if !item.Hidden {
+				unseen[item.Group]--
+			}
 		}
 		result.Layout[row.ID] = item
 	}
+	if !manager {
+		// A shared alias can describe other members of a partially visible group.
+		names := make(map[string]string)
+		for _, row := range rows {
+			if item, ok := result.Layout[row.ID]; ok && unseen[item.Group] > 0 {
+				name := strings.TrimSpace(row.Name)
+				if name == "" {
+					name = row.EntityID
+				}
+				if !item.Hidden && (names[item.Group] == "" || name < names[item.Group]) {
+					names[item.Group] = name
+				}
+				item.Name = name
+				result.Layout[row.ID] = item
+			}
+		}
+		for id, item := range result.Layout {
+			if name := names[item.Group]; name != "" && !item.Hidden {
+				item.Name = name
+				result.Layout[id] = item
+			}
+		}
+		content, err := json.Marshal(result.Layout)
+		if err != nil {
+			return FusionView{}, err
+		}
+		digest := sha256.Sum256(content)
+		result.Revision = "fusion-" + hex.EncodeToString(digest[:])
+	}
 	if allowFloor && snap.Plan != nil && validFloorModel(snap.Plan.Model) {
 		sources := map[string]string{}
+		lamps := map[string]string{}
 		for _, row := range visible {
 			if item, ok := result.Layout[row.ID]; ok && !item.Hidden {
 				sources[row.EntityID] = item.Group
+				if row.Domain == "light" && strings.HasPrefix(row.EntityID, "light.") {
+					lamps[row.EntityID] = row.ID
+				}
 			}
 		}
 		plan := *snap.Plan
@@ -220,6 +265,12 @@ func (s *Service) Fusion(ctx context.Context, a Actor, id string) (FusionView, e
 			}
 			for _, ref := range pin.Refs {
 				if sources[ref] == pin.Group {
+					// Never forward an upstream-supplied NAS id.
+					pin.LampID = ""
+					if sources[pin.LampRef] == pin.Group && slices.Contains(pin.Refs, pin.LampRef) {
+						pin.LampID = lamps[pin.LampRef]
+					}
+					pin.LampRef = ""
 					pin.Refs = nil
 					plan.Pins = append(plan.Pins, pin)
 					break
@@ -296,7 +347,13 @@ func (s *Service) editFusion(ctx context.Context, a Actor, id string, req Layout
 		return businessError(CodeInvalidArgument, "invalid Fusion action", nil)
 	}
 	edit := FusionEdit{Action: req.Action, Revision: req.Members[0].Revision, Name: name, Entities: map[string]string{},
-		Approved: req.Approved, Exclusive: req.Exclusive, Idle: req.Idle, Active: req.Active}
+		Idle: req.Idle, Active: req.Active}
+	if isApple {
+		edit.Approval = &FusionApproval{Approved: req.Approved, Exclusive: req.Exclusive}
+	}
+	if isPublish {
+		edit.Approval.Commands = make(map[string][]Command, len(req.Members))
+	}
 	for _, m := range req.Members {
 		row, ok := rows[m.ID]
 		if !ok || row.Source.RegistryID == "" || row.Source.ManagementOnly || row.Domain == "scene" || row.Domain == "script" ||
@@ -305,10 +362,17 @@ func (s *Service) editFusion(ctx context.Context, a Actor, id string, req Layout
 		}
 		if isPublish {
 			grant, e := s.Permissions.Get(ctx, a.FamilyID, id, row.EntityID, a.Role, a.UserID)
-			if e != nil || !grant.appliesTo(a, row) || !row.IsVisible || !grant.CanView ||
-				(row.Domain != "sensor" && (!row.IsControllable || !grant.CanControl || !hasBridgeCommands(row, grant))) {
+			commands := bridgeCommands(row, grant.AllowedCommands)
+			if commands == nil || e != nil || !grant.appliesTo(a, row) || !row.IsVisible || !grant.CanView ||
+				(len(commands) > 0 && (!row.IsControllable || !grant.CanControl)) {
 				return businessError(CodeForbidden, "missing permissions for Apple publication", nil)
 			}
+			for _, command := range commands {
+				if !slices.Contains(grant.AllowedCommands, command) {
+					return businessError(CodeForbidden, "missing permissions for Apple publication", nil)
+				}
+			}
+			edit.Approval.Commands[row.EntityID] = commands
 		}
 		edit.Entities[row.EntityID] = sourceProof(row.EntityID, row.Source)
 	}
@@ -322,7 +386,33 @@ func (s *Service) editFusion(ctx context.Context, a Actor, id string, req Layout
 	return nil
 }
 
-func hasBridgeCommands(row HAEntity, grant EntityPermission) bool {
+// Only send the reviewed bridge scope, never unrelated account permissions.
+// Fusion checks its live service tree against this ceiling before saving.
+func bridgeCommands(row HAEntity, granted []Command) []Command {
+	switch row.Domain {
+	case "sensor":
+		return []Command{}
+	case "light", "switch":
+		if !commandAllowedForEntity(row, CommandTurnOn, CommandParameters{}) ||
+			!commandAllowedForEntity(row, CommandTurnOff, CommandParameters{}) {
+			return nil
+		}
+	case "climate":
+		if !grantSupportsCommand(row, CommandSetHVACMode) || !grantSupportsCommand(row, CommandSetTemperature) {
+			return nil
+		}
+		required := []Command{CommandSetHVACMode, CommandSetTemperature}
+		// HA may offer custom fan/swing modes with no HAP equivalent.
+		// Fusion rejects the entire edit if an actual service exceeds this set.
+		for _, command := range []Command{CommandSetFanMode, CommandSetSwingMode} {
+			if grantSupportsCommand(row, command) && slices.Contains(granted, command) {
+				required = append(required, command)
+			}
+		}
+		return required
+	default:
+		return nil
+	}
 	required := []Command{CommandTurnOn, CommandTurnOff}
 	if row.Domain == "light" {
 		for _, c := range row.Capabilities {
@@ -334,25 +424,5 @@ func hasBridgeCommands(row HAEntity, grant EntityPermission) bool {
 			}
 		}
 	}
-	if row.Domain == "climate" {
-		required = []Command{CommandSetHVACMode, CommandSetTemperature}
-		if slices.Contains(row.Capabilities, "set_fan_mode") || len(row.FanModes) > 0 {
-			required = append(required, CommandSetFanMode)
-		}
-		if slices.Contains(row.Capabilities, string(CommandSetSwingMode)) {
-			required = append(required, CommandSetSwingMode)
-		}
-	}
-	for _, command := range required {
-		found := false
-		for _, allowed := range grant.AllowedCommands {
-			if allowed == command {
-				found = true
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	return required
 }

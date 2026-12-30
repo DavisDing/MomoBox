@@ -768,6 +768,19 @@ void main() {
       });
     }
 
+    test('命令限流保留等待秒数且不翻转设备状态', () async {
+      final repository = _FakeHaRepository()
+        ..commandFailure = NasApiError(
+          kind: NasApiErrorKind.rateLimited,
+          message: '请求过于频繁，请在 17 秒后重试。',
+        );
+      final controller = await _controller(repository);
+      addTearDown(controller.dispose);
+      await controller.toggleDevice(_deviceId);
+      expect(controller.state.devices.single.isOn, isFalse);
+      expect(controller.state.commandError, contains('17 秒'));
+    });
+
     test('服务端 HA_UNSUPPORTED_COMMAND 给出明确错误', () async {
       final repository = _FakeHaRepository()
         ..commandFailure = NasApiError(

@@ -25,6 +25,7 @@ class HomeScreen extends ConsumerWidget {
     final palette = MomoPalette.fromStoredValue(ref.watch(themeNameProvider).valueOrNull);
     final inventoryAsync = ref.watch(inventoryProvider);
     final summary = ref.watch(reminderSummaryProvider);
+    final today = ref.watch(familyTodayProvider);
     final shoppingAsync = ref.watch(shoppingProvider);
     final homeState = ref.watch(smartHomeControllerProvider);
     return Scaffold(
@@ -57,7 +58,7 @@ class HomeScreen extends ConsumerWidget {
               case 'shopping_summary':
                 return _buildShoppingSummaryCard(context, shoppingAsync, summary, palette);
               case 'chores_card':
-                return _buildChoresCard(context, ref);
+                return _buildChoresCard(context, ref, today);
               case 'smart_home_quick':
                 return _buildSmartHomeQuickSection(context, ref, homeState);
               default:
@@ -67,7 +68,6 @@ class HomeScreen extends ConsumerWidget {
 
           final insets = MomoMobileLayout.pageInsets(context);
           final ordered = sectionOrder.where(defaultHomeSectionOrder.contains);
-          final today = items.isEmpty ? DateTime.now() : items.first.calendarToday;
           const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 
           return SafeArea(
@@ -379,7 +379,7 @@ class HomeScreen extends ConsumerWidget {
       );
   }
 
-  Widget _buildChoresCard(BuildContext context, WidgetRef ref) {
+  Widget _buildChoresCard(BuildContext context, WidgetRef ref, DateTime today) {
     final theme = Theme.of(context);
     final choresAsync = ref.watch(choresProvider);
 
@@ -414,7 +414,9 @@ class HomeScreen extends ConsumerWidget {
                 ),
               ),
               error: (err, _) => Text('周期数据加载异常：', style: const TextStyle(fontSize: MomoTextSize.caption)),
-              data: (chores) {
+              data: (allChores) {
+                final chores = allChores.where((chore) => chore.isEnabled).toList()
+                  ..sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
                 if (chores.isEmpty) {
                   return InkWell(
                     onTap: () => ChoresSheet.show(context),
@@ -440,8 +442,8 @@ class HomeScreen extends ConsumerWidget {
                 return Column(
                   children: [
                     ...chores.take(3).map((chore) {
-                      final isDue = chore.isDue();
-                      final days = chore.daysUntil();
+                      final isDue = chore.isDue(today: today);
+                      final days = chore.daysUntil(today: today);
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: _HomeFlowRow(
@@ -477,14 +479,14 @@ class HomeScreen extends ConsumerWidget {
                             const SizedBox(width: 8),
                             IconButton(
                               tooltip: '完成「${chore.title}」',
-                              onPressed: () async {
-                                await ref.read(choreServiceProvider).completeChore(chore.id);
-                                if (context.mounted) {
+                              onPressed: () => runChoreAction(context, () async {
+                                final done = await ref.read(choreServiceProvider).completeChore(chore.id);
+                                if (context.mounted && done != null) {
                                   showAppSnackBar(context,
                                     SnackBar(content: Text('已打卡「${chore.title}」'), duration: const Duration(seconds: 1)),
                                   );
                                 }
-                              },
+                              }),
                               icon: Icon(Icons.check_circle_outline, size: 24, color: Theme.of(context).colorScheme.primary),
                             ),
                           ],

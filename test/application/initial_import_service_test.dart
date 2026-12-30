@@ -197,6 +197,27 @@ void main() {
     expect(api.confirms, [preview.importId]);
   });
 
+  test('零数量报废只归档状态，不改变当前库存，其他零数量流水阻止导入', () async {
+    final product = await database.select(database.products).getSingle();
+    Future<void> add(String type) async {
+      await database.into(database.stockMovements).insert(
+        StockMovementsCompanion.insert(
+          id: 'zero-$type', productId: product.id, type: type, quantity: 0,
+          createdAt: DateTime.utc(2026, 10, 22),
+        ),
+      );
+    }
+    await add('discard');
+    final preview = await service.preview();
+    expect(preview.blockers, isEmpty);
+    final rows = preview.manifest['history'] as List;
+    expect(rows.singleWhere((row) => row['type'] == 'discard')['quantity'], 0);
+    expect((preview.manifest['product_batches'] as List).single['quantity'], 5);
+    expect(preview.exclusions.join(), contains('NAS 媒体'));
+    await add('consume');
+    expect((await service.preview()).blockers.join(), contains('zero-consume'));
+  });
+
   test('local replenish history exports adjustment as the import adjust enum', () async {
     final batch = await database.select(database.productBatches).getSingle();
     await inventory.replenishBatch(batch.id, 2);
@@ -268,11 +289,16 @@ void main() {
     expect(api.confirms, isEmpty);
   });
 
-  for (final invalidPage in const [
-    NasImportHistoryPage(records: [], nextCursor: 1, until: 2, hasMore: true),
-    NasImportHistoryPage(records: [], nextCursor: 1, until: 2, hasMore: false),
+  for (final invalidPage in [
+    const NasImportHistoryPage(records: [{'id': 'item-2', 'cursor': 2}], nextCursor: 2, until: 2, hasMore: true),
+    NasImportHistoryPage(
+      records: [for (var i = 1; i <= 101; i++) {'id': 'item-$i', 'cursor': i}],
+      nextCursor: 101, until: 101, hasMore: false,
+    ),
+    const NasImportHistoryPage(records: [], nextCursor: 1, until: 2, hasMore: true),
+    const NasImportHistoryPage(records: [], nextCursor: 1, until: 2, hasMore: false),
   ]) {
-    test('malformed history pagination preserves cursor and invalidates pre-import snapshot ${invalidPage.hasMore}', () async {
+    test('malformed history pagination preserves cursor and invalidates pre-import snapshot ${invalidPage.hasMore}/${invalidPage.nextCursor}', () async {
       final preview = await service.preview();
       await service.prepare(preview);
       api.historyOverride = invalidPage;

@@ -307,7 +307,6 @@ class NasHomeAssistantApi {
       expectBody: false,
     );
   }
-
 }
 
 List<T> _parseList<T>(Object? value, T Function(Object?) parser) {

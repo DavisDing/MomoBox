@@ -83,13 +83,17 @@ class _MomoBoxAppState extends ConsumerState<MomoBoxApp> {
         previous?.stop();
         _calendarRefreshScheduler = next;
         final items = ref.read(inventoryProvider).valueOrNull;
-        if (items != null && items.isNotEmpty) {
-          next.updateTimeZone(items.first.familyTimeZone);
-        }
+        next.updateTimeZone(items?.firstOrNull?.familyTimeZone ??
+            ref.read(familyTimeZoneProvider).valueOrNull);
         next.start();
       },
       fireImmediately: true,
     );
+    ref.listenManual<AsyncValue<String?>>(familyTimeZoneProvider, (_, next) {
+      if (ref.read(inventoryProvider).valueOrNull?.isEmpty == true) {
+        next.whenData(_calendarRefreshScheduler.updateTimeZone);
+      }
+    });
     ref.listenManual<AsyncValue<List<InventoryItem>>>(
       inventoryProvider,
       (_, next) {
@@ -138,7 +142,7 @@ class _MomoBoxAppState extends ConsumerState<MomoBoxApp> {
 
   Future<void> _reconcileInventoryAndSync(List<InventoryItem> items) async {
     _calendarRefreshScheduler.updateTimeZone(
-      items.isEmpty ? null : items.first.familyTimeZone,
+      items.firstOrNull?.familyTimeZone ?? ref.read(familyTimeZoneProvider).valueOrNull,
     );
     // 低库存确认只在一个提醒周期内有效；库存恢复正常时清除旧确认。
     try {

@@ -280,12 +280,9 @@ class ShoppingRepository {
               ..where((entry) => entry.id.equals(entryId)))
             .write(
           ShoppingEntriesCompanion(
-            productId: authoritativeSnapshot &&
-                    (payload.containsKey('product_id') || payload.containsKey('productId'))
+            productId: payload.containsKey('product_id') || payload.containsKey('productId')
                 ? Value(productId)
-                : productId == null
-                    ? const Value.absent()
-                    : Value(productId),
+                : const Value.absent(),
             itemName: name == null ? const Value.absent() : Value(name),
             category: _nullableCompanion(payload, 'category'),
             targetQuantity: quantity == null ? const Value.absent() : Value(quantity),

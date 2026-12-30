@@ -18,7 +18,7 @@
 - 2026-11-11 默认端口源码更新：后端监听 `0.0.0.0:18473`，Docker EXPOSE 及四套 Compose 的容器端口统一18473，默认宿主映射 `18473:18473`；健康检查读取同一HTTP_ADDR。旧部署需同步调整原HTTP_ADDR、映射及宿主端口设置，保存的App连接地址不自动修改；发布和现场验收另行记录。
 - State：flutter_riverpod
 - Routing：go_router
-- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0014`，wire schema/protocol 1/1。`0013` 为商品图片、OCR 和删除记录建立家庭增量游标。
+- 数据版本：本地 Drift/SQLite schema 7，NAS migration `0001`～`0019`，wire schema/protocol 1/1。`0013` 为商品图片、OCR 和删除记录建立家庭增量游标。
 - Local notifications：flutter_local_notifications + timezone
 - Barcode / OCR：mobile_scanner；OCR由NAS Tesseract执行，手机仅暂存/上传/缓存结果（无MLKit依赖）
 - AI：NAS Compose配置兼容网关（含LiteLLM）、密钥和允许模型；手机仅选择模型别名，通过认证NAS接口调用
@@ -61,7 +61,7 @@ Repositories & External Connectors
   └─ Home Assistant Connector (NAS 侧托管令牌，局域网控制，可选增强)
 ```
 
-App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及同步；首位使用者创建家庭，后续通过邀请码加入。断网允许原归属已初始化的缓存查看，恢复连接自动同步，离线业务写入受阻。HA按需配置，管理Token只在NAS加密保存，控制遵守实体权限与typed command白名单。AI网关和密钥只在NAS Compose配置，App通过模型目录选择别名；NAS不内置模型运行器。
+App必须搭配NAS Docker后端，地址和账号接入后自动配置设备及同步；首位使用者创建家庭，后续凭邀请码申请，创建人或管理员任一人批准后加入。仅创建人任免及移除管理员，二者均可移除普通成员。申请与权限规则见 AC-040，迁移 `0019`。断网允许原归属已初始化的缓存查看，恢复连接自动同步，离线业务写入受阻。HA按需配置，管理Token只在NAS加密保存，控制遵守实体权限与typed command白名单。AI网关和密钥只在NAS Compose配置，App通过模型目录选择别名；NAS不内置模型运行器。
 
 ## 5. 已确认业务规则
 
@@ -134,7 +134,7 @@ GitHub Actions 使用 `.github/workflows/pipeline.yml` 执行验证及发布，`
 
 ## 9. 长期事实更新与历史记录
 
-2026-11-13：用户确认取消单机模式，账号/邀请码保留，设备与同步初始化自动化；NAS暂不可达时原归属缓存可读，写操作暂停。NAS新增首家庭幂等初始化、邀请码原子注册及模型目录/别名选择；手机AI凭据和本地OCR路径及依赖已移除。数据schema不变、业务资料保留，旧工作区不自动改绑。后续长期事实建议以本节及当前第1～6节为准，历史相反说明均视为已替代；本地验证与现场验收见VALIDATION分别记录。
+2026-11-13：用户确认取消单机模式，账号/邀请码保留，设备与同步初始化自动化；NAS暂不可达时原归属缓存可读，写操作暂停。NAS新增首家庭幂等初始化、邀请码原子注册（后续由 AC-040 的申请复核流程替代）及模型目录/别名选择；手机AI凭据和本地OCR路径及依赖已移除。数据schema不变、业务资料保留，旧工作区不自动改绑。后续长期事实建议以本节及当前第1～6节为准，历史相反说明均视为已替代；本地验证与现场验收见VALIDATION分别记录。
 
 以下为历史更新记录：
 

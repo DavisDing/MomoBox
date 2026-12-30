@@ -82,6 +82,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final change in ['切换会话', '撤回权限', '设备状态变化']) {
+    testWidgets('确认期间$change，未发出指令且可重新核对', (tester) async {
+      final fixture = await _Fixture.create(tester);
+      var commands = 0;
+      var status = '关闭';
+      fixture.actions = AiInventoryActionService(
+        fixture.settings,
+        fixture.inventory,
+        describeDevice: (_) async => '打开床头灯，当前$status',
+        executeDevice: (_) async {
+          commands++;
+          return '已打开床头灯';
+        },
+      );
+      await fixture.pump(tester, {
+        'kind': 'device_control',
+        'id': 'ha::light.bedside',
+        'command': 'turn_on',
+      });
+      final origin = fixture.store.current;
+      await tester.tap(find.text('查看并确认操作'));
+      await _flush(tester);
+      if (change == '切换会话') fixture.store.create();
+      if (change == '撤回权限') {
+        fixture.settings.values[AiInventoryActionService.permissionKey] = 'false';
+      }
+      if (change == '设备状态变化') status = '开启';
+      await tester.tap(find.text('确认执行'));
+      await _flush(tester);
+      expect(commands, 0);
+      expect(fixture.store.actionReceipts, isEmpty);
+      expect(origin.messages, hasLength(1));
+      fixture.settings.values[AiInventoryActionService.permissionKey] = 'true';
+      fixture.store.select(origin.id);
+      await _flush(tester);
+      expect(find.text('查看并确认操作'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final pending in [false, true]) {
     testWidgets('设备${pending ? '状态待核实' : '已开启'}写回会话，不能复用操作前off或重复提交', (
       tester,

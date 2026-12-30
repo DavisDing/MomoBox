@@ -5,6 +5,8 @@
 /// so clients remain compatible with older NAS responses.
 library;
 
+import 'nas_models.dart';
+
 Map<String, dynamic> _object(Object? value, String name) {
   if (value is! Map) throw FormatException('$name must be an object.');
   return Map<String, dynamic>.from(value);
@@ -169,6 +171,43 @@ class NasFamilyMemberDto {
       nickname: _requiredString(json, 'nickname'),
       role: _requiredString(json, 'role'),
       joinedAt: _requiredDateTime(json, 'joined_at', aliases: const ['joinedAt']),
+    );
+  }
+}
+
+class NasJoinRequestDto {
+  const NasJoinRequestDto({
+    required this.id,
+    required this.familyId,
+    required this.applicant,
+    required this.status,
+    required this.createdAt,
+    this.reviewedAt,
+    this.reviewedBy,
+  });
+
+  final String id;
+  final String familyId;
+  final NasUser applicant;
+  final String status;
+  final DateTime createdAt;
+  final DateTime? reviewedAt;
+  final String? reviewedBy;
+
+  factory NasJoinRequestDto.fromJson(Object? value) {
+    final json = _object(value, 'join request');
+    final status = _requiredString(json, 'status');
+    if (!const {'pending', 'approved', 'rejected'}.contains(status)) {
+      throw const FormatException('Invalid join request status');
+    }
+    return NasJoinRequestDto(
+      id: _requiredString(json, 'id'),
+      familyId: _requiredString(json, 'family_id'),
+      applicant: NasUser.fromJson(json['applicant']),
+      status: status,
+      createdAt: _requiredDateTime(json, 'created_at'),
+      reviewedAt: _optionalDateTime(json, 'reviewed_at'),
+      reviewedBy: _optionalString(json, 'reviewed_by'),
     );
   }
 }

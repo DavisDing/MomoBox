@@ -1,12 +1,22 @@
 import 'dart:convert';
 
+import '../inventory/expiry_rules.dart';
+
 /// 周期循环模式
 enum ChoreRepeatInterval {
   daily,
   weekly,
   biweekly,
   monthly,
-  quarterly,
+  quarterly;
+
+  DateTime nextAfter(DateTime date) => switch (this) {
+    daily => ExpiryRules.addCalendarDays(date, 1),
+    weekly => ExpiryRules.addCalendarDays(date, 7),
+    biweekly => ExpiryRules.addCalendarDays(date, 14),
+    monthly => ExpiryRules.addCalendarMonths(date, 1),
+    quarterly => ExpiryRules.addCalendarMonths(date, 3),
+  };
 }
 
 /// 周期家务/维护提醒模型
@@ -33,48 +43,26 @@ class ChoreItem {
   final bool isEnabled;
   final String? notes;
 
-  /// 计算周期天数
-  int get intervalDays => switch (repeatInterval) {
-        ChoreRepeatInterval.daily => 1,
-        ChoreRepeatInterval.weekly => 7,
-        ChoreRepeatInterval.biweekly => 14,
-        ChoreRepeatInterval.monthly => 30,
-        ChoreRepeatInterval.quarterly => 90,
-      };
-
   /// 周期描述文字
   String get repeatDescription => switch (repeatInterval) {
         ChoreRepeatInterval.daily => '每天',
         ChoreRepeatInterval.weekly => '每周',
         ChoreRepeatInterval.biweekly => '每两周',
         ChoreRepeatInterval.monthly => '每月',
-        ChoreRepeatInterval.quarterly => '每季度 (90天)',
+        ChoreRepeatInterval.quarterly => '每季度',
       };
 
   /// 是否今天待办或已逾期
-  bool isDue({DateTime? today}) {
-    final now = today ?? DateTime.now();
-    final todayDate = DateTime(now.year, now.month, now.day);
-    final dueDate = DateTime(nextDueDate.year, nextDueDate.month, nextDueDate.day);
-    return isEnabled && !dueDate.isAfter(todayDate);
-  }
+  bool isDue({DateTime? today}) => isEnabled && daysUntil(today: today) <= 0;
 
-  /// 距到期天数（负数表示逾期）
-  int daysUntil({DateTime? today}) {
-    final now = today ?? DateTime.now();
-    final todayDate = DateTime(now.year, now.month, now.day);
-    final dueDate = DateTime(nextDueDate.year, nextDueDate.month, nextDueDate.day);
-    return dueDate.difference(todayDate).inDays;
-  }
+  int daysUntil({DateTime? today}) =>
+      ExpiryRules.daysUntil(nextDueDate, today: today)!;
 
-  /// 完成本次家务并推算下一次到期时间
   ChoreItem complete({DateTime? completionDate}) {
-    final doneDate = completionDate ?? DateTime.now();
-    final base = DateTime(doneDate.year, doneDate.month, doneDate.day);
-    final next = base.add(Duration(days: intervalDays));
+    final doneDate = ExpiryRules.dateOnly(completionDate ?? DateTime.now());
     return copyWith(
       lastCompletedDate: doneDate,
-      nextDueDate: next,
+      nextDueDate: repeatInterval.nextAfter(doneDate),
     );
   }
 
@@ -155,7 +143,7 @@ class ChoreItem {
         title: '更换床单被罩',
         category: '家居清洁',
         repeatInterval: ChoreRepeatInterval.biweekly,
-        nextDueDate: base.add(const Duration(days: 14)),
+        nextDueDate: ChoreRepeatInterval.biweekly.nextAfter(base),
         notes: '高温清洗杀菌并暴晒晾干',
       ),
       ChoreItem(
@@ -163,7 +151,7 @@ class ChoreItem {
         title: '洗涤/消毒浴巾毛巾',
         category: '个人卫生',
         repeatInterval: ChoreRepeatInterval.weekly,
-        nextDueDate: base.add(const Duration(days: 7)),
+        nextDueDate: ChoreRepeatInterval.weekly.nextAfter(base),
         notes: '定期清洗防止滋生细菌',
       ),
       ChoreItem(
@@ -171,7 +159,7 @@ class ChoreItem {
         title: '更换净水器/滤水壶滤芯',
         category: '耗材更换',
         repeatInterval: ChoreRepeatInterval.monthly,
-        nextDueDate: base.add(const Duration(days: 30)),
+        nextDueDate: ChoreRepeatInterval.monthly.nextAfter(base),
         notes: '保障家庭饮用水质健康',
       ),
     ];

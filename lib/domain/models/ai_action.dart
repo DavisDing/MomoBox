@@ -89,6 +89,10 @@ class AiInventoryAction {
     try {
       final envelope = jsonDecode(text);
       if (envelope is! Map || envelope['action'] is! Map) return null;
+      if (envelope.keys.any((key) => key != 'reply' && key != 'action') ||
+          (envelope.containsKey('reply') && envelope['reply'] is! String)) {
+        return null;
+      }
       return fromJson(Map<String, Object?>.from(envelope['action'] as Map), onError: onError);
     } catch (_) {
       return null;

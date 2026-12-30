@@ -154,6 +154,54 @@ WHERE family_id = $1 AND entity_id = 'climate.room' RETURNING id::text`, familyI
 			}
 		}
 	})
+	t.Run("floor sharing rechecks the manager at write time", func(t *testing.T) {
+		store := NewPermissionRepository(db)
+		owner := homeassistant.Actor{FamilyID: familyID, UserID: userID, Role: homeassistant.RoleOwner}
+		manager := homeassistant.Actor{FamilyID: familyID, UserID: memberID, Role: homeassistant.RoleAdmin}
+		set := func(actor homeassistant.Actor, target string, view bool) error {
+			return store.SetFloorAccess(ctx, actor, integrationID, homeassistant.FloorGrant{UserID: target, View: &view})
+		}
+		setRole := func(role string) {
+			t.Helper()
+			if _, err := db.ExecContext(ctx, "UPDATE family_members SET role=$3 WHERE family_id=$1 AND user_id=$2", familyID, memberID, role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setRole("admin")
+		defer setRole("member")
+		if err := set(owner, memberID, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := set(manager, peerID, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := set(owner, memberID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := set(manager, peerID, false); err == nil {
+			t.Fatal("revoked administrator removed an existing reader")
+		}
+		if readers, err := store.FloorUsers(ctx, owner, integrationID); err != nil || len(readers) != 1 || readers[0] != peerID {
+			t.Fatalf("reader changed after rejected revocation: %v %v", readers, err)
+		}
+		if err := set(owner, peerID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := set(manager, peerID, true); err == nil {
+			t.Fatal("revoked administrator added a reader")
+		}
+		stale := manager
+		stale.Role = homeassistant.RoleOwner
+		if _, err := store.FloorUsers(ctx, stale, integrationID); err == nil {
+			t.Fatal("former owner retained implicit floor access")
+		}
+		if err := set(stale, peerID, true); err == nil {
+			t.Fatal("stale owner role authorized a reader")
+		}
+		if readers, err := store.FloorUsers(ctx, owner, integrationID); err != nil || len(readers) != 0 {
+			t.Fatalf("unexpected readers after rejected grant: %v %v", readers, err)
+		}
+	})
 	var inherited int
 	if err := db.QueryRowContext(ctx, `
 SELECT count(*) FROM ha_entity_permissions p

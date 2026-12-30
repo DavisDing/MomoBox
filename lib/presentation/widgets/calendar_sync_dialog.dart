@@ -189,8 +189,11 @@ class _CalendarSyncDialogState extends ConsumerState<CalendarSyncDialog> {
               ? await ref.read(choresProvider.future)
               : const <ChoreItem>[];
       if (!mounted) return;
+      final zone = await ref.read(familyTimeZoneProvider.future);
+      if (!mounted) return;
       final events = CalendarSyncService.buildEvents(
         items: items,
+        familyTimeZone: zone,
         options: options,
         chores: chores,
         now: ref.read(calendarClockProvider)(),
