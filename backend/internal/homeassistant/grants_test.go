@@ -132,3 +132,38 @@ func TestAssistantGrantKeepsSpecialCommandsManual(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantGrantCompletesRoutineControlsWithoutRemovingManualControls(t *testing.T) {
+	actor := Actor{UserID: "owner", FamilyID: "family", Role: RoleOwner}
+	integration := Integration{ID: "ha", FamilyID: actor.FamilyID, Enabled: true}
+	target := GrantTarget{UserID: "member", Role: RoleMember, MembershipID: "membership"}
+	entity := HAEntity{ID: "row", FamilyID: actor.FamilyID, IntegrationID: integration.ID,
+		EntityID: "light.bed", Domain: "light", IsVisible: true, IsControllable: true,
+		Source: SourceMetadata{RegistryID: "bed"},
+		Capabilities: []string{"on_off", "brightness", "set_color_temp", "set_light_effect"}}
+	partial := EntityPermission{EntityRowID: entity.ID, EntityID: entity.EntityID,
+		FamilyID: actor.FamilyID, IntegrationID: integration.ID, UserID: target.UserID,
+		Role: target.Role, CanView: true, CanControl: true,
+		AllowedCommands: []Command{CommandTurnOn, CommandSetColorTemp}}
+	req := GrantRequest{Operation: "preview", IntegrationID: integration.ID, UserID: target.UserID}
+	entities, permissions := []HAEntity{entity}, []EntityPermission{partial}
+	preview, _, err := PlanGrants(actor, req, target, integration, entities, permissions)
+	if err != nil || len(preview.Features) != 1 || preview.Features[0].Control {
+		t.Fatalf("partial permission treated as complete: %+v, %v", preview, err)
+	}
+	req.Operation, req.Revision, req.Access, req.IDs = "apply", preview.Revision, "control", []string{entity.ID}
+	_, updates, err := PlanGrants(actor, req, target, integration, entities, permissions)
+	if err != nil || len(updates) != 1 {
+		t.Fatalf("could not complete the grant: %+v, %v", updates, err)
+	}
+	commands := updates[0].AllowedCommands
+	if len(commands) != 5 || !slices.Contains(commands, CommandSetColorTemp) ||
+		!slices.Contains(commands, CommandSetBrightness) || slices.Contains(commands, CommandSetLightEffect) {
+		t.Fatalf("incorrect command list: %v", commands)
+	}
+	req.Operation = "preview"
+	complete, _, err := PlanGrants(actor, req, target, integration, entities, updates)
+	if err != nil || len(complete.Features) != 1 || !complete.Features[0].Control {
+		t.Fatalf("completed permission still needs a grant: %+v, %v", complete, err)
+	}
+}

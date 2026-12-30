@@ -1005,7 +1005,7 @@ paths:
   /home-assistant/permission-grants:
     post:
       tags: [home-assistant]
-      description: 仅当前家庭创建者或管理员可预览本家庭一个账号的日常设备权限。角色由 NAS 读取。确认时按同一账号、连接、预览版本和实体行 ID 一次性新增授权。只读功能只授予查看，已有控制白名单保持不变。
+      description: 仅当前家庭创建者或管理员可预览本家庭一个账号的日常设备权限。角色由 NAS 读取。确认时按同一账号、连接、预览版本和实体行 ID 一次性新增授权。只读功能只授予查看。控制授权补齐常规命令并保留已有白名单。
       requestBody:
         required: true
         content:
@@ -1037,7 +1037,7 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
         '200':
-          description: 预览返回目标账号、权限、设备归属和可新增的常规命令，不含实时状态。确认成功只返回写入项数。
+          description: 预览返回目标账号、权限、设备归属和适用的常规命令，不含实时状态。确认成功只返回写入项数。
           content:
             application/json:
               schema:
@@ -1067,7 +1067,7 @@ paths:
                         device: {type: string}
                         area: {type: string}
                         view: {type: boolean}
-                        control: {type: boolean}
+                        control: {type: boolean, description: 该实体的全部适用常规命令均已获授权。}
                         commands:
                           type: array
                           items: {type: string, enum: [turn_on, turn_off, toggle, set_brightness, set_temperature, set_hvac_mode, play, pause]}

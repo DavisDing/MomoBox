@@ -95,11 +95,12 @@ class _Fixture {
       return _json({'entities': permissions.any((p) => p['role'] == 'owner' && p['can_view'] == true) ? [entity] : []});
     }
     if (path.endsWith('/permissions')) {
-      if (request.method == 'PUT') {
-        final permission = jsonDecode(request.body) as Map<String, dynamic>;
+      if (request.method == 'POST') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
         permissions.removeWhere((p) => p['role'] == permission['role']);
         permissions.add(permission);
-        return _json(permission);
+        return http.Response('', 204);
       }
       return _json({'permissions': permissions});
     }
@@ -359,7 +360,7 @@ void main() {
       expect(fixture.permissions, isEmpty);
       expect(fixture.requests.where((r) => r.url.path.endsWith('/state')), isEmpty);
       expect(controller.state.commandError, isNull);
-      await controller.updatePermission(const NasHaEntityPermission(integrationId: 'ha', entityId: 'light.kitchen', role: 'owner', canView: true, canControl: false, allowedCommands: []));
+      expect(await controller.updateDevicePermissions(const [NasHaEntityPermission(integrationId: 'ha', entityId: 'light.kitchen', entityRowId: 'row', role: 'owner', canView: true, canControl: false, allowedCommands: [])]), isTrue);
       expect(controller.state.entities, hasLength(1));
       expect(controller.state.entityStates['ha::light.kitchen']!.state, 'off');
       expect(controller.powerUnavailableReason('ha::light.kitchen', turnOn: true), isNotNull);

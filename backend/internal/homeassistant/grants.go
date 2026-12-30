@@ -77,7 +77,7 @@ func (s *Service) ReviewGrants(ctx context.Context, actor Actor, req GrantReques
 	return store.ReviewGrants(ctx, actor, req)
 }
 
-// Fan speed, volume, scenes and scripts require separate manual authorization.
+// The assistant only grants routine commands. Use the device card for the full list.
 func grantCommands(e HAEntity) []Command {
 	commands := []Command{}
 	if !e.IsControllable {
@@ -158,7 +158,9 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 		}
 		p := current[e.ID]
 		f := GrantFeature{ID: e.ID, EntityID: e.EntityID, Name: e.Name, Card: key, Device: name,
-			Area: e.AreaName, View: p.CanView, Control: p.CanControl && len(p.AllowedCommands) > 0, Commands: grantCommands(e)}
+			Area: e.AreaName, View: p.CanView, Commands: grantCommands(e)}
+		f.Control = p.CanView && p.CanControl && len(f.Commands) > 0 &&
+			!slices.ContainsFunc(f.Commands, func(c Command) bool { return !slices.Contains(p.AllowedCommands, c) })
 		result.Features = append(result.Features, f)
 		byID[e.ID], sources[e.ID], layouts[e.ID] = f, e.Source, e.Layout
 		capabilities[e.ID] = []any{e.Domain, e.IsControllable, e.Capabilities, e.HVACModes, e.TemperatureMin, e.TemperatureMax}
@@ -182,13 +184,21 @@ func PlanGrants(actor Actor, req GrantRequest, target GrantTarget, integration I
 		f, ok := byID[id]
 		delete(byID, id)
 		control := req.Access == "control" && len(f.Commands) > 0
-		if !ok || f.Control || (f.View && !control) {
+		if !ok || (f.View && (!control || f.Control)) {
 			return GrantResult{}, nil, businessError(CodeInvalidArgument, "invalid or repeated grant target", nil)
 		}
 		p := EntityPermission{EntityRowID: id, EntityID: f.EntityID, IntegrationID: integration.ID,
 			FamilyID: actor.FamilyID, Role: target.Role, UserID: target.UserID, CanView: true, CanControl: control}
+		if existing := current[id]; existing.CanView && existing.CanControl {
+			p.CanControl = true
+			p.AllowedCommands = slices.Clone(existing.AllowedCommands)
+		}
 		if control {
-			p.AllowedCommands = f.Commands
+			for _, command := range f.Commands {
+				if !slices.Contains(p.AllowedCommands, command) {
+					p.AllowedCommands = append(p.AllowedCommands, command)
+				}
+			}
 		}
 		updates = append(updates, p)
 	}

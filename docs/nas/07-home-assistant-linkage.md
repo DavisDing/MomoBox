@@ -1,6 +1,6 @@
 # Home Assistant 事件联动与场景调用
 
-先在 MomoBox 的「Home Assistant 连接配置」保存集成并发现实体。NAS 运行期间会用该集成的已保存凭据订阅指定实体的状态变化。HA 的 `subscribe_trigger` 需要 HA 管理员用户的令牌。用于配置联动规则的 MomoBox 家庭管理员是另一套身份。
+先在 MomoBox 的「Home Assistant 连接配置」保存集成，NAS 会自动同步实体目录。需要检查变动时，使用「核对 HA 目录」。NAS 运行期间会用该集成的已保存凭据订阅指定实体的状态变化。HA 的 `subscribe_trigger` 需要 HA 管理员用户的令牌。用于配置联动规则的 MomoBox 家庭管理员是另一套身份。
 
 ## 夜间门磁通知
 
@@ -55,13 +55,13 @@ NAS 在观察到开洗时读取程序，仅记录已配置的匹配值。程序�
 
 ## 场景与脚本
 
-在 HA 创建场景或无需输入参数的脚本。在 MomoBox 的「Home Assistant 连接配置」发现实体后，选择具体账号或角色默认值，对所需的 `scene.*` 或 `script.*` 打开查看和控制。对应的授权命令是 `activate_scene` 或 `run_script`。
+在 HA 创建场景或无需输入参数的脚本。目录同步后，在 MomoBox 的「实体权限与状态」选择账号或角色默认值，展开所需的 `scene.*` 或 `script.*` 并授权查看及对应命令。对应的授权命令是 `activate_scene` 或 `run_script`。
 
 可从「家居 → 场景与脚本」手动调用，也可在助手聊天里说「激活晚安场景」。确认后，MomoBox 发送该实体的 typed command。成功回执表示 HA 接受调用。下游设备的实际状态可在 HA 中核实。遇到结果未知时，先核实 HA 里的运行或设备状态，再决定是否重新调用。
 
 ## 空调风速与媒体音量
 
-后端升级后重新发现实体。在「Home Assistant 连接配置」为指定账号或角色默认值分别授权 `set_fan_mode`、`volume_up`、`volume_down` 或 `volume_mute`。已有控制授权不会自动授予这些命令。空调只显示实际发现的风速档位，媒体设备按能力提供音量增减和静音操作。`volume_mute` 请求显式传入 `is_volume_muted: true` 或 `false`，分别表示静音与取消静音。权限和审计字段见 [安全契约](03-security.md)。
+在「实体权限与状态」打开相应设备卡并选择授权对象。可以逐条授权或撤销 `set_fan_mode`、`volume_up`、`volume_down` 或 `volume_mute`，也可以一次确认该实体的全部支持命令。目录同步不会自动授予这些命令。空调只显示实际发现的风速档位，媒体设备按能力提供音量增减和静音操作。`volume_mute` 请求显式传入 `is_volume_muted: true` 或 `false`，分别表示静音与取消静音。权限和审计字段见 [安全契约](03-security.md)。
 
 ## 家居事件与保养
 

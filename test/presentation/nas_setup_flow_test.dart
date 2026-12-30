@@ -611,12 +611,18 @@ void main() {
     await fixture.close(disposeAccount: false);
   });
 
-  testWidgets('owner can grant a newly discovered entity without borrowing another role permission', (tester) async {
-    final grants = <String, Map<String, dynamic>>{};
+  testWidgets('single-entity permissions grant all supported commands and can revoke them independently', (tester) async {
+    final grants = <String, Map<String, dynamic>>{
+      'peer': {
+        'integration_id': 'ha', 'entity_id': 'light.kitchen', 'role': 'owner',
+        'user_id': 'peer', 'can_view': true, 'can_control': true,
+        'allowed_commands': ['turn_on'],
+      },
+    };
     final writes = <Map<String, dynamic>>[];
     final entity = {'id': 'row', 'integration_id': 'ha', 'entity_id': 'light.kitchen',
       'domain': 'light', 'name': '厨房灯', 'is_visible': true, 'is_controllable': true,
-      'capabilities': ['on_off']};
+      'capabilities': ['on_off', 'brightness', 'set_color_temp']};
     final sensor = {'id': 'sensor-row', 'integration_id': 'ha', 'entity_id': 'sensor.living_temperature',
       'domain': 'sensor', 'name': '客厅温度', 'is_visible': true, 'is_controllable': false,
       'capabilities': <String>[]};
@@ -634,13 +640,14 @@ void main() {
       }
       if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
       if (path.endsWith('/catalog')) return _json({'entities': [entity, sensor]});
-      if (path.endsWith('/entities')) return _json({'entities': grants['owner']?['can_view'] == true ? [entity] : []});
+      if (path.endsWith('/entities')) return _json({'entities': grants['user']?['can_view'] == true ? [entity] : []});
       if (path.endsWith('/permissions')) {
-        if (request.method == 'PUT') {
+        if (request.method == 'POST') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
-          writes.add(body);
-          grants[body['role'] as String] = body;
-          return _json(body);
+          final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
+          writes.add(permission);
+          grants[permission['user_id'] as String] = permission;
+          return http.Response('', 204);
         }
         return _json({'permissions': grants.values.toList()});
       }
@@ -657,6 +664,7 @@ void main() {
       settingsRepositoryProvider.overrideWithValue(fixture.settingsRepository),
       nasConnectionServiceProvider.overrideWithValue(fixture.connection),
       nasAccountProvider.overrideWith((ref) => fixture.account),
+      nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
     ], child: const MaterialApp(home: HomeAssistantSettingsScreen())));
     await tester.pumpAndSettle();
     expect(writes, isEmpty);
@@ -667,7 +675,7 @@ void main() {
     await tester.tap(find.text('客厅温度'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SwitchListTile, '允许查看状态'), findsOneWidget);
-    expect(find.widgetWithText(SwitchListTile, '允许控制实体'), findsNothing);
+    expect(find.byType(CheckboxListTile), findsNothing);
     expect(writes, isEmpty);
     await tester.tap(find.text('客厅温度'));
     await tester.pumpAndSettle();
@@ -676,21 +684,37 @@ void main() {
     await tester.tap(find.text('厨房灯'));
     await tester.pumpAndSettle();
     final view = find.widgetWithText(SwitchListTile, '允许查看状态');
-    final control = find.widgetWithText(SwitchListTile, '允许控制实体');
+    final colorTemp = find.widgetWithText(CheckboxListTile, '色温');
+    final grantAll = find.text('允许此项查看与全部控制');
     expect(tester.widget<SwitchListTile>(view).value, isFalse);
-    expect(tester.widget<SwitchListTile>(control).onChanged, isNull);
-    await tester.ensureVisible(view);
+    expect(find.text('允许控制实体'), findsNothing);
+    expect(tester.widget<CheckboxListTile>(colorTemp).onChanged, isNull);
+    await tester.ensureVisible(grantAll);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('允许查看状态'));
+    await tester.tap(grantAll);
+    await tester.pumpAndSettle();
+    expect(writes, isEmpty);
+    expect(find.textContaining('厨房灯 ·'), findsOneWidget);
+    await tester.tap(find.text('确认授权'));
     await tester.pumpAndSettle();
     expect(writes.single['role'], 'owner');
     expect(writes.single['user_id'], 'user');
+    expect(writes.single['entity_row_id'], 'row');
     expect(writes.single['can_view'], isTrue);
-    await tester.ensureVisible(control);
+    expect(writes.single['can_control'], isTrue);
+    expect(writes.single['allowed_commands'], unorderedEquals([
+      'turn_on', 'turn_off', 'toggle', 'set_brightness', 'set_color_temp',
+    ]));
+    expect(tester.widget<CheckboxListTile>(colorTemp).value, isTrue);
+    await tester.ensureVisible(colorTemp);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('允许控制实体'));
+    await tester.tap(colorTemp);
     await tester.pumpAndSettle();
-    expect(writes.last['allowed_commands'], ['turn_on', 'turn_off', 'toggle']);
+    expect(writes.last['can_control'], isTrue);
+    expect(writes.last['allowed_commands'], unorderedEquals([
+      'turn_on', 'turn_off', 'toggle', 'set_brightness',
+    ]));
+    expect(tester.widget<CheckboxListTile>(colorTemp).value, isFalse);
     await tester.ensureVisible(view);
     await tester.pumpAndSettle();
     await tester.tap(find.text('允许查看状态'));
@@ -707,6 +731,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(view).value, isFalse);
     expect(writes, hasLength(3));
+    expect(grants['peer']!['allowed_commands'], ['turn_on']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -862,7 +887,7 @@ void main() {
             });
           }
           if (path.endsWith('/permissions')) {
-            if (request.method == 'PUT') {
+            if (request.method == 'POST') {
               writes++;
               if (scrollDuringSave) await permissionGate.future;
               if (fails) {
@@ -874,8 +899,9 @@ void main() {
                 }, 503);
               }
               final body = jsonDecode(request.body) as Map<String, dynamic>;
-              grants[body['entity_id'] as String] = body;
-              return _json(body);
+              final permission = (body['permissions'] as List).cast<Map<String, dynamic>>().single;
+              grants[permission['entity_id'] as String] = permission;
+              return http.Response('', 204);
             }
             return _json({'permissions': grants.values.toList()});
           }
@@ -907,6 +933,7 @@ void main() {
                 fixture.connection,
               ),
               nasAccountProvider.overrideWith((ref) => fixture.account),
+              nasAppAccessProvider.overrideWithValue(NasAppAccess.connected),
             ],
             child: const MaterialApp(home: HomeAssistantSettingsScreen()),
           ),

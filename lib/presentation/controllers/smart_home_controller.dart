@@ -1765,9 +1765,10 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
       if (mounted) state = state.copyWith(isCommandLoading: false);
     }
     if (!mounted) return false;
-    // Refresh once for the device. Non-responsive readings do not undo a save.
-    final refreshed = await _refreshChecked();
-    if (mounted && !refreshed) {
+    // Verify the permission reload independently of live device readings.
+    final previousPermissions = state.permissions;
+    await _refreshChecked();
+    if (mounted && identical(previousPermissions, state.permissions)) {
       state = state.copyWith(commandError: '权限已保存，但刷新失败，请刷新后核对。');
     }
     return mounted;
