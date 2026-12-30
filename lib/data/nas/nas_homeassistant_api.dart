@@ -299,16 +299,15 @@ class NasHomeAssistantApi {
     return _parseList(json['permissions'], NasHaEntityPermission.fromJson);
   }
 
-  Future<NasHaEntityPermission> updatePermission(
-    NasHaEntityPermission permission,
-  ) async {
-    final json = await _requestJson(
-      method: 'PUT',
+  Future<void> updateDevicePermissions(List<NasHaEntityPermission> permissions) async {
+    await _requestJson(
+      method: 'POST',
       path: '/home-assistant/permissions',
-      body: permission.toJson(),
+      body: {'permissions': permissions.map((permission) => permission.toJson()).toList()},
+      expectBody: false,
     );
-    return NasHaEntityPermission.fromJson(json);
   }
+
 }
 
 List<T> _parseList<T>(Object? value, T Function(Object?) parser) {

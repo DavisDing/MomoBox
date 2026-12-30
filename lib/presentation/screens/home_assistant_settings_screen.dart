@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../app/momo_typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,7 +40,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   ({bool connected, String message})? _probeFeedback;
   SmartHomeController? _formOwner;
   String? _permissionTarget;
-  bool _showReadOnlyEntities = false;
+  Timer? _catalogRefresh;
 
   // An absent member must never fall back to a write for an entire role.
   ({String role, String? userId})? _selectedAccount(NasAccountState account) {
@@ -57,7 +59,23 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   }
 
   @override
+  void initState() {
+    super.initState();
+    _catalogRefresh = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true || !_canManageIntegration || _searching || _testing) {
+        return;
+      }
+      final home = ref.read(smartHomeControllerProvider);
+      if (home.activeIntegration != null && !home.isLoading && !home.isCommandLoading) {
+        unawaited(_refresh());
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _catalogRefresh?.cancel();
     _scrollController.dispose();
     _nameController.dispose();
     _haUrlController.dispose();
@@ -184,7 +202,11 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   }
 
   Future<void> _refresh() async {
-    await ref.read(smartHomeControllerProvider.notifier).refresh();
+    final controller = ref.read(smartHomeControllerProvider.notifier);
+    await controller.refresh();
+    if (mounted && identical(controller, ref.read(smartHomeControllerProvider.notifier))) {
+      await _discoverEntities(automatic: true);
+    }
   }
 
   bool _searching = false;
@@ -256,6 +278,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     return NasHaEntityPermission(
       integrationId: entity.integrationId,
       entityId: entity.entityId,
+      entityRowId: entity.id,
       role: target.role,
       userId: target.userId,
       canView: grant?.canView ?? false,
@@ -270,34 +293,30 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
 
   Future<void> _updatePermission(
     NasHaEntityPermission permission, {
-    bool? canView,
-    bool? canControl,
-    List<String>? allowedCommands,
+    required bool canView,
+    required List<String> allowedCommands,
   }) async {
     final selected = _selectedAccount(ref.read(nasAccountProvider));
     if (selected == null || selected.role != permission.role || selected.userId != permission.userId) return;
-    final anchor = _permissionAnchor(permission, control: canControl != null);
+    final anchor = _permissionAnchor(permission);
     final before = anchor.currentContext?.findRenderObject();
     final beforeY = before is RenderBox
         ? before.localToGlobal(Offset.zero).dy
         : null;
     final scrollRevision = _userScrollRevision;
     final controller = ref.read(smartHomeControllerProvider.notifier);
-    final nextCanView = canView ?? permission.canView;
-    final nextCanControl = nextCanView ? (canControl ?? permission.canControl) : false;
-    await controller.updatePermission(
+    await controller.updateDevicePermissions([
       NasHaEntityPermission(
         integrationId: permission.integrationId,
         entityId: permission.entityId,
         role: permission.role,
         userId: permission.userId,
-        canView: nextCanView,
-        canControl: nextCanControl,
-        allowedCommands: nextCanControl
-            ? (allowedCommands ?? permission.allowedCommands)
-            : const [],
+        entityRowId: permission.entityRowId,
+        canView: canView,
+        canControl: canView && allowedCommands.isNotEmpty,
+        allowedCommands: canView ? allowedCommands : const [],
       ),
-    );
+    ]);
     if (!mounted || beforeY == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -321,10 +340,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   }
 
   GlobalKey _permissionAnchor(
-    NasHaEntityPermission permission, {
-    required bool control,
-  }) => _permissionAnchors.putIfAbsent(
-    '${permission.integrationId}::${permission.entityId}:${permission.userId ?? permission.role}:${control ? 'control' : 'view'}',
+    NasHaEntityPermission permission,
+  ) => _permissionAnchors.putIfAbsent(
+    '${permission.integrationId}::${permission.entityId}:${permission.userId ?? permission.role}',
     GlobalKey.new,
   );
 
@@ -422,7 +440,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.devices_other_rounded),
-                  title: const Text('设备组合'),
+                  title: Text(homeState.fusion == null ? '设备组合' : '设备组合与 Apple 家庭'),
+                  subtitle: Text(homeState.fusion == null ? '调整卡片分组、名称和显示范围'
+                      : '与 HA 共用分组，也可管理 Apple 家庭的发布范围'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                     builder: (_) => const HaDeviceLayoutScreen(),
@@ -671,19 +691,18 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final selected = _selectedAccount(account);
     final selection = selected == null ? null : _permissionTarget ?? self?.id;
     final entities = _canManageIntegration && state.entityCatalog.isNotEmpty
-        ? state.entityCatalog : state.entities;
+        ? state.fusion?.apply(state.entityCatalog, includeRelatedMetadata: true) ?? state.entityCatalog
+        : state.entities;
     final controller = ref.read(smartHomeControllerProvider.notifier);
     final cards = <String, List<NasHaEntity>>{};
     for (final entity in entities) {
       cards.putIfAbsent(entity.cardKey, () => []).add(entity);
     }
-    final controllable = <List<NasHaEntity>>[];
-    final readOnly = <List<NasHaEntity>>[];
-    for (final card in cards.values) {
-      final hasControls = card.any((e) => controller.grantableCommands(e).isNotEmpty);
-      (hasControls ? controllable : readOnly).add(card);
-    }
-    final visibleCards = _showReadOnlyEntities ? readOnly : controllable;
+    final orderedCards = cards.values.toList()..sort((a, b) {
+      final byRoom = (a.first.areaName ?? '').compareTo(b.first.areaName ?? '');
+      final byName = a.first.cardName.compareTo(b.first.cardName);
+      return byRoom != 0 ? byRoom : byName != 0 ? byName : a.first.cardKey.compareTo(b.first.cardKey);
+    });
     return Card(
       // Feedback can appear above this section after a grant or a failure.
       // Keep the same subtree so expanded rows do not collapse and clamp the
@@ -705,7 +724,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
             ),
             const SizedBox(height: 6),
             const Text(
-              '展开设备可逐项授权。带控制功能的设备，其只读数据也在同一张卡片里。',
+              '每台设备一张卡。展开后可授权整台设备，也可调整单项权限。',
               style: TextStyle(fontSize: MomoTextSize.caption, color: Colors.grey, height: 1.4),
             ),
             const Divider(height: 20),
@@ -713,7 +732,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
               OutlinedButton.icon(
                 onPressed: state.isLoading || state.isCommandLoading || _searching ? null : () => _discoverEntities(),
                 icon: const Icon(Icons.search_rounded),
-                label: Text(_changes > 0 ? '发现实体（$_changes 项变动）' : '发现实体'),
+                label: Text(_changes > 0 ? '核对 HA 目录（$_changes 项变动）' : '核对 HA 目录'),
               ),
               SizedBox(height: 12 + MediaQuery.textScalerOf(context).scale(MomoTextSize.caption)),
               DropdownButtonFormField<String>(
@@ -758,46 +777,90 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
               const SizedBox(height: 16),
               if (state.catalogError != null) Text(state.catalogError!),
             ],
-            if (entities.isNotEmpty) ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text('可控制 (${controllable.length})'),
-                    selected: !_showReadOnlyEntities,
-                    onSelected: (_) => setState(() => _showReadOnlyEntities = false),
-                  ),
-                  ChoiceChip(
-                    label: Text('只读数据 (${readOnly.length})'),
-                    selected: _showReadOnlyEntities,
-                    onSelected: (_) => setState(() => _showReadOnlyEntities = true),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-            ],
             if (state.isLoading && entities.isEmpty)
               const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()))
             else if (state.integrations.isEmpty)
-              const _EmptyHint(icon: Icons.settings_input_component_outlined, text: '保存 Home Assistant 配置后，这里会显示已发现的实体。')
+              const _EmptyHint(icon: Icons.settings_input_component_outlined, text: '保存 Home Assistant 配置后，NAS 会自动同步实体目录。')
             else if (state.catalogError != null && state.entityCatalog.isEmpty && entities.isEmpty)
               _EmptyHint(icon: Icons.sync_problem_outlined, text: state.catalogError!)
             else if (state.haStatus == HaConnectionStatus.offline && entities.isEmpty)
               const _EmptyHint(icon: Icons.cloud_off_outlined, text: 'Home Assistant 当前离线，暂时无法读取实体。')
             else if (entities.isEmpty && _canManageIntegration)
-              const _EmptyHint(icon: Icons.devices_other_outlined, text: '尚未发现实体。请点击“发现实体”重试，并检查 HA 地址和令牌。')
+              const _EmptyHint(icon: Icons.devices_other_outlined, text: '目录暂无实体。可用“核对 HA 目录”检查同步结果。')
             else if (entities.isEmpty)
               const _EmptyHint(icon: Icons.devices_other_outlined, text: '当前没有可显示的实体，或账号没有查看权限。')
-            else if (visibleCards.isEmpty)
-              _EmptyHint(icon: Icons.devices_other_outlined,
-                text: _showReadOnlyEntities ? '暂无只读数据实体。' : '暂无可控制实体。')
             else
-              for (final card in visibleCards) _buildPermissionCard(state, card),
+              for (final card in orderedCards) _buildPermissionCard(state, card),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _grantDevice(SmartHomeState state, List<NasHaEntity> card, {required bool control}) async {
+    final target = _selectedAccount(ref.read(nasAccountProvider));
+    final controller = ref.read(smartHomeControllerProvider.notifier);
+    if (target == null || !_canManageIntegration) return;
+    final patches = <NasHaEntityPermission>[];
+    final preview = <String>[];
+    final entities = card.length == 1 ? card : card.where((e) => e.isDailyVisible);
+    for (final entity in entities) {
+      final current = _permissionFor(state, entity);
+      if (current == null) continue;
+      final available = controller.grantableCommands(entity);
+      final needsControl = control && available.isNotEmpty &&
+          (!current.canControl || !available.every(current.allowedCommands.contains));
+      if (current.canView && !needsControl) continue;
+      patches.add(NasHaEntityPermission(
+        integrationId: entity.integrationId, entityId: entity.entityId, entityRowId: entity.id,
+        role: target.role, userId: target.userId, canView: true,
+        canControl: control && available.isNotEmpty,
+        allowedCommands: control ? available : const [],
+      ));
+      preview.add('${entity.name} · ${control && available.isNotEmpty
+          ? available.map(_commandLabel).join('、') : '查看状态'}');
+    }
+    if (patches.isEmpty) return;
+    if (patches.length > 150) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('这张卡超过 150 项，请分项授权。')));
+      return;
+    }
+    final account = ref.read(nasAccountProvider);
+    final targetName = target.userId == null ? switch (target.role) {
+      'owner' => '角色默认 · 家庭创建者',
+      'admin' => '角色默认 · 管理员',
+      _ => '角色默认 · 普通成员',
+    } : target.userId == account.auth.user?.id ? '本人'
+        : account.family.members.where((member) => member.id == target.userId).firstOrNull?.email;
+    if (targetName == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('授权${card.length == 1 ? card.single.name : card.first.cardName}'),
+        content: SingleChildScrollView(
+          child: Text(['授权给 $targetName', ...preview].join('\n\n')),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认授权')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !_canManageIntegration ||
+        !identical(controller, ref.read(smartHomeControllerProvider.notifier)) ||
+        target != _selectedAccount(ref.read(nasAccountProvider))) {
+      return;
+    }
+    final latest = ref.read(smartHomeControllerProvider);
+    if (!identical(latest.entityCatalog, state.entityCatalog) || !identical(latest.permissions, state.permissions)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('目录或权限已更新，请重新核对。')));
+      return;
+    }
+    final saved = await controller.updateDevicePermissions(patches);
+    if (saved && mounted && identical(controller, ref.read(smartHomeControllerProvider.notifier)) &&
+        ref.read(smartHomeControllerProvider).commandError == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('设备权限已保存。')));
+    }
   }
 
   Widget _buildPermissionCard(SmartHomeState state, List<NasHaEntity> card) {
@@ -805,6 +868,16 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     final first = card.first;
     final visible = card.where((e) => _permissionFor(state, e)?.canView == true).length;
     final rooms = card.map((e) => e.areaName).whereType<String>().toSet();
+    final controller = ref.read(smartHomeControllerProvider.notifier);
+    final daily = card.where((entity) => entity.isDailyVisible).toList();
+    final busy = state.isLoading || state.isCommandLoading || _searching;
+    final missingView = daily.any((entity) => _permissionFor(state, entity)?.canView != true);
+    final missingControls = daily.any((entity) {
+      final commands = controller.grantableCommands(entity);
+      final grant = _permissionFor(state, entity);
+      return commands.isNotEmpty && (grant?.canControl != true ||
+          !commands.every((command) => grant!.allowedCommands.contains(command)));
+    });
     return Container(
       key: ValueKey('ha-device-${first.cardKey}'),
       margin: const EdgeInsets.only(bottom: 8),
@@ -820,6 +893,25 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
         title: Text(first.cardName, style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text([...rooms, '已授权 $visible/${card.length} 项'].join(' · ')),
         children: [
+          if (_canManageIntegration && _selectedAccount(ref.read(nasAccountProvider)) != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  if (missingView)
+                    OutlinedButton(
+                      onPressed: busy ? null : () => _grantDevice(state, card, control: false),
+                      child: const Text('整台允许查看'),
+                    ),
+                  if (missingControls)
+                    FilledButton.tonal(
+                      onPressed: busy ? null : () => _grantDevice(state, card, control: true),
+                      child: const Text('整台允许查看与控制'),
+                    ),
+                ],
+              ),
+            ),
           for (final entity in card) ...[
             const Divider(height: 1),
             _buildEntityTile(state, entity, nested: true),
@@ -832,29 +924,19 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
   Widget _buildEntityTile(SmartHomeState state, NasHaEntity entity, {bool nested = false}) {
     final permission = _permissionFor(state, entity);
     final commands = ref.read(smartHomeControllerProvider.notifier).grantableCommands(entity);
-    const individualCommands = {
-      'set_fan_mode': '设置空调风速',
-      'set_swing_mode': '设置空调摆风',
-      'set_color_temp': '设置灯光色温',
-      'set_light_color': '设置灯光颜色',
-      'set_light_effect': '设置灯光效果',
-      'volume_down': '降低音量',
-      'volume_up': '提高音量',
-      'volume_mute': '静音与取消静音',
-    };
-    final defaultCommands = commands
-        .where((command) => !individualCommands.containsKey(command))
-        .toList(growable: false);
-    const deviceDetailCommands = {
-      'set_color_temp', 'set_light_color', 'set_light_effect', 'set_fan_mode', 'set_swing_mode',
-    };
-    final detailCommands = commands.where(deviceDetailCommands.contains).toList();
+    final allowed = permission != null && permission.canView && permission.canControl
+        ? commands.where(permission.allowedCommands.contains).toList()
+        : const <String>[];
+    final editable = !state.isLoading && !state.isCommandLoading &&
+        !_searching && _canManageIntegration;
     final remoteState = _stateFor(state, entity);
     final key = '${entity.integrationId}::${entity.entityId}';
     final stale = state.staleEntityIds.contains(key);
     final denied = entity.isControllable && state.accessDeniedEntityIds.contains(key) &&
         permission?.userId == ref.read(nasAccountProvider).auth.user?.id;
-    final currentState = remoteState?.state ?? entity.currentState ?? '暂无状态';
+    final currentState = remoteState?.state ?? entity.currentState;
+    final status = currentState == null
+        ? '暂无状态' : _localizedEntityState(currentState);
 
     return Container(
       key: ValueKey('ha-entity-$key'),
@@ -876,11 +958,11 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
           [
             if (!nested && entity.cardName != entity.name) entity.name,
             entity.entityId,
-            stale ? '状态可能过期' : _localizedEntityState(currentState),
+            stale ? '实时状态未读到' : status,
           ].join(' · '),
           style: TextStyle(fontSize: MomoTextSize.caption, color: stale || denied ? Colors.orange : Colors.grey),
         ),
-        trailing: _permissionBadge(permission, denied),
+        trailing: _permissionBadge(permission, denied, allowed.isNotEmpty),
         children: [
           Align(
             alignment: Alignment.centerLeft,
@@ -891,7 +973,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
                 _statusChip('域：${entity.domain}'),
                 if (entity.areaName?.trim().isNotEmpty == true) _statusChip('区域：${entity.areaName}'),
                 if (remoteState != null) _statusChip('读取：${_formatTime(remoteState.fetchedAt)}'),
-                if (commands.isNotEmpty) _statusChip('支持控制') else _statusChip('只读'),
+                if (entity.managementOnly) _statusChip('维护或诊断'),
               ],
             ),
           ),
@@ -905,7 +987,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
             )
           else ...[
             SwitchListTile.adaptive(
-              key: _permissionAnchor(permission, control: false),
+              key: _permissionAnchor(permission),
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: const Text('允许查看状态', style: TextStyle(fontSize: MomoTextSize.caption)),
@@ -917,61 +999,36 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
               ),
               value: permission.canView,
               activeThumbColor: Theme.of(context).colorScheme.primary,
-              onChanged: state.isLoading || !_canManageIntegration ? null : (value) => _updatePermission(permission, canView: value),
+              onChanged: editable
+                  ? (value) => _updatePermission(permission, canView: value, allowedCommands: allowed)
+                  : null,
             ),
-            if (commands.isNotEmpty || permission.canControl)
-              SwitchListTile.adaptive(
-                key: _permissionAnchor(permission, control: true),
+            if (commands.isNotEmpty && allowed.length < commands.length)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: editable ? () => _grantDevice(state, [entity], control: true) : null,
+                  child: const Text('允许此项查看与全部控制'),
+                ),
+              ),
+            for (final command in commands)
+              CheckboxListTile(
+                key: ValueKey('ha-command-${permission.userId ?? permission.role}-$key-$command'),
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text('允许控制实体', style: TextStyle(fontSize: MomoTextSize.caption)),
-                subtitle: Text(
-                  permission.allowedCommands.isNotEmpty
-                      ? '允许命令：${permission.allowedCommands.join('、')}'
-                      : defaultCommands.isEmpty ? '请勾选要授权的命令'
-                      : '开启后允许：${defaultCommands.join('、')}',
-                  style: const TextStyle(fontSize: MomoTextSize.caption),
-                ),
-                value: permission.canControl,
-                activeThumbColor: Theme.of(context).colorScheme.primary,
-                onChanged: state.isLoading || !_canManageIntegration || !permission.canView ||
-                        (!permission.canControl && commands.isEmpty)
-                    ? null
-                    : (value) => _updatePermission(permission, canControl: value,
-                        allowedCommands: permission.allowedCommands.isNotEmpty ? permission.allowedCommands : defaultCommands),
-              ),
-            if (permission.canControl)
-              for (final command in individualCommands.entries)
-                if (commands.contains(command.key))
-                  CheckboxListTile(
-                    key: ValueKey('ha-command-${permission.userId ?? permission.role}-$key-${command.key}'),
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(command.value),
-                    value: permission.allowedCommands.contains(command.key),
-                    onChanged: state.isLoading || state.isCommandLoading ||
-                            !_canManageIntegration || !permission.canView
-                        ? null
-                        : (allowed) {
-                            final next = permission.allowedCommands.toSet();
-                            if (allowed == true) {
-                              next.add(command.key);
-                            } else {
-                              next.remove(command.key);
-                            }
-                            _updatePermission(permission, canControl: true,
-                                allowedCommands: next.toList());
-                          },
-                  ),
-            if (permission.canView && permission.canControl &&
-                detailCommands.any((command) => !permission.allowedCommands.contains(command)))
-              TextButton(
-                onPressed: state.isLoading || state.isCommandLoading || !_canManageIntegration
-                    ? null
-                    : () => _updatePermission(permission, canControl: true, allowedCommands: {
-                        ...permission.allowedCommands,
-                        ...detailCommands,
-                      }.toList()),
-                child: const Text('允许此设备的全部详细控制'),
+                title: Text(_commandLabel(command)),
+                value: allowed.contains(command),
+                onChanged: editable && permission.canView
+                    ? (checked) {
+                        final next = allowed.toSet();
+                        if (checked == true) {
+                          next.add(command);
+                        } else {
+                          next.remove(command);
+                        }
+                        _updatePermission(permission, canView: true, allowedCommands: next.toList());
+                      }
+                    : null,
               ),
           ],
         ],
@@ -979,19 +1036,19 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     );
   }
 
-  Widget _permissionBadge(NasHaEntityPermission? permission, bool denied) {
+  Widget _permissionBadge(NasHaEntityPermission? permission, bool denied, bool canControl) {
     final label = denied
         ? '无权限'
         : permission == null
             ? '未返回'
-            : permission.canControl
+            : canControl
                 ? '可控制'
                 : permission.canView
                     ? '只读'
                     : '隐藏';
     final color = denied || permission == null
         ? Colors.orange
-        : permission.canControl
+        : canControl
             ? Colors.green
             : Colors.grey;
     return Container(
@@ -1033,6 +1090,15 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     }
   }
 
+  String _commandLabel(String command) => const {
+    'turn_on': '打开', 'turn_off': '关闭', 'toggle': '切换开关',
+    'set_brightness': '亮度', 'set_color_temp': '色温', 'set_light_color': '颜色',
+    'set_light_effect': '灯效', 'set_temperature': '设定温度', 'set_hvac_mode': '运行模式',
+    'set_fan_mode': '风速', 'set_swing_mode': '摆风', 'play': '播放', 'pause': '暂停',
+    'volume_up': '提高音量', 'volume_down': '降低音量', 'volume_mute': '静音',
+    'activate_scene': '激活场景', 'run_script': '运行脚本',
+  }[command] ?? command;
+
   String _localizedEntityState(String value) {
     const labels = <String, String>{
       'on': '已开启',
@@ -1046,7 +1112,7 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
       'fan_only': '送风',
       'auto': '自动',
       'unavailable': '设备离线',
-      'unknown': '状态未知',
+      'unknown': 'HA 未上报状态',
     };
     return labels[value.toLowerCase()] ?? value;
   }

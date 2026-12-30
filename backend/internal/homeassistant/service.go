@@ -331,14 +331,20 @@ func (s *Service) ReviewDiscovery(ctx context.Context, actor Actor, integrationI
 }
 
 func (s *Service) discover(ctx context.Context, actor Actor, integrationID string, preview bool, revision string) (DiscoveryDTO, error) {
-	if err := s.readyFor(true, true, true, false, false, true, true); err != nil {
-		return DiscoveryDTO{}, err
-	}
 	if err := validateActor(actor); err != nil {
 		return DiscoveryDTO{}, err
 	}
 	if !actor.Role.CanManageIntegration() {
 		return DiscoveryDTO{}, businessError(CodeForbidden, "only owner or admin can discover Home Assistant", nil)
+	}
+	return s.discoverCatalog(ctx, actor.FamilyID, integrationID, preview, revision, false)
+}
+
+// Automatic refresh is limited to additions and metadata changes. A partial
+// snapshot or an address reassigned to a different source needs manual review.
+func (s *Service) discoverCatalog(ctx context.Context, familyID, integrationID string, preview bool, revision string, automatic bool) (DiscoveryDTO, error) {
+	if err := s.readyFor(true, true, true, false, false, true, true); err != nil {
+		return DiscoveryDTO{}, err
 	}
 	bucket := sha256.Sum256([]byte(integrationID))
 	lock := &s.discoveryLocks[int(bucket[0])%len(s.discoveryLocks)]
@@ -346,7 +352,7 @@ func (s *Service) discover(ctx context.Context, actor Actor, integrationID strin
 		return DiscoveryDTO{}, businessError(CodeIntegrationUnavailable, "discovery already running", nil)
 	}
 	defer lock.Unlock()
-	integration, token, err := s.integrationWithToken(ctx, actor.FamilyID, integrationID)
+	integration, token, err := s.integrationWithToken(ctx, familyID, integrationID)
 	if err != nil {
 		return DiscoveryDTO{}, err
 	}
@@ -363,7 +369,7 @@ func (s *Service) discover(ctx context.Context, actor Actor, integrationID strin
 		}
 		id := newID()
 		deviceIDs[item.HADeviceID] = id
-		devices = append(devices, HADevice{ID: id, FamilyID: actor.FamilyID, IntegrationID: integration.ID, HADeviceID: item.HADeviceID, Name: item.Name, AreaName: item.AreaName, Manufacturer: item.Manufacturer, Model: item.Model, Enabled: true, CreatedAt: now, UpdatedAt: now})
+		devices = append(devices, HADevice{ID: id, FamilyID: familyID, IntegrationID: integration.ID, HADeviceID: item.HADeviceID, Name: item.Name, AreaName: item.AreaName, Manufacturer: item.Manufacturer, Model: item.Model, Enabled: true, CreatedAt: now, UpdatedAt: now})
 	}
 	entities := make([]HAEntity, 0, len(discovery.Entities))
 	for _, item := range discovery.Entities {
@@ -380,16 +386,16 @@ func (s *Service) discover(ctx context.Context, actor Actor, integrationID strin
 		// HA scenes and scripts commonly have no device_id. They remain valid
 		// entities and must be discoverable so owner/admin can explicitly
 		// whitelist activate_scene/run_script for them.
-		entities = append(entities, HAEntity{Source: item.Source, ID: newID(), FamilyID: actor.FamilyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), FanModes: append([]string(nil), item.FanModes...), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: !item.Source.ManagementOnly && discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
+		entities = append(entities, HAEntity{Source: item.Source, ID: newID(), FamilyID: familyID, IntegrationID: integration.ID, DeviceID: deviceID, EntityID: item.EntityID, Domain: strings.ToLower(strings.TrimSpace(item.Domain)), Name: item.Name, AreaName: item.AreaName, Capabilities: normalizeCapabilities(item.Capabilities), HVACModes: normalizeCapabilities(item.HVACModes), FanModes: append([]string(nil), item.FanModes...), TemperatureMin: cloneFloat(item.TemperatureMin), TemperatureMax: cloneFloat(item.TemperatureMax), CurrentState: item.CurrentState, IsVisible: true, IsControllable: !item.Source.ManagementOnly && discoveredControllable(item), CreatedAt: now, UpdatedAt: now})
 	}
 	if len(entities) == 0 {
 		return DiscoveryDTO{}, businessError(CodeIntegrationUnavailable, "no valid sources returned", nil)
 	}
-	previousDevices, err := s.Devices.List(ctx, actor.FamilyID, integrationID)
+	previousDevices, err := s.Devices.List(ctx, familyID, integrationID)
 	if err != nil {
 		return DiscoveryDTO{}, err
 	}
-	current, err := s.Entities.List(ctx, actor.FamilyID, integrationID)
+	current, err := s.Entities.List(ctx, familyID, integrationID)
 	if err != nil {
 		return DiscoveryDTO{}, err
 	}
@@ -399,6 +405,12 @@ func (s *Service) discover(ctx context.Context, actor Actor, integrationID strin
 	}
 	if preview {
 		return plan, nil
+	}
+	if automatic {
+		if len(plan.Changes) == 0 || !canAutoSyncCatalog(current, entities, plan) {
+			return plan, nil
+		}
+		revision = plan.Revision
 	}
 	if revision == "" && (len(current) != 0 || len(previousDevices) != 0) {
 		return DiscoveryDTO{}, businessError(CodeInvalidArgument, "preview the existing catalog before replacing it", nil)
@@ -746,56 +758,6 @@ func (s *Service) ListPermissions(ctx context.Context, actor Actor) ([]Permissio
 		}
 	}
 	return result, nil
-}
-
-func (s *Service) UpdatePermission(ctx context.Context, actor Actor, req PermissionRequest) (PermissionDTO, error) {
-	if err := s.readyFor(false, false, true, true, false, false, false); err != nil {
-		return PermissionDTO{}, err
-	}
-	if err := validateActor(actor); err != nil {
-		return PermissionDTO{}, err
-	}
-	if !actor.Role.CanManagePermissions() {
-		return PermissionDTO{}, businessError(CodeForbidden, "only owner or admin can modify Home Assistant permissions", nil)
-	}
-	if req.UserID != "" && !validateUUIDLike(req.UserID) {
-		return PermissionDTO{}, businessError(CodeInvalidArgument, "invalid account id", nil)
-	}
-	if !req.Role.Valid() {
-		return PermissionDTO{}, businessError(CodeInvalidRole, "role is invalid", nil)
-	}
-	if err := validateIntegrationID(req.IntegrationID); err != nil {
-		return PermissionDTO{}, err
-	}
-	if err := validateEntityID(req.EntityID); err != nil {
-		return PermissionDTO{}, err
-	}
-	if !req.CanControl && len(req.AllowedCommands) > 0 {
-		return PermissionDTO{}, businessError(CodeInvalidParameters, "allowed_commands requires can_control", nil)
-	}
-	for _, command := range req.AllowedCommands {
-		if !command.Valid() {
-			return PermissionDTO{}, businessError(CodeInvalidCommand, "permission contains a command outside the whitelist", nil)
-		}
-	}
-	entity, err := s.Entities.Get(ctx, actor.FamilyID, req.IntegrationID, req.EntityID)
-	if err != nil {
-		return PermissionDTO{}, err
-	}
-	if entity.FamilyID != actor.FamilyID || entity.IntegrationID != req.IntegrationID {
-		return PermissionDTO{}, businessError(CodeNotFound, "Home Assistant entity was not found", nil)
-	}
-	if strings.TrimSpace(entity.Source.RegistryID) == "" && (req.CanView || req.CanControl) {
-		return PermissionDTO{}, businessError(CodeForbidden, "unregistered source cannot receive a grant", nil)
-	}
-	if entity.Source.ManagementOnly && req.CanControl {
-		return PermissionDTO{}, businessError(CodeForbidden, "management entities are read-only", nil)
-	}
-	permission := EntityPermission{UserID: req.UserID, EntityRowID: entity.ID, FamilyID: actor.FamilyID, IntegrationID: entity.IntegrationID, EntityID: entity.EntityID, Role: req.Role, CanView: req.CanView, CanControl: req.CanControl, AllowedCommands: append([]Command(nil), req.AllowedCommands...)}
-	if err := s.Permissions.Upsert(ctx, permission); err != nil {
-		return PermissionDTO{}, err
-	}
-	return permissionDTO(permission), nil
 }
 
 func (s *Service) appendAudit(ctx context.Context, actor Actor, entity HAEntity, req CommandRequest, result AuditResult, errorCode string) error {

@@ -553,4 +553,55 @@ WHERE family_id=$1 AND integration_id=$2 AND entity_id=$3`, familyID, integratio
 	if err := db.QueryRowContext(ctx, "SELECT quantity FROM product_batches").Scan(&quantity); err != nil || quantity != 1 {
 		t.Fatalf("program recipe did not deduct two units exactly once: quantity=%d %v", quantity, err)
 	}
+	t.Run("device card grants commit together and stay with the selected account", func(t *testing.T) {
+		var lightID, sensorID string
+		if err := db.QueryRowContext(ctx, `
+INSERT INTO ha_entities (family_id, integration_id, entity_id, domain, name,
+    capabilities, current_attributes, is_visible, is_controllable)
+VALUES ($1, $2, 'light.bed', 'light', 'Bedside light',
+    '["on_off","brightness","set_color_temp"]'::jsonb,
+    '{"source":{"registry_id":"lamp"}}'::jsonb, true, true)
+RETURNING id::text`, familyID, integrationID).Scan(&lightID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRowContext(ctx, `
+INSERT INTO ha_entities (family_id, integration_id, entity_id, domain, name,
+    current_attributes, is_visible, is_controllable)
+VALUES ($1, $2, 'sensor.bed_power', 'sensor', 'Power',
+    '{"source":{"registry_id":"meter"}}'::jsonb, true, false)
+RETURNING id::text`, familyID, integrationID).Scan(&sensorID); err != nil {
+			t.Fatal(err)
+		}
+		store := NewPermissionRepository(db)
+		service := homeassistant.Service{Permissions: store}
+		actor := homeassistant.Actor{FamilyID: familyID, UserID: userID, Role: homeassistant.RoleOwner}
+		requests := []homeassistant.PermissionRequest{
+			{IntegrationID: integrationID, UserID: memberID, Role: homeassistant.RoleMember,
+				EntityRowID: lightID, EntityID: "light.bed", CanView: true, CanControl: true,
+				AllowedCommands: []homeassistant.Command{homeassistant.CommandSetBrightness, homeassistant.CommandSetColorTemp}},
+			{IntegrationID: integrationID, UserID: memberID, Role: homeassistant.RoleMember,
+				EntityRowID: sensorID, EntityID: "sensor.bed_power", CanView: true, CanControl: true,
+				AllowedCommands: []homeassistant.Command{homeassistant.CommandTurnOn}},
+		}
+		if err := service.UpdateDevicePermissions(ctx, actor, requests); err == nil {
+			t.Fatal("accepted control of a read-only sensor")
+		}
+		if _, err := store.Get(ctx, familyID, integrationID, "light.bed", homeassistant.RoleMember, memberID); err == nil {
+			t.Fatal("light permission persisted after the batch failed")
+		}
+		requests[1].CanControl, requests[1].AllowedCommands = false, nil
+		if err := service.UpdateDevicePermissions(ctx, actor, requests); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range requests {
+			grant, err := store.Get(ctx, familyID, integrationID, req.EntityID, req.Role, req.UserID)
+			if err != nil || !grant.CanView || grant.CanControl != req.CanControl ||
+				len(grant.AllowedCommands) != len(req.AllowedCommands) {
+				t.Fatalf("grant for %s = %+v, %v", req.EntityID, grant, err)
+			}
+			if _, err := store.Get(ctx, familyID, integrationID, req.EntityID, req.Role, peerID); err == nil {
+				t.Fatalf("another account inherited grant for %s", req.EntityID)
+			}
+		}
+	})
 }

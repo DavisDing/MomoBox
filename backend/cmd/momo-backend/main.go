@@ -95,6 +95,7 @@ type homeAssistantApplication interface {
 	ExecuteCommand(context.Context, homeassistant.Actor, string, string, homeassistant.CommandRequest) (homeassistant.CommandDTO, error)
 	ReviewGrants(context.Context, homeassistant.Actor, homeassistant.GrantRequest) (homeassistant.GrantResult, error)
 	ListPermissions(context.Context, homeassistant.Actor) ([]homeassistant.PermissionDTO, error)
+	UpdateDevicePermissions(context.Context, homeassistant.Actor, []homeassistant.PermissionRequest) error
 	UpdatePermission(context.Context, homeassistant.Actor, homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error)
 	ListConsumableGroups(context.Context, homeassistant.Actor) ([]homeassistant.ConsumableGroup, error)
 	SaveConsumableGroup(context.Context, homeassistant.Actor, homeassistant.ConsumableGroup) (homeassistant.ConsumableGroup, error)
@@ -175,8 +176,8 @@ func (s *attributedHomeAssistantService) ListPermissions(ctx context.Context, ac
 	return s.service.ListPermissions(contextWithHomeAssistantActor(ctx, actor), actor)
 }
 
-func (s *attributedHomeAssistantService) UpdatePermission(ctx context.Context, actor homeassistant.Actor, request homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) {
-	return s.service.UpdatePermission(contextWithHomeAssistantActor(ctx, actor), actor, request)
+func (s *attributedHomeAssistantService) UpdateDevicePermissions(ctx context.Context, actor homeassistant.Actor, requests []homeassistant.PermissionRequest) error {
+	return s.service.UpdateDevicePermissions(contextWithHomeAssistantActor(ctx, actor), actor, requests)
 }
 
 func (s *attributedHomeAssistantService) ListConsumableGroups(ctx context.Context, actor homeassistant.Actor) ([]homeassistant.ConsumableGroup, error) {
@@ -439,8 +440,14 @@ func serve(ctx context.Context) error {
 		defer close(monitorDone)
 		monitor.Run(monitorCtx)
 	}()
+	catalogDone := make(chan struct{})
+	go func() {
+		defer close(catalogDone)
+		haDomainService.RunCatalogMonitor(monitorCtx, haRepositories.Integrations)
+	}()
 	defer func() {
 		stopMonitor()
+		<-catalogDone
 		<-monitorDone
 		<-cleanupDone
 	}()

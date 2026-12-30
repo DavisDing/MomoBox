@@ -193,7 +193,7 @@ type homeAssistantFake struct {
 	permissionCalls   int
 	integrationID     string
 	entityID          string
-	permissionRequest homeassistant.PermissionRequest
+	permissionRequests []homeassistant.PermissionRequest
 }
 
 func (f *homeAssistantFake) GetState(_ context.Context, _ homeassistant.Actor, integrationID, entityID string) (homeassistant.StateDTO, error) {
@@ -214,10 +214,10 @@ func (*homeAssistantFake) ReviewGrants(context.Context, homeassistant.Actor, hom
 	return homeassistant.GrantResult{}, nil
 }
 
-func (f *homeAssistantFake) UpdatePermission(_ context.Context, _ homeassistant.Actor, request homeassistant.PermissionRequest) (homeassistant.PermissionDTO, error) {
+func (f *homeAssistantFake) UpdateDevicePermissions(_ context.Context, _ homeassistant.Actor, requests []homeassistant.PermissionRequest) error {
 	f.permissionCalls++
-	f.permissionRequest = request
-	return homeassistant.PermissionDTO{UserID: request.UserID, IntegrationID: request.IntegrationID, EntityID: request.EntityID, Role: request.Role, CanView: request.CanView, CanControl: request.CanControl, AllowedCommands: request.AllowedCommands}, nil
+	f.permissionRequests = requests
+	return nil
 }
 
 func TestHomeAssistantStateRequiresAndForwardsIntegrationID(t *testing.T) {
@@ -276,14 +276,14 @@ func TestAccountPermissionCannotFallBackToRoleOnEmptyTarget(t *testing.T) {
 	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
 	const userID = "10000000-0000-4000-8000-000000000002"
 	for _, target := range []string{`null`, `""`, `"  "`, `"` + userID + `"`} {
-		body := `{"user_id":` + target + `,"integration_id":"ha","entity_id":"light.room","role":"member","can_view":true}`
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/home-assistant/permissions", strings.NewReader(body))
+		body := `{"permissions":[{"user_id":` + target + `,"integration_id":"ha","entity_row_id":"row","entity_id":"light.room","role":"member","can_view":true}]}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/home-assistant/permissions", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer signed-token")
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
 		if strings.Contains(target, userID) {
-			if res.Code != 200 || service.permissionRequest.UserID != userID || !strings.Contains(res.Body.String(), userID) {
+			if res.Code != http.StatusNoContent || len(service.permissionRequests) != 1 || service.permissionRequests[0].UserID != userID {
 				t.Fatal("personal permission lost user identity")
 			}
 		} else if res.Code != 400 || service.permissionCalls != 0 {
@@ -292,29 +292,24 @@ func TestAccountPermissionCannotFallBackToRoleOnEmptyTarget(t *testing.T) {
 	}
 }
 
-func TestHomeAssistantPermissionRequestAndResponseIncludeIntegrationID(t *testing.T) {
+func TestHomeAssistantPermissionWritesRequireBatchRoute(t *testing.T) {
 	service := &homeAssistantFake{}
 	handler := httpapi.NewRouter(httpapi.Dependencies{HomeAssistant: service, Authorizer: allowTestClaims{}, Verifier: verifier{claims: validClaims()}})
-	body := `{"integration_id":"integration-2","entity_id":"light.kitchen","role":"member","can_view":true,"can_control":true,"allowed_commands":["turn_on"]}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/home-assistant/permissions", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer signed-token")
-	req.Header.Set("Content-Type", "application/json")
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, req)
-	if res.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-	}
-	if service.permissionCalls != 1 || service.permissionRequest.IntegrationID != "integration-2" {
-		t.Fatalf("permission request = %#v", service.permissionRequest)
-	}
-	var response struct {
-		IntegrationID string `json:"integration_id"`
-		EntityID      string `json:"entity_id"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
-		t.Fatal(err)
-	}
-	if response.IntegrationID != "integration-2" || response.EntityID != "light.kitchen" {
-		t.Fatalf("permission response = %#v", response)
+	body := `{"permissions":[{"integration_id":"integration-2","entity_row_id":"row-2","entity_id":"light.kitchen","role":"member","can_view":true,"can_control":true,"allowed_commands":["turn_on"]}]}`
+	for _, method := range []string{http.MethodPut, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/v1/home-assistant/permissions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer signed-token")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if method == http.MethodPut {
+			if res.Code != http.StatusMethodNotAllowed || service.permissionCalls != 0 {
+				t.Fatal("old single-entity write route still available")
+			}
+		} else if res.Code != http.StatusNoContent || service.permissionCalls != 1 ||
+			len(service.permissionRequests) != 1 || service.permissionRequests[0].IntegrationID != "integration-2" ||
+			service.permissionRequests[0].EntityRowID != "row-2" {
+			t.Fatalf("permission save status %d, requests %#v", res.Code, service.permissionRequests)
+		}
 	}
 }

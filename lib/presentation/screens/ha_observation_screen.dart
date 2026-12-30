@@ -100,7 +100,7 @@ class _HaObservationScreenState extends ConsumerState<HaObservationScreen> {
       final entities = await widget.service.entities();
       if (!mounted) return;
       if (entities.isEmpty) {
-        householdNotice(context, '请在 HA 设置中发现实体并开启查看权限。');
+        householdNotice(context, '请在 HA 设置中核对目录，并为相关设备开启查看权限。');
         return;
       }
       final saved = await Navigator.of(context).push<bool>(

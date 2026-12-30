@@ -198,10 +198,10 @@ class NasSmartHomeRepository {
   Future<List<NasHaEntityPermission>> listPermissions() =>
       _withApi((api) => api.listPermissions());
 
-  Future<NasHaEntityPermission> updatePermission(
-    NasHaEntityPermission permission,
-  ) =>
-      _withApi((api) => api.updatePermission(permission));
+  Future<void> updateDevicePermissions(List<NasHaEntityPermission> permissions) =>
+      _withApi((api) => api.updateDevicePermissions(permissions));
+
+
 
   void close() {
     if (_closed) return;

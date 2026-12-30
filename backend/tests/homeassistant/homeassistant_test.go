@@ -415,27 +415,26 @@ func TestStateSelectsEntityByIntegrationAndEntityID(t *testing.T) {
 	}
 }
 
-func TestPermissionUpdateSelectsEntityByIntegrationAndReturnsIntegrationID(t *testing.T) {
-	service, _, _ := testService(nil)
-	entities := service.Entities.(*fakeEntities)
-	entities.items = []ha.HAEntity{
-		entities.item,
-		{Source: ha.SourceMetadata{RegistryID: "reg-2"}, ID: "row-2", FamilyID: "family-a", IntegrationID: "integration-2", EntityID: "light.kitchen", Domain: "light", IsVisible: true, IsControllable: true},
+func TestPermissionUpdateChecksIntegrationAndEntityRow(t *testing.T) {
+	owner := actor(ha.RoleOwner)
+	row := ha.HAEntity{Source: ha.SourceMetadata{RegistryID: "reg-2"}, ID: "row-2",
+		FamilyID: owner.FamilyID, IntegrationID: "integration-2", EntityID: "light.kitchen",
+		Domain: "light", IsVisible: true, IsControllable: true, Capabilities: []string{"turn_on"}}
+	req := ha.PermissionRequest{IntegrationID: row.IntegrationID, EntityRowID: row.ID, EntityID: row.EntityID,
+		Role: ha.RoleMember, CanView: true, CanControl: true, AllowedCommands: []ha.Command{ha.CommandTurnOn}}
+	got, err := ha.ResolveDevicePermission(owner, req, row)
+	if err != nil || got.IntegrationID != "integration-2" || got.EntityRowID != "row-2" {
+		t.Fatalf("permission lost source identity: %+v, %v", got, err)
 	}
-	permissions := service.Permissions.(*fakePermissions)
-
-	got, err := service.UpdatePermission(context.Background(), actor(ha.RoleOwner), ha.PermissionRequest{IntegrationID: "integration-2", EntityID: "light.kitchen", Role: ha.RoleMember, CanView: true, CanControl: true, AllowedCommands: []ha.Command{ha.CommandTurnOn}})
-	if err != nil {
-		t.Fatalf("UpdatePermission() error = %v", err)
-	}
-	if got.IntegrationID != "integration-2" || permissions.upserted == nil || permissions.upserted.IntegrationID != "integration-2" {
-		t.Fatalf("permission lost integration identity: dto=%#v upsert=%#v", got, permissions.upserted)
+	req.IntegrationID = "integration-1"
+	if _, err := ha.ResolveDevicePermission(owner, req, row); err == nil {
+		t.Fatal("permission accepted a row from a different integration")
 	}
 }
 
 func TestMemberCannotChangeHAPermissions(t *testing.T) {
 	service, _, _ := testService(nil)
-	_, err := service.UpdatePermission(context.Background(), actor(ha.RoleMember), ha.PermissionRequest{IntegrationID: "integration-1", EntityID: "light.kitchen", Role: ha.RoleOwner, CanView: true, CanControl: true, AllowedCommands: []ha.Command{ha.CommandTurnOn}})
+	err := service.UpdateDevicePermissions(context.Background(), actor(ha.RoleMember), []ha.PermissionRequest{{IntegrationID: "integration-1", EntityID: "light.kitchen", Role: ha.RoleOwner, CanView: true, CanControl: true, AllowedCommands: []ha.Command{ha.CommandTurnOn}}})
 	if err == nil {
 		t.Fatal("member changed HA permissions")
 	}

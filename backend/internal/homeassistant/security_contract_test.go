@@ -242,9 +242,8 @@ func TestPermissionManagementAndEntityFiltering(t *testing.T) {
 	values, err = service.ListEntities(context.Background(), member, integration.ID, true)
 	if err != nil { t.Fatalf("ListEntities(controllableOnly) error = %v", err) }
 	if len(values) != 1 || values[0].EntityID != visible.EntityID { t.Fatalf("controllable entities = %#v", values) }
-	if _, err := service.UpdatePermission(context.Background(), member, PermissionRequest{IntegrationID: integration.ID, EntityID: visible.EntityID, Role: RoleMember, CanView: true}); businessCode(t, err) != CodeForbidden { t.Fatalf("member permission update error = %v", err) }
-	if _, err := service.UpdatePermission(context.Background(), Actor{UserID: "owner", FamilyID: "family-a", Role: RoleOwner}, PermissionRequest{IntegrationID: integration.ID, EntityID: visible.EntityID, Role: RoleMember, CanView: true, CanControl: true, AllowedCommands: []Command{CommandTurnOn}}); err != nil { t.Fatalf("owner permission update error = %v", err) }
-	if len(permissions.upserts) != 1 { t.Fatalf("permission upserts = %d, want 1", len(permissions.upserts)) }
+	if err := service.UpdateDevicePermissions(context.Background(), member, []PermissionRequest{{IntegrationID: integration.ID, EntityID: visible.EntityID, Role: RoleMember, CanView: true}}); businessCode(t, err) != CodeForbidden { t.Fatalf("member permission update error = %v", err) }
+	if len(permissions.upserts) != 0 { t.Fatalf("member permission write = %d, want 0", len(permissions.upserts)) }
 }
 
 func TestFamilyIsolationUsesIntegrationAndEntityCompositeIdentity(t *testing.T) {
@@ -507,14 +506,13 @@ func TestLiveStateFreshnessUsesReadTimeAndOnlyExemptsScenesFromUnknown(t *testin
 func TestUnregisteredSourceCannotReceivePermission(t *testing.T) {
 	entity := contractEntity("f", "i", "light.lamp")
 	entity.Source = SourceMetadata{}
-	service, _, _, _, _, _, _ := contractService(contractIntegration("f", "i"), entity)
 	actor := Actor{FamilyID: "f", UserID: "admin", Role: RoleAdmin}
 	for _, control := range []bool{false, true} {
-		req := PermissionRequest{IntegrationID: "i", EntityID: entity.EntityID, Role: RoleMember, CanView: true, CanControl: control}
+		req := PermissionRequest{IntegrationID: "i", EntityRowID: entity.ID, EntityID: entity.EntityID, Role: RoleMember, CanView: true, CanControl: control}
 		if control {
 			req.AllowedCommands = []Command{CommandTurnOn}
 		}
-		if _, err := service.UpdatePermission(context.Background(), actor, req); businessCode(t, err) != CodeForbidden {
+		if _, err := ResolveDevicePermission(actor, req, entity); businessCode(t, err) != CodeForbidden {
 			t.Fatalf("unregistered grant accepted: %v", err)
 		}
 	}

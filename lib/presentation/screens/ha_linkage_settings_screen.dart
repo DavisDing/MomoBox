@@ -363,7 +363,7 @@ class HaLinkageSettingsScreen extends ConsumerWidget {
                                       : null,
                             ),
                           if (config.entities.isEmpty)
-                            const Text('请先在 HA 连接配置中发现实体。'),
+                            const Text('暂无可选实体。请在 HA 连接配置中核对目录和查看权限。'),
                           if (recipes.isEmpty) const Text('请先新建耗材配方。'),
                           const Text('修改用量时可新建耗材组和配方，再更新规则。已有建议仍使用原配方。'),
                         ],
