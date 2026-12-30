@@ -63,7 +63,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     super.initState();
     _catalogRefresh = Timer.periodic(const Duration(seconds: 45), (_) {
       if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-          ModalRoute.of(context)?.isCurrent != true || !_canManageIntegration || _searching || _testing) return;
+          ModalRoute.of(context)?.isCurrent != true || !_canManageIntegration || _searching || _testing) {
+        return;
+      }
       final home = ref.read(smartHomeControllerProvider);
       if (home.activeIntegration != null && !home.isLoading && !home.isCommandLoading) {
         unawaited(_refresh());
@@ -851,7 +853,9 @@ class _HomeAssistantSettingsScreenState extends ConsumerState<HomeAssistantSetti
     );
     if (confirmed != true || !mounted || !_canManageIntegration ||
         !identical(controller, ref.read(smartHomeControllerProvider.notifier)) ||
-        target != _selectedAccount(ref.read(nasAccountProvider))) return;
+        target != _selectedAccount(ref.read(nasAccountProvider))) {
+      return;
+    }
     final latest = ref.read(smartHomeControllerProvider);
     if (!identical(latest.entityCatalog, state.entityCatalog) || !identical(latest.permissions, state.permissions)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('目录或权限已更新，请重新核对。')));

@@ -733,10 +733,12 @@ void main() {
       if (path.endsWith('/families/current')) return _family();
       if (path.endsWith('/families/members')) return _json({'members': []});
       if (path.endsWith('/devices')) return _boundDeviceList();
-      if (path.endsWith('/integrations')) return _json({'integrations': [{
-        'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
-        'status': 'healthy', 'created_at': '2026-11-12T00:00:00Z',
-      }]});
+      if (path.endsWith('/integrations')) {
+        return _json({'integrations': [{
+          'id': 'ha', 'name': 'HA', 'base_url': 'http://ha.local:8123',
+          'status': 'healthy', 'created_at': '2026-11-12T00:00:00Z',
+        }]});
+      }
       if (path.endsWith('/test')) return _json({'connected': true, 'checked_at': DateTime.now().toUtc().toIso8601String()});
       if (path.endsWith('/catalog')) return _json({'entities': [light, sensor]});
       if (path.endsWith('/entities')) return _json({'entities': saved.isEmpty ? [] : [light, sensor]});
@@ -749,10 +751,12 @@ void main() {
         }
         return _json({'permissions': saved});
       }
-      if (path.endsWith('/state')) return _json({
-        'entity_id': request.url.pathSegments[request.url.pathSegments.length - 2],
-        'state': 'off', 'attributes': {}, 'fetched_at': DateTime.now().toUtc().toIso8601String(),
-      });
+      if (path.endsWith('/state')) {
+        return _json({
+          'entity_id': request.url.pathSegments[request.url.pathSegments.length - 2],
+          'state': 'off', 'attributes': {}, 'fetched_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      }
       return _json({}, 404);
     });
     await fixture.login();
