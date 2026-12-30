@@ -1536,7 +1536,7 @@ class SmartHomeController extends StateNotifier<SmartHomeState> {
         final refreshed = await _refreshChecked();
         if (!mounted) return;
         if (refreshed && state.activeIntegration?.id == saved.id) {
-          state = state.copyWith(message: '连接已保存。如有需要，请在“核对 HA 目录”确认变动。');
+          state = state.copyWith(message: '连接已保存。如有需要，请在“核对 HA 目录”预览并确认变动。');
         } else {
           state = state.copyWith(commandError: '连接已保存，目录刷新失败，请重新核对 HA 目录。');
         }
