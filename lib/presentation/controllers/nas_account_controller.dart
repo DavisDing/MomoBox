@@ -460,7 +460,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
       }
       if (!_isCurrentSession(revision)) return;
       if (_needsFamilyRefresh &&
-          !await _refreshFamilyToken(revision, tokenRevision: tokenRevision)) return;
+          !await _refreshFamilyToken(revision, tokenRevision: tokenRevision)) {
+        return;
+      }
       await _publishFamily(family, familyService, revision);
     } on NasApiError catch (error) {
       if (!_isCurrentSession(revision)) return;
@@ -668,7 +670,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final service = _familyService;
     final previous = state.family;
     if (service == null || !state.isAuthenticated || state.isLoading ||
-        previous.hasFamily || previous.managementBusy) return;
+        previous.hasFamily || previous.managementBusy) {
+      return;
+    }
     final revision = _sessionRevision;
     state = state.copyWith(
       family: previous.copyWith(managementBusy: true, clearError: true),
@@ -750,7 +754,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final revision = _sessionRevision;
     final previous = state.family;
     if (service == null || !state.isAuthenticated || state.isLoading ||
-        !previous.hasFamily || previous.managementBusy) return;
+        !previous.hasFamily || previous.managementBusy) {
+      return;
+    }
     bool current() => _isCurrentSession(revision) && state.isAuthenticated &&
         identical(state.family, previous) && !state.isLoading;
     try {
@@ -817,7 +823,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final member = family.members.where((item) => item.id == userId).firstOrNull;
     if (!family.isOwner || member == null || userId == state.auth.user?.id ||
         !((member.role == 'member' && role == 'admin') ||
-            (member.role == 'admin' && role == 'member'))) return false;
+            (member.role == 'admin' && role == 'member'))) {
+      return false;
+    }
     return _manageFamily(write: (service) => service.changeMemberRole(userId, role));
   }
 
@@ -841,7 +849,9 @@ class NasAccountController extends StateNotifier<NasAccountState> {
     final family = state.family;
     final revision = _sessionRevision;
     if (service == null || !state.isAuthenticated || !family.hasFamily ||
-        family.managementBusy) return false;
+        family.managementBusy) {
+      return false;
+    }
     bool current() => _isCurrentSession(revision) && state.isAuthenticated &&
         state.family.hasFamily && state.family.familyId == family.familyId;
     state = state.copyWith(family: family.copyWith(

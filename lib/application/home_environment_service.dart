@@ -110,7 +110,9 @@ bool isEnvironmentSensor(NasHaEntity entity, NasHaEntityState? state, String kin
   final deviceClass = attrs['device_class'];
   if (kind == 'humidity') return deviceClass == 'humidity' && attrs['unit_of_measurement'] == '%';
   if ([entity.entityId, entity.name, entity.deviceName, entity.model, attrs['friendly_name']]
-      .whereType<String>().any(_waterTemperature.hasMatch)) return false;
+      .whereType<String>().any(_waterTemperature.hasMatch)) {
+    return false;
+  }
   return (deviceClass == null || deviceClass == '' || deviceClass == 'temperature') &&
     environmentCelsius(0, attrs['unit_of_measurement']) != null;
 }

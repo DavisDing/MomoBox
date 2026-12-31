@@ -34,14 +34,16 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   for (final restore in [false, true]) {
+    NasApiClient mismatchedAccount() => NasApiClient('https://nas.example', client: MockClient((request) async {
+      if (request.url.path.endsWith('/login')) return _authResponse();
+      final response = restore ? _me() : _authResponse(access: 'other-access');
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      (body['user'] as Map<String, dynamic>)['id'] = 'other';
+      return http.Response(jsonEncode(body), 200, headers: response.headers);
+    }));
+
     test('恢复或刷新返回不同账号时清除会话 restore=$restore', () async {
-      final api = NasApiClient('https://nas.example', client: MockClient((request) async {
-        if (request.url.path.endsWith('/login')) return _authResponse();
-        final response = restore ? _me() : _authResponse(access: 'other-access');
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        (body['user'] as Map<String, dynamic>)['id'] = 'other';
-        return http.Response(jsonEncode(body), 200, headers: response.headers);
-      }));
+      final api = mismatchedAccount();
       addTearDown(api.close);
       final credentials = NasCredentialsService();
       final auth = NasAuthService(apiClient: api, credentials: credentials);
@@ -50,6 +52,22 @@ void main() {
       expect(result.status, NasAuthStatus.signedOut);
       expect(api.hasAccessToken, isFalse);
       expect(await credentials.read(), isNull);
+    });
+
+    test('账号不匹配时立即退出并报告凭证清理失败 restore=$restore', () async {
+      final api = mismatchedAccount();
+      addTearDown(api.close);
+      final storage = _GatedStorage();
+      final auth = NasAuthService(apiClient: api, credentials: NasCredentialsService(storage: storage));
+      await auth.login(_login);
+      storage.pauseDeleteKey = 'nas_server_identity';
+      final pending = restore ? auth.restore() : auth.refresh(deviceId: 'phone');
+      final failure = expectLater(pending, throwsA(isA<NasCredentialsException>()));
+      await storage.entered.future;
+      expect(auth.snapshot.status, NasAuthStatus.signedOut);
+      expect(api.hasAccessToken, isFalse);
+      storage.release.complete();
+      await failure;
     });
   }
 

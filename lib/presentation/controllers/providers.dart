@@ -767,7 +767,9 @@ Future<void> reconnectNas(WidgetRef ref) async {
   }
   final account = ref.read(nasAccountProvider);
   if (account.isLoading || account.family.managementBusy ||
-      account.status == NasAccountStatus.signedOut) return;
+      account.status == NasAccountStatus.signedOut) {
+    return;
+  }
   if (account.isAuthenticated && account.family.status == NasFamilyStatus.joinPending) {
     // Foreground polling reads the existing application. Never resubmit it
     // or try to initialize a new household while awaiting review.

@@ -77,7 +77,9 @@ class FusionHome {
     return arranged.map((row) {
       final groups = byDevice[row.deviceId];
       if (row.integrationId != integrationId || !row.managementOnly ||
-          row.groupId != null || groups?.length != 1) return row;
+          row.groupId != null || groups?.length != 1) {
+        return row;
+      }
       // Unmapped configuration/diagnostic rows follow a single known device
       // group in settings only. An explicit split stays ambiguous.
       final peer = groups!.values.single;

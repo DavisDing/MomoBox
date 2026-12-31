@@ -114,14 +114,15 @@ class NasAuthService {
         me = await _apiClient.me();
       }
       if (!_isCurrent(generation)) return _snapshot;
-      if (me.user.id != stored.userId) return invalidateSession();
-      final latest = await _credentials.readForServer(_apiClient.serverIdentity);
-      if (!_isCurrent(generation)) return _snapshot;
-      return _setSnapshot(NasAuthSnapshot(
-        status: NasAuthStatus.authenticated,
-        user: me.user,
-        expiresAt: latest?.expiresAt ?? stored.expiresAt,
-      ));
+      if (me.user.id == stored.userId) {
+        final latest = await _credentials.readForServer(_apiClient.serverIdentity);
+        if (!_isCurrent(generation)) return _snapshot;
+        return _setSnapshot(NasAuthSnapshot(
+          status: NasAuthStatus.authenticated,
+          user: me.user,
+          expiresAt: latest?.expiresAt ?? stored.expiresAt,
+        ));
+      }
     } on NasApiError catch (error) {
       if (!_isCurrent(generation)) return _snapshot;
       return _setSnapshot(NasAuthSnapshot(status: NasAuthStatus.error, error: error));
@@ -130,6 +131,9 @@ class NasAuthService {
       if (error is NasCredentialsException) cancelPending();
       rethrow;
     }
+    // Invalidation advances the generation. Keep cleanup errors outside the
+    // stale-response handlers so a failed secure-storage clear is observable.
+    return invalidateSession();
   }
 
   Future<NasAuthSnapshot> register(NasRegisterRequest request) async {
@@ -207,23 +211,22 @@ class NasAuthService {
         if (!_isCurrent(generation)) return _snapshot;
         // Approval changes the family scope, never the account. Check before
         // persisting a rotated pair or exposing it to a waiting transport.
-        if (response.user.id != stored.userId ||
-            (_snapshot.user != null && response.user.id != _snapshot.user!.id)) {
-          return invalidateSession();
+        if (response.user.id == stored.userId &&
+            (_snapshot.user == null || response.user.id == _snapshot.user!.id)) {
+          return await _accept(response, generation);
         }
-        return await _accept(response, generation);
       } finally {
         if (identical(_pendingRotation, rotation)) _pendingRotation = null;
       }
     } on NasApiError catch (error) {
       if (!_isCurrent(generation)) return _snapshot;
-      if (error.isUnauthorized) return invalidateSession();
-      rethrow;
+      if (!error.isUnauthorized) rethrow;
     } catch (error) {
       if (!_isCurrent(generation)) return _snapshot;
       if (error is NasCredentialsException) cancelPending();
       rethrow;
     }
+    return invalidateSession();
   }
 
   /// Clears the local session after a definitive authentication failure.
